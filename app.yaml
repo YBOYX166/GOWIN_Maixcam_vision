@@ -1,0 +1,8 @@
+id: spi_image_capture
+name: Image_capture
+version: 1.3.0
+author: YBOYX
+icon: ''
+desc: SPI IMAGE
+files:
+  - maixcam2_stereo_capture.py

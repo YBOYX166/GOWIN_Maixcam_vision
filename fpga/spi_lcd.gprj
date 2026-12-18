@@ -1,0 +1,24 @@
+<?xml version="1" encoding="UTF-8"?>
+<!DOCTYPE gowin-fpga-project>
+<Project>
+    <Template>FPGA</Template>
+    <Version>5</Version>
+    <Device name="GW5AT-138C" pn="GW5AT-LV138PG484AC1/I0">gw5at138c-007</Device>
+    <FileList>
+        <File path="src/byte_unswap.v" type="file.verilog" enable="1"/>
+        <File path="src/dpram_async.v" type="file.verilog" enable="1"/>
+        <File path="src/pll.v" type="file.verilog" enable="1"/>
+        <File path="src/spi_pkt_rx.v" type="file.verilog" enable="1"/>
+        <File path="src/spi_slave.v" type="file.verilog" enable="1"/>
+        <File path="src/top.v" type="file.verilog" enable="1"/>
+        <File path="src/bx72.cst" type="file.cst" enable="1"/>
+        <File path="src/spi_lcd.sdc" type="file.sdc" enable="1"/>
+        <File path="src/ddr3_memory_interface/ddr3_memory_interface.v" type="file.verilog" enable="1"/>
+        <File path="src/spi_video_rx.v" type="file.verilog" enable="1"/>
+        <File path="src/uart_tx.v" type="file.verilog" enable="1"/>
+        <File path="src/dbg_uart.v" type="file.verilog" enable="1"/>
+        <File path="src/ddr3_arb.v" type="file.verilog" enable="1"/>
+        <File path="src/ddr3_fb_writer.v" type="file.verilog" enable="1"/>
+        <File path="src/ddr3_lcd.v" type="file.verilog" enable="1"/>
+    </FileList>
+</Project>

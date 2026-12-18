@@ -1,0 +1,32 @@
+
+1.1.0  2026-12-17   MaixCAM 发送端：加 3Hz 同步脉冲等待
+  - 新参数 --sync-pin A4（默认）：pinmap A4->GPIOA4，输入；等上升沿后 sleep 40ms 再取图发送
+  - 启动横幅/INFO 包带 "1.1.0"
+  - 配套 FPGA 位流：UserCode 0x00000648（3Hz 同步输出 P2-9=E16 / P2-10=D16，
+    A/B 成对切 bank，串口 A pix= 显示 A→B 帧头时间差，单位 10ns tick）
+
+1.0.2  2026-12-17   maixcam2_stereo_capture.py 立体标定采集
+  - 采集时在 Maix 屏幕上显示当前帧（--no-display 关）
+  - 文件名时间戳 = 同步脉冲上升沿时刻（不是存盘时刻）
+  - 外部同步触发为默认（--no-sync 才关闭）
+
+1.1.0  2026-12-17   maixcam2_stereo_capture.py：采集 + SPI 上传
+  - 每帧：存 PNG (frames/) → 屏幕显示 → 转 RGB565 经 SPI 发 FPGA（同发送端协议）
+  - --no-send 可只存不发；--no-display 可关预览；--no-sync 可关同步
+
+1.1.1  2026-12-17   maixcam2_stereo_capture.py：每次运行新建子目录
+  - frames/ 为母文件夹，保留历年记录；本次输出到 frames/<name>_<YYYYMMDD_HHMMSS>/
+  - 不再清空旧图
+
+1.1.2  2026-12-18   maixcam2_stereo_capture.py：修 Maix 屏不同步
+  - 顺序改为 cam.read -> disp.show -> SPI 上传 -> 存盘（show 不再被 PNG 存盘拖住）
+  - 存图默认 JPEG（硬件编码），--save-format png 可选
+
+1.2.0  2026-12-18   maixcam2_stereo_capture.py：数据可靠性优先
+  - 一帧完整写盘（img.save + os.fsync + 文件大小校验，失败重试一次）之后才 disp.show / SPI 上传
+  - 写盘未完成不刷新画面；保存失败的帧直接放弃，不显示不上传
+
+1.3.0  2026-12-18   maixcam2_stereo_capture.py：简化流程（标定采集）
+  - 默认 --frames 30 采够自动停；--frames 0 不限
+  - 没同步脉冲时每 --interval（默认 1.5）秒拍一张；等脉冲 2 秒超时自动降级
+  - 文件名 <name>_<序号>_<YYYYMMDD_HHMMSS>_<mmm>.jpg（序号+时间戳）

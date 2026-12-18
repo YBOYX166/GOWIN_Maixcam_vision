@@ -1,0 +1,17 @@
+# 本机/生成物
+.DS_Store
+__pycache__/
+*.pyc
+.venv-cv/
+*.log
+
+# FPGA 构建产物
+fpga/impl/
+fpga/release/
+*.fs
+fpga/*.gprj.user
+
+# 编辑器
+*.swp
+.idea/
+.vscode/
