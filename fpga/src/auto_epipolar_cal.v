@@ -1,21 +1,7 @@
 // =====================================================================
 // auto_epipolar_cal —— 全 FPGA 端自动基线/极线校准引擎
-//
-// 原理：
-//   在已经经过当前单应校正的 Rect A / Rect B 图像上，采样多条水平带：
-//   对每个采样行 y_ref，在左半区 (x_L) 和右半区 (x_R) 分别测试候选垂直偏移
-//   dy in [-MAX_DY .. +MAX_DY] 与粗水平视差 dx in [DX_MIN .. DX_MAX]（步长 2），
-//   计算梯度/亮度 SAD 代价，分别找出左半区最优垂直偏移 dy_left 和右半区最优
-//   垂直偏移 dy_right：
-//     - 平均残差 err_dy    = (dy_left + dy_right) / 2   -> 更新 cal_dy_q12
-//     - 左右高差 err_slope = (dy_right - dy_left)       -> 更新 cal_droll_q12
-//   使用带限幅的步进阻尼迭代，当 |dy_left|<=1 且 |dy_right|<=1 连续满足时
-//   置位 cal_locked。
-//
-// 特点：
-//   - 100% 纯 FPGA 硬件实现，MaixCAM2 无需运行任何算法；
-//   - 只扫描少量采样行（默认 8 行），单轮耗时 < 10 ms @ 100 MHz；
-//   - 支持 recal_req（如 KEY1）清零锁定状态并重新收敛。
+//   【低资源/快布线架构】：line_a / line_b 均采用单写口 + 单同步读口，
+//   100% 推理为 BSRAM（2 块），避免分布式 RAM / 巨型 MUX。
 // =====================================================================
 `timescale 1ns / 1ps
 
@@ -26,72 +12,81 @@ module auto_epipolar_cal #(
     parameter [9:0] Y_START    = 10'd120,
     parameter [9:0] Y_STEP     = 10'd32,
     parameter [3:0] NUM_ROWS   = 4'd8,
-    parameter [9:0] LEFT_X0    = 10'd80,    // 左半区起点
-    parameter [9:0] RIGHT_X0   = 10'd224,   // 右半区起点（与左区中心间距 144px）
-    parameter [7:0] PATCH_W    = 8'd64,     // 每区比较宽度
+    parameter [9:0] LEFT_X0    = 10'd80,
+    parameter [9:0] RIGHT_X0   = 10'd224,
+    parameter [7:0] PATCH_W    = 8'd64,
     parameter [7:0] DX_MIN     = 8'd4,
     parameter [7:0] DX_MAX     = 8'd56,
-    parameter signed [4:0] MAX_DY = 5'sd6   // 搜索 dy in [-6..+6] (13 档)
+    parameter signed [4:0] MAX_DY = 5'sd6
 )(
     input  wire               clk,
     input  wire               rst_n,
     input  wire               start,
-    input  wire               recal_req,     // 手动重校准脉冲（清锁，可不归零初始值或归零）
-    input  wire [28:0]        rect_a_base,   // Rect A 拍地址
-    input  wire [28:0]        rect_b_base,   // Rect B 拍地址
+    input  wire               recal_req,
+    input  wire [28:0]        rect_a_base,
+    input  wire [28:0]        rect_b_base,
 
     output reg                rd_req,
-    output reg  [28:0]        rd_addr,       // DDR 字地址
+    output reg  [28:0]        rd_addr,
     input  wire [255:0]       rd_data,
     input  wire               rd_valid,
     input  wire               rd_ack,
 
     output reg                busy,
     output reg                done,
-    output reg  signed [19:0] cal_dy_q12,    // 输出给 Rect B 的动态垂直偏移 (Q12)
-    output reg  signed [15:0] cal_droll_q12, // 输出给 Rect B 的动态滚转斜率 (Q12/px)
+    output reg  signed [19:0] cal_dy_q12,
+    output reg  signed [15:0] cal_droll_q12,
     output reg  signed [4:0]  last_dy_left,
     output reg  signed [4:0]  last_dy_right,
     output reg                cal_locked
 );
-    // 限幅：±16 px（Q12 = ±65536），滚转斜率 ±3 deg（Q12 ≈ ±214）
     localparam signed [19:0] DY_LIMIT    = 20'sd65536;
     localparam signed [15:0] DROLL_LIMIT = 16'sd220;
 
-    // 行缓冲：存一条 400 像素的 8-bit 灰度（A 行和当前候选 B 行）
-    reg [7:0] line_a [0:511];
-    reg [7:0] line_b [0:511];
+    // 严格单口同步读 BSRAM
+    (* syn_ramstyle = "block_ram" *) reg [7:0] line_a [0:511];
+    (* syn_ramstyle = "block_ram" *) reg [7:0] line_b [0:511];
 
-    // 13 个 dy 档位 (-6..+6) 的左右两区累计最小代价
+    reg       we_a, we_b;
+    reg [8:0] waddr_ab;
+    reg [7:0] wdata_ab;
+    reg [8:0] raddr_a, raddr_b;
+    reg [7:0] la_q, lb_q;
+
+    always @(posedge clk) begin
+        if (we_a) line_a[waddr_ab] <= wdata_ab;
+        if (we_b) line_b[waddr_ab] <= wdata_ab;
+        la_q <= line_a[raddr_a];
+        lb_q <= line_b[raddr_b];
+    end
+
     reg [23:0] score_l [0:12];
     reg [23:0] score_r [0:12];
 
-    localparam [3:0] S_IDLE     = 4'd0,
-                     S_CLR      = 4'd1,
-                     S_RD_A     = 4'd2,
-                     S_RD_A_W   = 4'd3,
-                     S_UNP_A    = 4'd4,
-                     S_RD_B     = 4'd5,
-                     S_RD_B_W   = 4'd6,
-                     S_UNP_B    = 4'd7,
-                     S_EVAL_INIT= 4'd8,
-                     S_EVAL_ACC = 4'd9,
-                     S_EVAL_UPD = 4'd10,
-                     S_FIND_BEST= 4'd11,
-                     S_APPLY    = 4'd12;
+    localparam [3:0] S_IDLE      = 4'd0,
+                     S_CLR       = 4'd1,
+                     S_RD_A      = 4'd2,
+                     S_RD_A_W    = 4'd3,
+                     S_UNP_A     = 4'd4,
+                     S_RD_B      = 4'd5,
+                     S_RD_B_W    = 4'd6,
+                     S_UNP_B     = 4'd7,
+                     S_EVAL_INIT = 4'd8,
+                     S_EVAL_PIPE = 4'd9,
+                     S_EVAL_ACC  = 4'd10,
+                     S_EVAL_UPD  = 4'd11,
+                     S_FIND_BEST = 4'd12,
+                     S_APPLY     = 4'd13;
 
-    reg [3:0]  st;
-    reg [3:0]  row_idx;
-    reg [3:0]  dy_idx;          // 0..12 对应 dy = -6..+6
-    reg [4:0]  beat;
-    reg [3:0]  upix;
+    reg [3:0]   st;
+    reg [3:0]   row_idx, dy_idx;
+    reg [4:0]   beat;
+    reg [3:0]   upix;
     reg [255:0] beat_cap;
 
-    reg        zone;            // 0 = 左半区，1 = 右半区
-    reg [7:0]  dx;
-    reg [7:0]  px;
-    reg [15:0] cur_sad;
-    reg [15:0] best_dx_sad;
+    reg        zone;
+    reg [7:0]  dx, px;
+    reg [15:0] cur_sad, best_dx_sad;
 
     reg [3:0]  best_idx_l, best_idx_r;
     reg [23:0] best_val_l, best_val_r;
@@ -107,30 +102,23 @@ module auto_epipolar_cal #(
     wire [28:0] beat_addr_a = rect_a_base + ({19'd0, cur_y_a} * {19'd0, LINE_BEATS}) + {24'd0, beat};
     wire [28:0] beat_addr_b = rect_b_base + ({19'd0, cur_y_b} * {19'd0, LINE_BEATS}) + {24'd0, beat};
 
-    // RGB565 -> 8-bit 亮度近似 Y = (R5<<1) + (G6<<1) + B5 (0..223)
     wire [15:0] cur_rgb = beat_cap[{upix, 4'd0} +: 16];
     wire [7:0]  cur_lum = {2'b00, cur_rgb[15:11], 1'b0}
                         + {1'b0,  cur_rgb[10:5],  1'b0}
                         + {3'b000, cur_rgb[4:0]};
 
-    wire [9:0]  x_a = (zone ? RIGHT_X0 : LEFT_X0) + {2'd0, px};
-    wire [9:0]  x_b = x_a - {2'd0, dx};
-    wire [7:0]  la_val = line_a[x_a[8:0]];
-    wire [7:0]  lb_val = line_b[x_b[8:0]];
-    wire [7:0]  abs_diff = (la_val >= lb_val) ? (la_val - lb_val) : (lb_val - la_val);
+    wire [9:0] base_x = zone ? RIGHT_X0 : LEFT_X0;
+    wire [7:0] abs_diff = (la_q >= lb_q) ? (la_q - lb_q) : (lb_q - la_q);
 
-    // 符号换算
     wire signed [4:0] dy_l_s = $signed({1'b0, best_idx_l}) - MAX_DY;
     wire signed [4:0] dy_r_s = $signed({1'b0, best_idx_r}) - MAX_DY;
-    wire signed [5:0] err_dy_sum = $signed(dy_l_s) + $signed(dy_r_s); // 2 * err_dy
-    wire signed [5:0] err_slope  = $signed(dy_r_s) - $signed(dy_l_s); // 高差 over 144px
+    wire signed [5:0] err_dy_sum = $signed(dy_l_s) + $signed(dy_r_s);
+    wire signed [5:0] err_slope  = $signed(dy_r_s) - $signed(dy_l_s);
 
-    // 步进更新：大误差时修正一半残差（阻尼 0.5 防振荡），±1 px 细调时直接给满 1 px 步进避免截断停滞
     wire signed [19:0] step_dy =
         (err_dy_sum >= 6'sd4 || err_dy_sum <= -6'sd4) ? $signed({{4{err_dy_sum[5]}}, err_dy_sum, 10'd0}) :
         (err_dy_sum >= 6'sd1)                         ? 20'sd4096 :
         (err_dy_sum <= -6'sd1)                        ? -20'sd4096 : 20'sd0;
-    // err_slope over 144px -> Q12 斜率 = err_slope * 4096 / 144 ≈ err_slope * 28；阻尼 0.5 -> * 14
     wire signed [15:0] step_droll = $signed(err_slope) * 16'sd14;
 
     wire signed [20:0] next_dy_raw    = $signed(cal_dy_q12) + $signed(step_dy);
@@ -141,12 +129,11 @@ module auto_epipolar_cal #(
             st <= S_IDLE;
             rd_req <= 1'b0; rd_addr <= 29'd0;
             busy <= 1'b0; done <= 1'b0;
-            cal_dy_q12 <= 20'sd0;
-            cal_droll_q12 <= 16'sd0;
-            last_dy_left <= 5'sd0;
-            last_dy_right <= 5'sd0;
-            cal_locked <= 1'b0;
-            lock_cnt <= 2'd0;
+            we_a <= 1'b0; we_b <= 1'b0; waddr_ab <= 9'd0; wdata_ab <= 8'd0;
+            raddr_a <= 9'd0; raddr_b <= 9'd0;
+            cal_dy_q12 <= 20'sd0; cal_droll_q12 <= 16'sd0;
+            last_dy_left <= 5'sd0; last_dy_right <= 5'sd0;
+            cal_locked <= 1'b0; lock_cnt <= 2'd0;
             row_idx <= 4'd0; dy_idx <= 4'd0; beat <= 5'd0; upix <= 4'd0;
             beat_cap <= 256'd0;
             zone <= 1'b0; dx <= DX_MIN; px <= 8'd0;
@@ -155,6 +142,8 @@ module auto_epipolar_cal #(
             best_val_l <= 24'hFFFFFF; best_val_r <= 24'hFFFFFF;
         end else begin
             done <= 1'b0;
+            we_a <= 1'b0;
+            we_b <= 1'b0;
 
             if (recal_req) begin
                 cal_locked <= 1'b0;
@@ -180,87 +169,74 @@ module auto_epipolar_cal #(
                         row_idx <= 4'd0;
                         beat    <= 5'd0;
                         st      <= S_RD_A;
-                    end else begin
-                        dy_idx <= dy_idx + 1'b1;
-                    end
+                    end else dy_idx <= dy_idx + 1'b1;
                 end
 
-                // ---- 读入整行 Rect A 到 line_a ----
                 S_RD_A: begin
                     rd_req  <= 1'b1;
                     rd_addr <= {beat_addr_a[25:0], 3'b000};
-                    if (rd_ack) begin
-                        rd_req <= 1'b0;
-                        st     <= S_RD_A_W;
-                    end
+                    if (rd_ack) begin rd_req <= 1'b0; st <= S_RD_A_W; end
                 end
 
                 S_RD_A_W: begin
                     rd_req <= 1'b0;
-                    if (rd_valid) begin
-                        beat_cap <= rd_data;
-                        upix     <= 4'd0;
-                        st       <= S_UNP_A;
-                    end
+                    if (rd_valid) begin beat_cap <= rd_data; upix <= 4'd0; st <= S_UNP_A; end
                 end
 
                 S_UNP_A: begin
-                    line_a[{beat, upix}] <= cur_lum;
+                    we_a     <= 1'b1;
+                    waddr_ab <= {beat, upix};
+                    wdata_ab <= cur_lum;
                     if (upix == 4'd15) begin
                         if (beat == LINE_BEATS - 1'b1) begin
-                            beat   <= 5'd0;
-                            dy_idx <= 4'd0;
-                            st     <= S_RD_B;
+                            beat <= 5'd0; dy_idx <= 4'd0; st <= S_RD_B;
                         end else begin
-                            beat <= beat + 1'b1;
-                            st   <= S_RD_A;
+                            beat <= beat + 1'b1; st <= S_RD_A;
                         end
-                    end else begin
-                        upix <= upix + 1'b1;
-                    end
+                    end else upix <= upix + 1'b1;
                 end
 
-                // ---- 读入候选行 Rect B(y + dy) 到 line_b ----
                 S_RD_B: begin
                     rd_req  <= 1'b1;
                     rd_addr <= {beat_addr_b[25:0], 3'b000};
-                    if (rd_ack) begin
-                        rd_req <= 1'b0;
-                        st     <= S_RD_B_W;
-                    end
+                    if (rd_ack) begin rd_req <= 1'b0; st <= S_RD_B_W; end
                 end
 
                 S_RD_B_W: begin
                     rd_req <= 1'b0;
-                    if (rd_valid) begin
-                        beat_cap <= rd_data;
-                        upix     <= 4'd0;
-                        st       <= S_UNP_B;
-                    end
+                    if (rd_valid) begin beat_cap <= rd_data; upix <= 4'd0; st <= S_UNP_B; end
                 end
 
                 S_UNP_B: begin
-                    line_b[{beat, upix}] <= cur_lum;
+                    we_b     <= 1'b1;
+                    waddr_ab <= {beat, upix};
+                    wdata_ab <= cur_lum;
                     if (upix == 4'd15) begin
                         if (beat == LINE_BEATS - 1'b1) begin
-                            zone <= 1'b0;
-                            st   <= S_EVAL_INIT;
+                            zone <= 1'b0; st <= S_EVAL_INIT;
                         end else begin
-                            beat <= beat + 1'b1;
-                            st   <= S_RD_B;
+                            beat <= beat + 1'b1; st <= S_RD_B;
                         end
-                    end else begin
-                        upix <= upix + 1'b1;
-                    end
+                    end else upix <= upix + 1'b1;
                 end
 
-                // ---- 在当前 (row_idx, dy_idx) 上对左/右半区搜最佳 dx ----
                 S_EVAL_INIT: begin
                     dx          <= DX_MIN;
                     px          <= 8'd0;
                     cur_sad     <= 16'd0;
                     best_dx_sad <= 16'hFFFF;
-                    st          <= S_EVAL_ACC;
+                    raddr_a     <= base_x[8:0];
+                    raddr_b     <= base_x[8:0] - {1'b0, DX_MIN};
+                    st          <= S_EVAL_PIPE;
+                end
+
+                // 同步读首拍填充：等待 px=0 数据就绪，同时预取 px=1
+                S_EVAL_PIPE: begin
+                    raddr_a <= base_x[8:0] + 9'd1;
+                    raddr_b <= base_x[8:0] + 9'd1 - {1'b0, dx};
+                    px      <= 8'd0;
+                    cur_sad <= 16'd0;
+                    st      <= S_EVAL_ACC;
                 end
 
                 S_EVAL_ACC: begin
@@ -268,7 +244,9 @@ module auto_epipolar_cal #(
                     if (px == PATCH_W - 1'b1) begin
                         st <= S_EVAL_UPD;
                     end else begin
-                        px <= px + 1'b1;
+                        px      <= px + 1'b1;
+                        raddr_a <= base_x[8:0] + {1'b0, px} + 9'd2;
+                        raddr_b <= base_x[8:0] + {1'b0, px} + 9'd2 - {1'b0, dx};
                     end
                 end
 
@@ -277,7 +255,6 @@ module auto_epipolar_cal #(
                         best_dx_sad <= cur_sad;
 
                     if (dx >= DX_MAX) begin
-                        // 累加本行本区的最佳 SAD
                         if (!zone) begin
                             score_l[dy_idx] <= score_l[dy_idx] + {8'd0, (cur_sad < best_dx_sad ? cur_sad : best_dx_sad)};
                             zone <= 1'b1;
@@ -305,13 +282,12 @@ module auto_epipolar_cal #(
                         end
                     end else begin
                         dx      <= dx + 8'd2;
-                        px      <= 8'd0;
-                        cur_sad <= 16'd0;
-                        st      <= S_EVAL_ACC;
+                        raddr_a <= base_x[8:0];
+                        raddr_b <= base_x[8:0] - {1'b0, dx + 8'd2};
+                        st      <= S_EVAL_PIPE;
                     end
                 end
 
-                // ---- 找出左右半区各自代价最小的 dy ----
                 S_FIND_BEST: begin
                     if (score_l[dy_idx] < best_val_l) begin
                         best_val_l <= score_l[dy_idx];
@@ -321,43 +297,28 @@ module auto_epipolar_cal #(
                         best_val_r <= score_r[dy_idx];
                         best_idx_r <= dy_idx;
                     end
-                    if (dy_idx == 4'd12) begin
-                        st <= S_APPLY;
-                    end else begin
-                        dy_idx <= dy_idx + 1'b1;
-                    end
+                    if (dy_idx == 4'd12) st <= S_APPLY;
+                    else dy_idx <= dy_idx + 1'b1;
                 end
 
-                // ---- 应用阻尼更新并判断锁定 ----
                 S_APPLY: begin
                     last_dy_left  <= dy_l_s;
                     last_dy_right <= dy_r_s;
 
-                    // 精确锁定判定：左右半区垂直残差均为 0 像素
                     if ((dy_l_s == 5'sd0) && (dy_r_s == 5'sd0)) begin
-                        if (lock_cnt >= 2'd1)
-                            cal_locked <= 1'b1;
-                        else
-                            lock_cnt <= lock_cnt + 1'b1;
+                        if (lock_cnt >= 2'd1) cal_locked <= 1'b1;
+                        else lock_cnt <= lock_cnt + 1'b1;
                     end else begin
                         lock_cnt   <= 2'd0;
                         cal_locked <= 1'b0;
 
-                        // 限幅更新 cal_dy_q12
-                        if (next_dy_raw > DY_LIMIT)
-                            cal_dy_q12 <= DY_LIMIT;
-                        else if (next_dy_raw < -DY_LIMIT)
-                            cal_dy_q12 <= -DY_LIMIT;
-                        else
-                            cal_dy_q12 <= next_dy_raw[19:0];
+                        if (next_dy_raw > DY_LIMIT)        cal_dy_q12 <= DY_LIMIT;
+                        else if (next_dy_raw < -DY_LIMIT)  cal_dy_q12 <= -DY_LIMIT;
+                        else                               cal_dy_q12 <= next_dy_raw[19:0];
 
-                        // 限幅更新 cal_droll_q12
-                        if (next_droll_raw > DROLL_LIMIT)
-                            cal_droll_q12 <= DROLL_LIMIT;
-                        else if (next_droll_raw < -DROLL_LIMIT)
-                            cal_droll_q12 <= -DROLL_LIMIT;
-                        else
-                            cal_droll_q12 <= next_droll_raw[15:0];
+                        if (next_droll_raw > DROLL_LIMIT)       cal_droll_q12 <= DROLL_LIMIT;
+                        else if (next_droll_raw < -DROLL_LIMIT) cal_droll_q12 <= -DROLL_LIMIT;
+                        else                                    cal_droll_q12 <= next_droll_raw[15:0];
                     end
 
                     busy <= 1'b0;
