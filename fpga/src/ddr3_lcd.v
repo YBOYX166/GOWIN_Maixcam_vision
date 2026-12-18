@@ -1,8 +1,12 @@
 // =====================================================================
-// ddr3_lcd —— 480x800 竖屏，上 480x400 A / 下 480x400 B
-//   800x480 面板（ALIENTEK 4.3"）：H_ACTIVE=800/H_TOTAL=1056，
-//   V_ACTIVE=480/V_TOTAL=525，DE 有效区 hcnt 216..1015, vcnt 27..506。
-//   单路相机 400x480 画在左半屏（hcnt 216..615），右半 400 列输出黑色。
+// ddr3_lcd —— 800x480 RGB LCD 时序与多模式拼屏显示
+//   ALIENTEK 4.3" (800x480): H_TOTAL=1056, V_TOTAL=525, DE: 216..1015 / 27..506
+//   disp_mode (由 KEY0 循环切换):
+//     2'd0 : 左 400 = 原始 A (0/12000)，    右 400 = 原始 B (24000/36000)
+//     2'd1 : 左 400 = 校正 A (48000/60000)，右 400 = 校正 B (72000/84000)
+//     2'd2 : 左 400 = 校正 A (48000/60000)，右 400 = 深度伪热力图 (96000/108000)
+//   (若 proc_valid == 0，模式 1/2 自动安全回退显示原始 A/B)
+//   输出 lcd_rd_busy 供仲裁器门控后台引擎，确保行填充不被打断。
 // =====================================================================
 `timescale 1ns / 1ps
 module ddr3_lcd #(
@@ -28,6 +32,9 @@ module ddr3_lcd #(
     input  wire         frame_valid_b,
     input  wire         disp_bank_a,
     input  wire         disp_bank_b,
+    input  wire [1:0]   disp_mode,
+    input  wire         proc_valid,
+    input  wire         proc_bank,
     input  wire         init_calib,
     input  wire         ddr_clk_en,
     output reg          rd_req,
@@ -35,6 +42,7 @@ module ddr3_lcd #(
     input  wire [255:0] rd_data,
     input  wire         rd_valid,
     input  wire         rd_ack,
+    output wire         lcd_rd_busy,
     output wire [23:0]  lcd_rgb,
     output wire         lcd_de,
     output wire         lcd_hs,
@@ -45,13 +53,16 @@ module ddr3_lcd #(
     localparam [28:0] FRAME_BEATS = 29'd12000;
     localparam [28:0] BASE_A      = 29'd0;
     localparam [28:0] BASE_B      = 29'd24000;
+    localparam [28:0] RECT_A_BASE = 29'd48000;
+    localparam [28:0] RECT_B_BASE = 29'd72000;
+    localparam [28:0] DEPTH_BASE  = 29'd96000;
     localparam [9:0]  LINE_BEATS  = 10'd25;   // 400 px / 16 px per beat
-    localparam [9:0]  H_DATA_BEGIN = H_SYNC + H_BP;            // 35
-    localparam [10:0] V_DATA_BEGIN = V_SYNC + V_BP;            // 216
-    localparam [9:0]  H_DATA_END   = H_SYNC + H_BP + H_ACTIVE; // 515
-    localparam [10:0] V_DATA_END   = V_SYNC + V_BP + V_ACTIVE; // 1016
+    localparam [10:0] H_DATA_BEGIN = H_SYNC + H_BP;            // 216
+    localparam [10:0] V_DATA_BEGIN = V_SYNC + V_BP;            // 27
+    localparam [10:0] H_DATA_END   = H_SYNC + H_BP + H_ACTIVE; // 1016
+    localparam [10:0] V_DATA_END   = V_SYNC + V_BP + V_ACTIVE; // 507
 
-    reg [10:0] hcnt;                  // H_TOTAL=1056 > 1023, needs 11 bits
+    reg [10:0] hcnt;
     reg [10:0] vcnt;
     always @(posedge lcd_pclk or negedge lcd_rst_n) begin
         if (!lcd_rst_n) begin hcnt <= 11'd0; vcnt <= 11'd0; end
@@ -104,12 +115,17 @@ module ddr3_lcd #(
 
     reg [2:0] fs_sync, ls_sync;
     reg       disp_a_s, disp_b_s, valid_a_s, valid_b_s;
-    reg [1:0] da_sync, db_sync, va_sync, vb_sync;
+    reg       proc_v_s, proc_b_s;
+    reg [1:0] mode_s0, mode_s1;
+    reg [1:0] da_sync, db_sync, va_sync, vb_sync, pv_sync, pb_sync;
     always @(posedge ddr_clk or negedge ddr_rst_n) begin
         if (!ddr_rst_n) begin
             fs_sync <= 3'b0; ls_sync <= 3'b0;
             da_sync <= 2'b0; db_sync <= 2'b0; va_sync <= 2'b0; vb_sync <= 2'b0;
+            pv_sync <= 2'b0; pb_sync <= 2'b0;
+            mode_s0 <= 2'd0; mode_s1 <= 2'd0;
             disp_a_s <= 1'b0; disp_b_s <= 1'b0; valid_a_s <= 1'b0; valid_b_s <= 1'b0;
+            proc_v_s <= 1'b0; proc_b_s <= 1'b0;
         end else begin
             fs_sync <= {fs_sync[1:0], fs_tog};
             ls_sync <= {ls_sync[1:0], ls_tog};
@@ -117,8 +133,13 @@ module ddr3_lcd #(
             db_sync <= {db_sync[0], disp_bank_b};
             va_sync <= {va_sync[0], frame_valid_a};
             vb_sync <= {vb_sync[0], frame_valid_b};
+            pv_sync <= {pv_sync[0], proc_valid};
+            pb_sync <= {pb_sync[0], proc_bank};
+            mode_s0 <= disp_mode;
+            mode_s1 <= mode_s0;
             disp_a_s <= da_sync[1]; disp_b_s <= db_sync[1];
             valid_a_s <= va_sync[1]; valid_b_s <= vb_sync[1];
+            proc_v_s <= pv_sync[1]; proc_b_s <= pb_sync[1];
         end
     end
     wire fs_edge = fs_sync[2] ^ fs_sync[1];
@@ -129,21 +150,31 @@ module ddr3_lcd #(
     reg [9:0]  cur_line;
     reg [9:0]  next_line;
     reg [4:0]  beat;
-    reg        half;          // 0 = A (left 400), 1 = B (right 400)
+    reg        half;          // 0 = left 400, 1 = right 400
     reg        wr_phase;
     reg [3:0]  wpix;
     reg [255:0] wr_data_cap;
     reg        rd_pending;
     reg [8:0]  fill_cnt;
     wire [9:0]  src_line = cur_line;
-    wire [28:0] base_a = BASE_A + (disp_a_s ? FRAME_BEATS : 29'd0);
-    wire [28:0] base_b = BASE_B + (disp_b_s ? FRAME_BEATS : 29'd0);
-    wire [28:0] base_cam = half ? base_b : base_a;
-    wire        half_valid = half ? valid_b_s : valid_a_s;
+
+    // 仅当 proc_v_s 为 1 时才进入模式 1/2，否则回退原始双目图
+    wire use_proc = proc_v_s && (mode_s1 != 2'd0);
+    wire [28:0] base_left  = use_proc ? (RECT_A_BASE + (proc_b_s ? FRAME_BEATS : 29'd0))
+                                      : (BASE_A      + (disp_a_s ? FRAME_BEATS : 29'd0));
+    wire [28:0] base_right = use_proc ? (((mode_s1 == 2'd2) ? DEPTH_BASE : RECT_B_BASE)
+                                         + (proc_b_s ? FRAME_BEATS : 29'd0))
+                                      : (BASE_B      + (disp_b_s ? FRAME_BEATS : 29'd0));
+    wire [28:0] base_cam   = half ? base_right : base_left;
+    wire        half_valid = use_proc ? 1'b1 : (half ? valid_b_s : valid_a_s);
+
     // beat index -> 32-bit word address: BL8 burst = 8 words per 256-bit beat.
     wire [28:0] this_beat = base_cam + ({19'd0, src_line} * LINE_BEATS) + {19'd0, beat};
     wire [28:0] this_addr = {this_beat[25:0], 3'b000};
     wire [9:0]  lb_base = half ? 10'd400 : 10'd0;
+
+    // 只要不在 S_IDLE，就告知仲裁器禁止放行后台视觉引擎访问 DDR
+    assign lcd_rd_busy = (st != S_IDLE) || fs_edge || ls_edge;
 
     always @(posedge ddr_clk or negedge ddr_rst_n) begin
         if (!ddr_rst_n) begin
@@ -159,9 +190,9 @@ module ddr3_lcd #(
                 case (st)
                     S_IDLE: begin
                         rd_req <= 1'b0; wr_phase <= 1'b0; beat <= 5'd0; half <= 1'b0;
-                        if (fs_edge && (valid_a_s | valid_b_s)) begin
+                        if (fs_edge && (valid_a_s | valid_b_s | proc_v_s)) begin
                             cur_line <= 10'd0; next_line <= 10'd1; st <= S_CHECK;
-                        end else if (ls_edge && (valid_a_s | valid_b_s) && (next_line < V_ACTIVE)) begin
+                        end else if (ls_edge && (valid_a_s | valid_b_s | proc_v_s) && (next_line < V_ACTIVE)) begin
                             cur_line <= next_line; next_line <= next_line + 1'b1; st <= S_CHECK;
                         end
                     end
@@ -220,7 +251,7 @@ module ddr3_lcd #(
     wire [5:0] g6 = lb_rd_data[10:5];
     wire [4:0] b5 = lb_rd_data[4:0];
     wire [23:0] rgb888 = {{r5, r5[4:2]}, {g6, g6[5:4]}, {b5, b5[4:2]}};
-    // Only change source at vertical blank. No DDR or SPI dependency for test pixels.
+
     reg [15:0] dwell;
     reg [2:0] page;
     reg tested, video;
@@ -248,7 +279,6 @@ module ddr3_lcd #(
         end
     end
 
-    // Eight equal 60-pixel columns. Register with DE, like the synchronous RAM.
     wire [2:0] col = src_h < 100 ? 0 : src_h < 200 ? 1 :
                      src_h < 300 ? 2 : src_h < 400 ? 3 :
                      src_h < 500 ? 4 : src_h < 600 ? 5 : src_h < 700 ? 6 : 7;

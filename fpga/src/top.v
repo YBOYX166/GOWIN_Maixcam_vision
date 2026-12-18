@@ -1,16 +1,21 @@
 // =====================================================================
-// top —— MaixCAM2 SPI 800x480 RGB565 视频 -> DDR3 双缓冲 -> 800x480 LCD
-//   SPI A: P2-1 SCK / P2-2 MOSI / P2-3 CS / GND
-//   SPI B: P2-4 SCK / P2-5 MOSI / P2-6 CS / GND
-//   P2-7 = 两路都收到完整帧的状态输出
-//   DDR3: 板载 2 x MT41K256M16TW，32bit / 1GB / 1.35V
-//   LCD: P1 Gpio0 + Gpio1[28] (R5)，和旧工程一致
+// top —— MaixCAM2 双目 SPI 视频 -> DDR3 双缓冲 -> 全 FPGA 自动极线校准
+//        + Census 立体匹配 + 深度伪热力图 -> 800x480 LCD
+//   SPI A : P2-1 SCK / P2-2 MOSI / P2-3 CS / GND
+//   SPI B : P2-4 SCK / P2-8(临时E17) MOSI / P2-6 CS / GND
+//   KEY0 (P20)  : 循环切换显示模式 (2:校正A+深度热力图 -> 0:原始A+B -> 1:校正A+B)
+//   KEY1 (AB18) : 手动触发重新自动基线/极线校准
+//   KEY2 (V17)  : 系统复位 Rst_n
+//   DDR3 : 板载 2 x MT41K256M16TW，32bit / 1GB / 1.35V
+//   LCD  : P1 Gpio0 + Gpio1[28] (R5)，800x480 RGB565
 // =====================================================================
 `timescale 1ns / 1ps
 
 module top (
     input  wire        Clk,
     input  wire        Rst_n,
+    input  wire        Key0,
+    input  wire        Key1,
     inout  wire [35:0] Gpio0,
     inout  wire [35:0] Gpio1,
     output wire [1:0]  Led,
@@ -120,6 +125,55 @@ module top (
     end
     wire rst_vid_n = por_ddr_n & ddr_init_calib;
 
+    // ---------------- 按键消抖（KEY0 切屏 / KEY1 手动重校准） ----------------
+    reg [1:0]  k0_sync, k1_sync;
+    reg [20:0] k0_cnt, k1_cnt;
+    reg        k0_stable, k1_stable;
+    reg        k0_prev, k1_prev;
+    reg [1:0]  disp_mode_ddr;      // 默认 2：校正A + 深度伪热力图（无深度时自动回退原图）
+    reg        recal_req_pulse;
+
+    always @(posedge ddr_clk_out or negedge rst_vid_n) begin
+        if (!rst_vid_n) begin
+            k0_sync <= 2'b11; k1_sync <= 2'b11;
+            k0_cnt <= 21'd0; k1_cnt <= 21'd0;
+            k0_stable <= 1'b1; k1_stable <= 1'b1;
+            k0_prev <= 1'b1; k1_prev <= 1'b1;
+            disp_mode_ddr <= 2'd2;
+            recal_req_pulse <= 1'b0;
+        end else begin
+            k0_sync <= {k0_sync[0], Key0};
+            k1_sync <= {k1_sync[0], Key1};
+            recal_req_pulse <= 1'b0;
+
+            if (k0_sync[1] != k0_stable) begin
+                if (k0_cnt == 21'd2_000_000) begin
+                    k0_stable <= k0_sync[1];
+                    k0_cnt    <= 21'd0;
+                end else k0_cnt <= k0_cnt + 1'b1;
+            end else k0_cnt <= 21'd0;
+
+            if (k1_sync[1] != k1_stable) begin
+                if (k1_cnt == 21'd2_000_000) begin
+                    k1_stable <= k1_sync[1];
+                    k1_cnt    <= 21'd0;
+                end else k1_cnt <= k1_cnt + 1'b1;
+            end else k1_cnt <= 21'd0;
+
+            k0_prev <= k0_stable;
+            k1_prev <= k1_stable;
+
+            // KEY0 下降沿（按下）：2 -> 0 -> 1 -> 2
+            if (k0_prev && !k0_stable) begin
+                disp_mode_ddr <= (disp_mode_ddr == 2'd2) ? 2'd0 : (disp_mode_ddr + 2'd1);
+            end
+            // KEY1 下降沿（按下）：触发重新自动基线/极线校准
+            if (k1_prev && !k1_stable) begin
+                recal_req_pulse <= 1'b1;
+            end
+        end
+    end
+
     // ---------------- 两路 SPI 视频输入 ----------------
     wire spi_a_sck  = Gpio1[0];
     wire spi_a_mosi = Gpio1[1];
@@ -159,8 +213,7 @@ module top (
         end
     end
 
-    // 3 Hz 同步脉冲：同时送到 P2-9 (Gpio1[8]) 和 P2-10 (Gpio1[9])，
-    // 两块 MaixCAM2 的 A4 等这个脉冲再取图/发送，两路发送相位锁到同一个基准。
+    // 3 Hz 同步脉冲：同时送到 P2-9 (Gpio1[8]) 和 P2-10 (Gpio1[9])
     reg [24:0] sync_cnt;
     reg        sync_tog;
     always @(posedge ddr_clk_out or negedge rst_vid_n) begin
@@ -171,7 +224,7 @@ module top (
     end
     wire sync_level = sync_tog;            // 3 Hz, 50% duty
 
-    // 两路帧头到达时间差（100MHz tick，10ns）：A 记时间戳，B 到达时相减
+    // 两路帧头到达时间差（100MHz tick，10ns）
     wire frame_evt_a, frame_evt_b;
     reg [31:0] tnow, t_a_evt, skew_ticks;
     always @(posedge ddr_clk_out or negedge rst_vid_n)
@@ -222,7 +275,6 @@ module top (
         .dbg_hdr_h      (dbg_a_hdr_h)
     );
 
-    // 单目验证阶段保留 B 路接收接口，由仲裁器屏蔽其 DDR 写请求。
     spi_video_rx #(.BASE_OFS(29'd24000)) u_rx_b (
         .clk            (ddr_clk_out),
         .rst_n          (rst_vid_n),
@@ -254,7 +306,48 @@ module top (
         .frame_evt      (frame_evt_b)
     );
 
-    // ---------------- DDR3 仲裁（两路写 + 一路读） ----------------
+    // ---------------- 全 FPGA 双目自动校准 + 极线校正 + 深度伪热力图 ----------------
+    wire         bg_rd_req, bg_rd_ack, bg_rd_valid;
+    wire [28:0]  bg_rd_addr;
+    wire [255:0] bg_rd_data;
+    wire         bg_wr_req, bg_wr_ack;
+    wire [28:0]  bg_wr_addr;
+    wire [255:0] bg_wr_data;
+    wire         proc_busy, proc_ready, proc_bank;
+    wire         cal_locked;
+    wire signed [19:0] cal_dy_q12;
+    wire signed [15:0] cal_droll_q12;
+    wire signed [4:0]  cal_dy_left, cal_dy_right;
+
+    stereo_pipeline_ctrl u_stereo (
+        .clk           (ddr_clk_out),
+        .rst_n         (rst_vid_n),
+        .frame_ready_a (frame_ready_a),
+        .ready_bank_a  (ready_bank_a),
+        .frame_ready_b (frame_ready_b),
+        .ready_bank_b  (ready_bank_b),
+        .recal_req     (recal_req_pulse),
+        .rd_req        (bg_rd_req),
+        .rd_addr       (bg_rd_addr),
+        .rd_data       (bg_rd_data),
+        .rd_valid      (bg_rd_valid),
+        .rd_ack        (bg_rd_ack),
+        .wr_req        (bg_wr_req),
+        .wr_addr       (bg_wr_addr),
+        .wr_data       (bg_wr_data),
+        .wr_ack        (bg_wr_ack),
+        .busy          (proc_busy),
+        .proc_ready    (proc_ready),
+        .proc_bank     (proc_bank),
+        .cal_locked    (cal_locked),
+        .cal_dy_q12    (cal_dy_q12),
+        .cal_droll_q12 (cal_droll_q12),
+        .cal_dy_left   (cal_dy_left),
+        .cal_dy_right  (cal_dy_right)
+    );
+
+    // ---------------- DDR3 仲裁（LCD 最高优 > SPI A/B 写 > 后台视觉引擎） ----------------
+    wire         lcd_rd_busy;
     wire         rd_req, rd_ack, rd_valid;
     wire [28:0]  rd_addr;
     wire [255:0] rd_data;
@@ -270,11 +363,21 @@ module top (
         .wr_addr_b    (beat_addr_b),
         .wr_data_b    (beat_data_b),
         .wr_ack_b     (beat_ack_b),
+        .lcd_rd_busy  (lcd_rd_busy),
         .rd_req       (rd_req),
         .rd_addr      (rd_addr),
         .rd_ack       (rd_ack),
         .rd_data      (rd_data),
         .rd_valid     (rd_valid),
+        .bg_rd_req    (bg_rd_req),
+        .bg_rd_addr   (bg_rd_addr),
+        .bg_rd_ack    (bg_rd_ack),
+        .bg_rd_data   (bg_rd_data),
+        .bg_rd_valid  (bg_rd_valid),
+        .bg_wr_req    (bg_wr_req),
+        .bg_wr_addr   (bg_wr_addr),
+        .bg_wr_data   (bg_wr_data),
+        .bg_wr_ack    (bg_wr_ack),
         .cmd_ready    (ddr_cmd_ready),
         .wr_data_rdy  (ddr_wr_rdy),
         .ip_rd_data   (ddr_ip_rd_data),
@@ -291,7 +394,7 @@ module top (
         .ref_req      (ddr_ref_req)
     );
 
-    // ---------------- LCD 域：两路帧同步 / bank 切换 ----------------
+    // ---------------- LCD 域：两路帧同步 / bank 与显示模式切换 ----------------
     reg [3:0] lcd_rst_sync;
     always @(posedge lcd_pclk or negedge (Rst_n & pll_lock & por_n)) begin
         if (!(Rst_n & pll_lock & por_n)) lcd_rst_sync <= 4'b0000;
@@ -300,31 +403,48 @@ module top (
     wire rst_lcd_base_n = lcd_rst_sync[3];
 
     reg [1:0] fr_sync_a, rb_sync_a, fr_sync_b, rb_sync_b;
+    reg [1:0] pr_sync, pb_sync;
+    reg [1:0] dm_sync0, dm_sync1;
     always @(posedge lcd_pclk or negedge rst_lcd_base_n) begin
         if (!rst_lcd_base_n) begin
             fr_sync_a <= 2'b00; rb_sync_a <= 2'b00;
             fr_sync_b <= 2'b00; rb_sync_b <= 2'b00;
+            pr_sync   <= 2'b00; pb_sync   <= 2'b00;
+            dm_sync0  <= 2'd2;  dm_sync1  <= 2'd2;
         end else begin
             fr_sync_a <= {fr_sync_a[0], frame_ready_a};
             rb_sync_a <= {rb_sync_a[0], ready_bank_a};
             fr_sync_b <= {fr_sync_b[0], frame_ready_b};
             rb_sync_b <= {rb_sync_b[0], ready_bank_b};
+            pr_sync   <= {pr_sync[0],   proc_ready};
+            pb_sync   <= {pb_sync[0],   proc_bank};
+            dm_sync0  <= disp_mode_ddr;
+            dm_sync1  <= dm_sync0;
         end
     end
     wire frame_ready_lcd_a = fr_sync_a[1];
     wire frame_ready_lcd_b = fr_sync_b[1];
     wire ready_bank_lcd_a  = rb_sync_a[1];
     wire ready_bank_lcd_b  = rb_sync_b[1];
-    wire any_ready        = frame_ready_lcd_a | frame_ready_lcd_b;
+    wire proc_ready_lcd    = pr_sync[1];
+    wire proc_bank_lcd_in  = pb_sync[1];
+    wire any_ready         = frame_ready_lcd_a | frame_ready_lcd_b;
 
-    reg disp_bank_a, disp_bank_b;
-    wire lcd_frame_start;
+    reg       disp_bank_a, disp_bank_b, disp_proc_bank;
+    reg [1:0] disp_mode_lcd;
+    wire      lcd_frame_start;
     always @(posedge lcd_pclk or negedge rst_lcd_base_n) begin
-        if (!rst_lcd_base_n) begin disp_bank_a <= 1'b0; disp_bank_b <= 1'b0; end
-        else begin
-            // 两路都在线时成对切换：两路都有新帧才一起换 bank，左右两半来自同一批帧；
-            // 只接了一路时，那一路自己换（单目模式）。
+        if (!rst_lcd_base_n) begin
+            disp_bank_a    <= 1'b0;
+            disp_bank_b    <= 1'b0;
+            disp_proc_bank <= 1'b0;
+            disp_mode_lcd  <= 2'd2;
+        end else begin
             if (lcd_frame_start) begin
+                disp_mode_lcd <= dm_sync1;
+                if (proc_ready_lcd)
+                    disp_proc_bank <= proc_bank_lcd_in;
+
                 if (frame_ready_lcd_a && frame_ready_lcd_b) begin
                     if ((ready_bank_lcd_a != disp_bank_a) && (ready_bank_lcd_b != disp_bank_b)) begin
                         disp_bank_a <= ready_bank_lcd_a;
@@ -373,6 +493,9 @@ module top (
         .frame_valid_b(frame_ready_lcd_b),
         .disp_bank_a  (disp_bank_a),
         .disp_bank_b  (disp_bank_b),
+        .disp_mode    (disp_mode_lcd),
+        .proc_valid   (proc_ready_lcd),
+        .proc_bank    (disp_proc_bank),
         .init_calib   (ddr_init_calib),
         .ddr_clk_en   (ddr_init_calib),
         .rd_req       (rd_req),
@@ -380,6 +503,7 @@ module top (
         .rd_data      (rd_data),
         .rd_valid     (rd_valid),
         .rd_ack       (rd_ack),
+        .lcd_rd_busy  (lcd_rd_busy),
         .lcd_rgb      (lcd_rgb),
         .lcd_de       (lcd_de),
         .lcd_hs       (lcd_hs),
@@ -414,7 +538,7 @@ module top (
         gpio0_oe[6]  = 1'b1; gpio0_out[6]  = lcd_de;     // DE
         gpio0_oe[8]  = 1'b1; gpio0_out[8]  = lcd_hs;     // HSYNC
         gpio0_oe[9]  = 1'b1; gpio0_out[9]  = lcd_vs;     // VSYNC
-        gpio0_oe[11] = 1'b1; gpio0_out[11] = lcd_clk_out;    // CLK
+        gpio0_oe[11] = 1'b1; gpio0_out[11] = lcd_clk_out;// CLK
 
         // ---- LCD RGB ----
         gpio0_oe[26] = 1'b1; gpio0_out[26] = lcd_rgb[23]; // R7
@@ -442,13 +566,10 @@ module top (
         gpio0_oe[19] = 1'b1; gpio0_out[19] = lcd_rgb[0];  // B0
 
         // ---- Gpio1 ----
-        // [0..2] 是 SPI 输入，oe=0（高阻）；[3] 输出 frame_ready
         gpio1_oe[6]  = 1'b1; gpio1_out[6]  = any_ready;   // STATUS -> P2-7
         gpio1_oe[28] = 1'b1; gpio1_out[28] = lcd_rgb[21]; // LCD_R5
         gpio1_oe[8]  = 1'b1; gpio1_out[8]  = sync_level;  // SYNC_A -> P2-9
         gpio1_oe[9]  = 1'b1; gpio1_out[9]  = sync_level;  // SYNC_B -> P2-10
-        // 把两路 MaixCAM 的 SCK/MOSI 引出来（1 输入扇出多输出，仅供测量/试验）
-        // 按 P2 排针编号：14/16/18/20，对应 Gpio1[11]/[13]/[15]/[17]
         gpio1_oe[11] = 1'b1; gpio1_out[11] = spi_a_sck;   // P2-14 = Gpio1[11] = A14
         gpio1_oe[13] = 1'b1; gpio1_out[13] = spi_a_mosi;  // P2-16 = Gpio1[13] = B13
         gpio1_oe[15] = 1'b1; gpio1_out[15] = spi_b_sck;   // P2-18 = Gpio1[15] = C15
@@ -456,11 +577,22 @@ module top (
     end
 
     // ---------------- UART debug ----------------
+    // b_pix 高位打包双目自动校准状态：
+    //   [31]=cal_locked, [30:29]=disp_mode, [28]=proc_ready,
+    //   [27:23]=cal_dy_left, [22:18]=cal_dy_right, [17:10]=cal_dy_q12[19:12] (整数像素偏移),
+    //   [1:0]={seen_a_cs, seen_b_cs}
+    wire [31:0] dbg_stereo_status = {
+        cal_locked, disp_mode_ddr, proc_ready,
+        cal_dy_left[4:0], cal_dy_right[4:0],
+        cal_dy_q12[19:12],
+        8'd0, seen_a_cs, seen_b_cs
+    };
+
     dbg_uart u_dbg (
         .clk     (ddr_clk_out),
         .rst_n   (rst_vid_n),
         .a_bytes (dbg_a_bytes), .a_hdr(dbg_a_hdr), .a_done(dbg_a_done), .a_crc(dbg_a_magic), .a_pix(skew_ticks),
-        .b_bytes (dbg_b_bytes), .b_hdr(dbg_b_hdr), .b_done(dbg_b_done), .b_crc(dbg_b_magic), .b_pix({30'd0, seen_a_cs, seen_b_cs}),
+        .b_bytes (dbg_b_bytes), .b_hdr(dbg_b_hdr), .b_done(dbg_b_done), .b_crc(dbg_b_magic), .b_pix(dbg_stereo_status),
         .a_rdy   (frame_ready_a), .b_rdy(frame_ready_b),
         .init    (ddr_init_calib),
         .tx      (uart_tx)
@@ -468,6 +600,6 @@ module top (
 
     // ---------------- LED ----------------
     assign Led[0] = ddr_init_calib;
-    assign Led[1] = any_ready;
+    assign Led[1] = proc_ready ? cal_locked : any_ready;
 
 endmodule
