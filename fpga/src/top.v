@@ -4,7 +4,7 @@
 //   SPI A : P2-1 SCK / P2-2 MOSI / P2-3 CS / GND
 //   SPI B : P2-4 SCK / P2-8(临时E17) MOSI / P2-6 CS / GND
 //   KEY0 (P20)  : 循环切换显示模式 (0:原始A+B -> 1:校正A+B -> 2:校正A+深度热力图)
-//   KEY1 (AB18) : 手动触发重新自动基线/极线校准
+//   KEY1 (AB18) : 短按立即触发自动基线/极线校准，长按>=0.8s切换热力图伪彩色(Turbo/Jet/Hot/Gray)
 //   KEY2 (V17)  : 系统复位 Rst_n
 //   DDR3 : 板载 2 x MT41K256M16TW，32bit / 1GB / 1.35V
 //   LCD  : P1 Gpio0 + Gpio1[28] (R5)，800x480 RGB565
@@ -131,6 +131,9 @@ module top (
     reg        k0_stable, k1_stable;
     reg        k0_prev, k1_prev;
     reg [1:0]  disp_mode_ddr;      // 默认 0：原始A+B（与main完全一致），按KEY0切到1校正A+B / 2校正A+热力图
+    reg [1:0]  cmap_sel_ddr;       // 0:Turbo 1:Jet 2:Hot 3:Gray
+    reg [26:0] k1_hold_cnt;
+    reg        k1_long_fired;
     reg        recal_req_pulse;
 
     always @(posedge ddr_clk_out or negedge rst_vid_n) begin
@@ -140,6 +143,9 @@ module top (
             k0_stable <= 1'b1; k1_stable <= 1'b1;
             k0_prev <= 1'b1; k1_prev <= 1'b1;
             disp_mode_ddr <= 2'd0;
+            cmap_sel_ddr  <= 2'd0;
+            k1_hold_cnt   <= 27'd0;
+            k1_long_fired <= 1'b0;
             recal_req_pulse <= 1'b0;
         end else begin
             k0_sync <= {k0_sync[0], Key0};
@@ -167,9 +173,20 @@ module top (
             if (k0_prev && !k0_stable) begin
                 disp_mode_ddr <= (disp_mode_ddr == 2'd2) ? 2'd0 : (disp_mode_ddr + 2'd1);
             end
-            // KEY1 下降沿（按下）：触发重新自动基线/极线校准
-            if (k1_prev && !k1_stable) begin
-                recal_req_pulse <= 1'b1;
+            // KEY1：短按释放立即触发自动基线/极线校准；长按 >= 0.8s 切换热力图伪彩色
+            if (!k1_stable) begin
+                if (k1_hold_cnt < 27'd80_000_000) begin
+                    k1_hold_cnt <= k1_hold_cnt + 27'd1;
+                end else if (!k1_long_fired) begin
+                    k1_long_fired <= 1'b1;
+                    cmap_sel_ddr  <= cmap_sel_ddr + 2'd1;
+                end
+            end else begin
+                if (!k1_prev && !k1_long_fired) begin
+                    recal_req_pulse <= 1'b1;
+                end
+                k1_hold_cnt   <= 27'd0;
+                k1_long_fired <= 1'b0;
             end
         end
     end
@@ -318,6 +335,7 @@ module top (
     wire signed [19:0] cal_dy_q12;
     wire signed [15:0] cal_droll_q12;
     wire signed [4:0]  cal_dy_left, cal_dy_right;
+    wire [7:0]         depth_invalid_pct;
 
     stereo_pipeline_ctrl u_stereo (
         .clk           (ddr_clk_out),
@@ -327,6 +345,7 @@ module top (
         .frame_ready_b (frame_ready_b),
         .ready_bank_b  (ready_bank_b),
         .recal_req     (recal_req_pulse),
+        .cmap_sel      (cmap_sel_ddr),
         .rd_req        (bg_rd_req),
         .rd_addr       (bg_rd_addr),
         .rd_data       (bg_rd_data),
@@ -343,7 +362,8 @@ module top (
         .cal_dy_q12    (cal_dy_q12),
         .cal_droll_q12 (cal_droll_q12),
         .cal_dy_left   (cal_dy_left),
-        .cal_dy_right  (cal_dy_right)
+        .cal_dy_right  (cal_dy_right),
+        .invalid_pct   (depth_invalid_pct)
     );
 
     // ---------------- DDR3 仲裁（LCD 最高优 > SPI A/B 写 > 后台视觉引擎） ----------------
@@ -577,15 +597,15 @@ module top (
     end
 
     // ---------------- UART debug ----------------
-    // b_pix 高位打包双目自动校准状态：
-    //   [31]=cal_locked, [30:29]=disp_mode, [28]=proc_ready,
-    //   [27:23]=cal_dy_left, [22:18]=cal_dy_right, [17:10]=cal_dy_q12[19:12] (整数像素偏移),
-    //   [1:0]={seen_a_cs, seen_b_cs}
+    // b_pix 打包双目自动校准与深度无效点统计：
+    //   [31]=cal_locked, [30:29]=disp_mode, [28]=proc_ready, [27:26]=cmap_sel,
+    //   [25:18]=invalid_pct(0..100%), [17:10]=cal_dy_px(signed int8),
+    //   [9:5]=cal_dy_left, [4:0]=cal_dy_right
     wire [31:0] dbg_stereo_status = {
-        cal_locked, disp_mode_ddr, proc_ready,
-        cal_dy_left[4:0], cal_dy_right[4:0],
+        cal_locked, disp_mode_ddr, proc_ready, cmap_sel_ddr,
+        depth_invalid_pct,
         cal_dy_q12[19:12],
-        8'd0, seen_a_cs, seen_b_cs
+        cal_dy_left[4:0], cal_dy_right[4:0]
     };
 
     dbg_uart u_dbg (

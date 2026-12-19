@@ -37,6 +37,7 @@ module stereo_pipeline_ctrl #(
     input  wire               frame_ready_b,
     input  wire               ready_bank_b,
     input  wire               recal_req,       // 手动触发重新自动校准（单拍脉冲）
+    input  wire [1:0]         cmap_sel,        // 伪彩色方案 0:Turbo 1:Jet 2:Hot 3:Gray
 
     // 共享后台 DDR3 读口
     output wire               rd_req,
@@ -59,7 +60,8 @@ module stereo_pipeline_ctrl #(
     output wire signed [19:0] cal_dy_q12,
     output wire signed [15:0] cal_droll_q12,
     output wire signed [4:0]  cal_dy_left,
-    output wire signed [4:0]  cal_dy_right
+    output wire signed [4:0]  cal_dy_right,
+    output wire [7:0]         invalid_pct      // 深度图无效点比例 0..100 (%)
 );
     localparam [2:0] S_IDLE   = 3'd0,
                      S_RECT_A = 3'd1,
@@ -196,8 +198,10 @@ module stereo_pipeline_ctrl #(
         .rect_a_base (dst_a),
         .rect_b_base (dst_b),
         .depth_base  (dst_d),
+        .cmap_sel    (cmap_sel),
         .busy        (),
         .done        (dep_done),
+        .invalid_pct (invalid_pct),
         .rd_req      (dep_rd_req),
         .rd_addr     (dep_rd_addr),
         .rd_data     (rd_data),

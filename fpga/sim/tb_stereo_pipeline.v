@@ -42,6 +42,7 @@ module tb_stereo_pipeline;
     wire signed [19:0] cal_dy_q12;
     wire signed [15:0] cal_droll_q12;
     wire signed [4:0]  cal_dy_left, cal_dy_right;
+    wire [7:0]         invalid_pct;
 
     // DDR3 IP 行为模型接口
     wire [2:0]   ddr_cmd;
@@ -127,6 +128,7 @@ module tb_stereo_pipeline;
         .frame_ready_b (frame_ready_b),
         .ready_bank_b  (ready_bank_b),
         .recal_req     (recal_req),
+        .cmap_sel      (2'd0),
         .rd_req        (bg_rd_req),
         .rd_addr       (bg_rd_addr),
         .rd_data       (bg_rd_data),
@@ -143,7 +145,8 @@ module tb_stereo_pipeline;
         .cal_dy_q12    (cal_dy_q12),
         .cal_droll_q12 (cal_droll_q12),
         .cal_dy_left   (cal_dy_left),
-        .cal_dy_right  (cal_dy_right)
+        .cal_dy_right  (cal_dy_right),
+        .invalid_pct   (invalid_pct)
     );
 
     // 覆写 auto_epipolar_cal 小图参数，使采样带落在 128x48 范围内
@@ -260,7 +263,7 @@ module tb_stereo_pipeline;
 
             wait (proc_busy == 1'b0);
             repeat (5) @(posedge clk);
-            $display("[Frame %0d] proc_ready=%0d proc_bank=%0d cal_locked=%0d dy_l=%0d dy_r=%0d cal_dy_px=%.2f",
+            $display("[Frame %0d] proc_ready=%0d proc_bank=%0d cal_locked=%0d dy_l=%0d dy_r=%0d cal_dy_px=%.2f invalid=%0d%%",
                      f, proc_ready, proc_bank, cal_locked,
                      $signed(cal_dy_left), $signed(cal_dy_right),
                      $itor($signed(cal_dy_q12)) / 4096.0);

@@ -15,7 +15,7 @@ module stereo_depth_eng #(
     parameter [9:0] IMG_W      = 10'd400,
     parameter [9:0] IMG_H      = 10'd480,
     parameter [9:0] LINE_BEATS = 10'd25,
-    parameter [5:0] COST_MAX   = 6'd16,
+    parameter [5:0] COST_MAX   = 6'd18,
     parameter [5:0] UNIQ_MIN   = 6'd1
 )(
     input  wire         clk,
@@ -24,9 +24,11 @@ module stereo_depth_eng #(
     input  wire [28:0]  rect_a_base,
     input  wire [28:0]  rect_b_base,
     input  wire [28:0]  depth_base,
+    input  wire [1:0]   cmap_sel,
 
     output reg          busy,
     output reg          done,
+    output reg  [7:0]   invalid_pct,
 
     output reg          rd_req,
     output reg  [28:0]  rd_addr,
@@ -145,6 +147,9 @@ module stereo_depth_eng #(
     reg [5:0] filt_disp_r;
     reg [9:0] wx;
     reg [255:0] out_shift;
+    localparam [11:0] PCT_STEP = (IMG_W * IMG_H) / 100;
+    reg [11:0] inv_sub_cnt;
+    reg [7:0]  inv_pct_acc;
 
     // 固定取 beat_cap[15:0]，零 256:16 动态 MUX！
     wire [15:0] cur_rgb = beat_cap[15:0];
@@ -214,11 +219,13 @@ module stereo_depth_eng #(
         end
     endfunction
 
-    wire [5:0]  filt_disp_w = median3(dm0, dm1, dl_q);
+    wire [6:0]  avg_lr      = {1'b0, dm0} + {1'b0, dl_q};
+    wire [5:0]  filt_disp_w = (dm1 == 6'd0 && dm0 != 6'd0 && dl_q != 6'd0) ? avg_lr[6:1] : median3(dm0, dm1, dl_q);
     wire [15:0] heat_rgb565;
     depth_colormap u_cmap (
-        .disp   (filt_disp_r),
-        .rgb565 (heat_rgb565)
+        .disp     (filt_disp_r),
+        .cmap_sel (cmap_sel),
+        .rgb565   (heat_rgb565)
     );
 
     function [1:0] next_slot3;
@@ -232,7 +239,8 @@ module stereo_depth_eng #(
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             st <= S_IDLE;
-            busy <= 1'b0; done <= 1'b0;
+            busy <= 1'b0; done <= 1'b0; invalid_pct <= 8'd0;
+            inv_sub_cnt <= 12'd0; inv_pct_acc <= 8'd0;
             rd_req <= 1'b0; rd_addr <= 29'd0;
             wr_req <= 1'b0; wr_addr <= 29'd0; wr_data <= 256'd0;
             y_out <= 10'd0; y_load <= 10'd0;
@@ -269,8 +277,10 @@ module stereo_depth_eng #(
                     rd_req <= 1'b0;
                     wr_req <= 1'b0;
                     if (start) begin
-                        busy      <= 1'b1;
-                        y_out     <= 10'd0;
+                        busy        <= 1'b1;
+                        inv_sub_cnt <= 12'd0;
+                        inv_pct_acc <= 8'd0;
+                        y_out       <= 10'd0;
                         y_load    <= 10'd0;
                         load_slot <= 2'd0;
                         init_rows <= 2'd0;
@@ -559,6 +569,14 @@ module stereo_depth_eng #(
 
                 S_WR_PX: begin
                     out_shift <= {heat_rgb565, out_shift[255:16]};
+                    if (filt_disp_r == 6'd0) begin
+                        if (inv_sub_cnt + 12'd1 >= PCT_STEP) begin
+                            inv_sub_cnt <= 12'd0;
+                            if (inv_pct_acc < 8'd100) inv_pct_acc <= inv_pct_acc + 8'd1;
+                        end else begin
+                            inv_sub_cnt <= inv_sub_cnt + 12'd1;
+                        end
+                    end
 
                     if (wx[3:0] == 4'd15) begin
                         wr_req  <= 1'b1;
@@ -579,6 +597,7 @@ module stereo_depth_eng #(
                         wr_req <= 1'b0;
                         if (wx == IMG_W - 1'b1) begin
                             if (y_out == IMG_H - 1'b1) begin
+                                invalid_pct <= inv_pct_acc;
                                 busy <= 1'b0;
                                 done <= 1'b1;
                                 st   <= S_IDLE;

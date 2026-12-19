@@ -301,7 +301,15 @@ module ddr3_lcd #(
                                                {16'd0,bit_level};
         endcase
     end
-    assign lcd_rgb = de_r ? (video ? rgb888 : test_rgb) : 24'h000000;
+    // 模式 1（校正 A+B 并排）叠加 4 条 1px 细绿水平极线参考线，直观验证左右对应点同行
+    reg epipolar_line_r;
+    always @(posedge lcd_pclk or negedge lcd_rst_n) begin
+        if (!lcd_rst_n) epipolar_line_r <= 1'b0;
+        else epipolar_line_r <= (disp_mode == 2'd1) && proc_valid &&
+                                (src_v == 11'd96 || src_v == 11'd192 || src_v == 11'd288 || src_v == 11'd384);
+    end
+    wire [23:0] video_rgb = epipolar_line_r ? 24'h00ff00 : rgb888;
+    assign lcd_rgb = de_r ? (video ? video_rgb : test_rgb) : 24'h000000;
     assign lcd_de  = de_r;
     assign lcd_hs  = hs_r;
     assign lcd_vs  = vs_r;
