@@ -20,6 +20,7 @@
         <File path="src/ddr3_arb.v" type="file.verilog" enable="1"/>
         <File path="src/ddr3_fb_writer.v" type="file.verilog" enable="1"/>
         <File path="src/ddr3_lcd.v" type="file.verilog" enable="1"/>
+        <File path="src/lcd_osd.v" type="file.verilog" enable="1"/>
         <File path="src/depth_colormap.v" type="file.verilog" enable="1"/>
         <File path="src/rectify_eng.v" type="file.verilog" enable="1"/>
         <File path="src/auto_epipolar_cal.v" type="file.verilog" enable="1"/>

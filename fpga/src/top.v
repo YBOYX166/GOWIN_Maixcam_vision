@@ -425,12 +425,20 @@ module top (
     reg [1:0] fr_sync_a, rb_sync_a, fr_sync_b, rb_sync_b;
     reg [1:0] pr_sync, pb_sync;
     reg [1:0] dm_sync0, dm_sync1;
+    reg [1:0] cm_sync0, cm_sync1;
+    reg [1:0] cl_sync;
+    reg [7:0] dy_sync0, dy_sync1;
+    reg [7:0] inv_sync0, inv_sync1;
     always @(posedge lcd_pclk or negedge rst_lcd_base_n) begin
         if (!rst_lcd_base_n) begin
             fr_sync_a <= 2'b00; rb_sync_a <= 2'b00;
             fr_sync_b <= 2'b00; rb_sync_b <= 2'b00;
             pr_sync   <= 2'b00; pb_sync   <= 2'b00;
             dm_sync0  <= 2'd0;  dm_sync1  <= 2'd0;
+            cm_sync0  <= 2'd0;  cm_sync1  <= 2'd0;
+            cl_sync   <= 2'b00;
+            dy_sync0  <= 8'd0;  dy_sync1  <= 8'd0;
+            inv_sync0 <= 8'd0;  inv_sync1 <= 8'd0;
         end else begin
             fr_sync_a <= {fr_sync_a[0], frame_ready_a};
             rb_sync_a <= {rb_sync_a[0], ready_bank_a};
@@ -440,6 +448,13 @@ module top (
             pb_sync   <= {pb_sync[0],   proc_bank};
             dm_sync0  <= disp_mode_ddr;
             dm_sync1  <= dm_sync0;
+            cm_sync0  <= cmap_sel_ddr;
+            cm_sync1  <= cm_sync0;
+            cl_sync   <= {cl_sync[0], cal_locked};
+            dy_sync0  <= cal_dy_q12[19:12];
+            dy_sync1  <= dy_sync0;
+            inv_sync0 <= depth_invalid_pct;
+            inv_sync1 <= inv_sync0;
         end
     end
     wire frame_ready_lcd_a = fr_sync_a[1];
@@ -451,17 +466,28 @@ module top (
     wire any_ready         = frame_ready_lcd_a | frame_ready_lcd_b;
 
     reg       disp_bank_a, disp_bank_b, disp_proc_bank;
-    reg [1:0] disp_mode_lcd;
+    reg [1:0] disp_mode_lcd, cmap_sel_lcd;
+    reg       cal_locked_lcd;
+    reg signed [7:0] cal_dy_lcd;
+    reg [7:0] invalid_pct_lcd;
     wire      lcd_frame_start;
     always @(posedge lcd_pclk or negedge rst_lcd_base_n) begin
         if (!rst_lcd_base_n) begin
             disp_bank_a    <= 1'b0;
             disp_bank_b    <= 1'b0;
             disp_proc_bank <= 1'b0;
-            disp_mode_lcd  <= 2'd0;
+            disp_mode_lcd   <= 2'd0;
+            cmap_sel_lcd    <= 2'd0;
+            cal_locked_lcd  <= 1'b0;
+            cal_dy_lcd      <= 8'sd0;
+            invalid_pct_lcd <= 8'd0;
         end else begin
             if (lcd_frame_start) begin
-                disp_mode_lcd <= dm_sync1;
+                disp_mode_lcd   <= dm_sync1;
+                cmap_sel_lcd    <= cm_sync1;
+                cal_locked_lcd  <= cl_sync[1];
+                cal_dy_lcd      <= $signed(dy_sync1);
+                invalid_pct_lcd <= inv_sync1;
                 if (proc_ready_lcd)
                     disp_proc_bank <= proc_bank_lcd_in;
 
@@ -514,8 +540,12 @@ module top (
         .disp_bank_a  (disp_bank_a),
         .disp_bank_b  (disp_bank_b),
         .disp_mode    (disp_mode_lcd),
+        .cmap_sel     (cmap_sel_lcd),
         .proc_valid   (proc_ready_lcd),
         .proc_bank    (disp_proc_bank),
+        .cal_locked   (cal_locked_lcd),
+        .cal_dy_px    (cal_dy_lcd),
+        .invalid_pct  (invalid_pct_lcd),
         .init_calib   (ddr_init_calib),
         .ddr_clk_en   (ddr_init_calib),
         .rd_req       (rd_req),

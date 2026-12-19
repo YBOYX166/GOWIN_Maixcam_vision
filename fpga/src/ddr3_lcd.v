@@ -33,8 +33,12 @@ module ddr3_lcd #(
     input  wire         disp_bank_a,
     input  wire         disp_bank_b,
     input  wire [1:0]   disp_mode,
+    input  wire [1:0]   cmap_sel,
     input  wire         proc_valid,
     input  wire         proc_bank,
+    input  wire         cal_locked,
+    input  wire signed [7:0] cal_dy_px,
+    input  wire [7:0]   invalid_pct,
     input  wire         init_calib,
     input  wire         ddr_clk_en,
     output reg          rd_req,
@@ -309,7 +313,23 @@ module ddr3_lcd #(
                                 (src_v == 11'd96 || src_v == 11'd192 || src_v == 11'd288 || src_v == 11'd384);
     end
     wire [23:0] video_rgb = epipolar_line_r ? 24'h00ff00 : rgb888;
-    assign lcd_rgb = de_r ? (video ? video_rgb : test_rgb) : 24'h000000;
+    wire        osd_en;
+    wire [23:0] osd_rgb;
+    lcd_osd u_osd (
+        .lcd_pclk    (lcd_pclk),
+        .lcd_rst_n   (lcd_rst_n),
+        .src_h       (src_h),
+        .src_v       (src_v),
+        .disp_mode   (disp_mode),
+        .cmap_sel    (cmap_sel),
+        .proc_valid  (proc_valid),
+        .cal_locked  (cal_locked),
+        .cal_dy_px   (cal_dy_px),
+        .invalid_pct (invalid_pct),
+        .osd_en      (osd_en),
+        .osd_rgb     (osd_rgb)
+    );
+    assign lcd_rgb = de_r ? (osd_en ? osd_rgb : (video ? video_rgb : test_rgb)) : 24'h000000;
     assign lcd_de  = de_r;
     assign lcd_hs  = hs_r;
     assign lcd_vs  = vs_r;
