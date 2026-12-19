@@ -2,13 +2,14 @@
 // stereo_pipeline_ctrl —— 全 FPGA 端双目视觉管线总控
 //
 // 处理流程（每次两路新帧到达时触发）：
-//   1) S_RECT_A : 校正左目 Raw A -> Rect A (48000 / 60000)
-//   2) S_RECT_B : 校正右目 Raw B -> Rect B (72000 / 84000)，实时叠加自动校准偏移
+//   1) S_RECT_A : 左目校正 Raw A -> Rect A (48000 / 60000)
+//   2) S_RECT_B : 右目校正 Raw B -> Rect B (72000 / 84000)，实时叠加自动校准偏移与滚转
 //   3) S_CAL    : 自动基线/极线校准（开机未锁定时 / KEY1 重校准 / 每 32 帧巡检）
-//   4) S_DEPTH  : 2D 3x5 Census 立体匹配 + 伪热力图 -> Depth (96000 / 108000)
+//   4) S_DEPTH  : 近距离 10-50cm 2D 3x5 Census 立体匹配 + 伪热力图 -> Depth (96000 / 108000)
 //   5) S_DONE   : 翻转双 bank（proc_bank / proc_ready），供 LCD 无撕裂切换
 //
-// 同一时刻仅有一个子引擎访问 DDR3，内部直接复用单一 bg_rd_* 和 bg_wr_* 接口。
+// 默认单应矩阵为单位阵，避免旧支架静态外参引入错误扭曲；
+// 实际竖直错位 (±32 px) 与滚转角 (±5.6°) 由 auto_epipolar_cal 实时对齐。
 // =====================================================================
 `timescale 1ns / 1ps
 
@@ -22,14 +23,13 @@ module stereo_pipeline_ctrl #(
     parameter [28:0] RECT_A_BASE  = 29'd48000,
     parameter [28:0] RECT_B_BASE  = 29'd72000,
     parameter [28:0] DEPTH_BASE   = 29'd96000,
-    // 默认单应矩阵（来自 calibration/result.json 精确 Bouguet 极线校正 + Q12 最小二乘拟合）
-    // 任意深度/视场 |dy| <= 0.43 px，视差 x_B - x_A = +2..+61 px（覆盖 0.5m..10m）
-    parameter signed [27:0] LA00 = 28'sd4054,  LA01 = 28'sd45,   LA02 = 28'sd73929,
-    parameter signed [27:0] LA10 = -28'sd44,   LA11 = 28'sd4071, LA12 = 28'sd6448,
+    // 默认单位单应矩阵（由 auto_epipolar_cal 根据实拍画面实时收敛 dy 与 droll）
+    parameter signed [27:0] LA00 = 28'sd4096,  LA01 = 28'sd0,    LA02 = 28'sd0,
+    parameter signed [27:0] LA10 = 28'sd0,     LA11 = 28'sd4096, LA12 = 28'sd0,
     parameter signed [27:0] LA20 = 28'sd0,     LA21 = 28'sd0,    LA22 = 28'sd4096,
-    parameter signed [27:0] RB00 = 28'sd4455,  RB01 = 28'sd29,   RB02 = -28'sd126425,
-    parameter signed [27:0] RB10 = 28'sd213,   RB11 = 28'sd4289, RB12 = -28'sd32514,
-    parameter signed [27:0] RB20 = 28'sd1,     RB21 = 28'sd0,    RB22 = 28'sd4096
+    parameter signed [27:0] RB00 = 28'sd4096,  RB01 = 28'sd0,    RB02 = 28'sd0,
+    parameter signed [27:0] RB10 = 28'sd0,     RB11 = 28'sd4096, RB12 = 28'sd0,
+    parameter signed [27:0] RB20 = 28'sd0,     RB21 = 28'sd0,    RB22 = 28'sd4096
 )(
     input  wire               clk,
     input  wire               rst_n,
@@ -138,7 +138,7 @@ module stereo_pipeline_ctrl #(
         .wr_ack    (wr_ack   && (st == S_RECT_A))
     );
 
-    // ---- 右目校正引擎（注入自动基线/极线校准偏移） ----
+    // ---- 右目校正引擎（注入自动基线/极线校准偏移与滚转） ----
     rectify_eng #(
         .H00(RB00), .H01(RB01), .H02(RB02),
         .H10(RB10), .H11(RB11), .H12(RB12),
@@ -165,7 +165,7 @@ module stereo_pipeline_ctrl #(
         .wr_ack    (wr_ack   && (st == S_RECT_B))
     );
 
-    // ---- 自动基线/极线校准引擎 ----
+    // ---- 自动基线/极线校准引擎（水平梯度匹配，宽视差 dx=16..208px，宽 dy=±16px） ----
     auto_epipolar_cal #(
         .IMG_W(IMG_W), .IMG_H(IMG_H), .LINE_BEATS(LINE_BEATS)
     ) u_cal (
@@ -189,7 +189,7 @@ module stereo_pipeline_ctrl #(
         .cal_locked    (cal_locked)
     );
 
-    // ---- 2D 3x5 Census 立体匹配 + 伪热力图引擎 ----
+    // ---- 近距离 10-50cm 2D 3x5 Census 立体匹配 + 伪热力图引擎 ----
     stereo_depth_eng #(
         .IMG_W(IMG_W), .IMG_H(IMG_H), .LINE_BEATS(LINE_BEATS)
     ) u_depth (

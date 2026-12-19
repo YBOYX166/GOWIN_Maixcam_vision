@@ -1,19 +1,19 @@
 // =====================================================================
-// tb_stereo_pipeline —— 全 FPGA 双目自动极线校准 + 校正 + 2D 3x5 Census 深度伪热力图
-//                       端到端自检仿真（匹配真实 T_x > 0 物理几何 x_B = x_A + d）
+// tb_stereo_pipeline —— 近距离 10-50cm 双目自动极线校准 + 2D 3x5 Census 深度
+//                       端到端自检仿真（测试 +10 行竖直错位收敛 + 宽视差 24/48 px）
 // =====================================================================
 `timescale 1ns / 1ps
 
 module tb_stereo_pipeline;
-    localparam [9:0]  W          = 10'd128;
-    localparam [9:0]  H          = 10'd48;
-    localparam [9:0]  LBEATS     = 10'd8;        // 128 / 16
-    localparam [28:0] FBEATS     = 29'd384;      // 48 * 8
+    localparam [9:0]  W          = 10'd160;
+    localparam [9:0]  H          = 10'd64;
+    localparam [9:0]  LBEATS     = 10'd10;       // 160 / 16
+    localparam [28:0] FBEATS     = 29'd640;      // 64 * 10
     localparam [28:0] RAW_A_BASE = 29'd0;
-    localparam [28:0] RAW_B_BASE = 29'd768;
-    localparam [28:0] RECT_A_BASE= 29'd1536;
-    localparam [28:0] RECT_B_BASE= 29'd2304;
-    localparam [28:0] DEPTH_BASE = 29'd3072;
+    localparam [28:0] RAW_B_BASE = 29'd1280;
+    localparam [28:0] RECT_A_BASE= 29'd2560;
+    localparam [28:0] RECT_B_BASE= 29'd3840;
+    localparam [28:0] DEPTH_BASE = 29'd5120;
 
     reg clk = 1'b0;
     always #5 clk = ~clk;   // 100 MHz
@@ -23,14 +23,12 @@ module tb_stereo_pipeline;
     reg frame_ready_b = 1'b0, ready_bank_b = 1'b0;
     reg recal_req = 1'b0;
 
-    // 模拟周期性 LCD 读请求与 lcd_rd_busy 门控
     reg         lcd_rd_busy = 1'b0;
     reg         lcd_rd_req  = 1'b0;
     reg  [28:0] lcd_rd_addr = 29'd0;
     wire        lcd_rd_ack, lcd_rd_valid;
     wire [255:0] lcd_rd_data;
 
-    // 后台引擎接口
     wire        bg_rd_req, bg_rd_ack, bg_rd_valid;
     wire [28:0] bg_rd_addr;
     wire [255:0] bg_rd_data;
@@ -44,7 +42,6 @@ module tb_stereo_pipeline;
     wire signed [4:0]  cal_dy_left, cal_dy_right;
     wire [7:0]         invalid_pct;
 
-    // DDR3 IP 行为模型接口
     wire [2:0]   ddr_cmd;
     wire         ddr_cmd_en;
     wire [28:0]  ddr_addr;
@@ -57,16 +54,15 @@ module tb_stereo_pipeline;
     reg  [255:0] ddr_ip_rd_data = 256'd0;
     reg          ddr_ip_rd_valid = 1'b0;
 
-    // 简易 DDR3 内存（按拍寻址：beat_idx = addr >> 3）
-    reg [255:0] mem [0:4095];
+    reg [255:0] mem [0:8191];
 
     always @(posedge clk) begin
         ddr_ip_rd_valid <= 1'b0;
         if (ddr_cmd_en && ddr_cmd_ready) begin
             if (ddr_cmd == 3'b000 && ddr_wr_en) begin
-                mem[ddr_addr[14:3]] <= ddr_wr_data;
+                mem[ddr_addr[15:3]] <= ddr_wr_data;
             end else if (ddr_cmd == 3'b001) begin
-                ddr_ip_rd_data  <= mem[ddr_addr[14:3]];
+                ddr_ip_rd_data  <= mem[ddr_addr[15:3]];
                 ddr_ip_rd_valid <= 1'b1;
             end
         end
@@ -108,18 +104,11 @@ module tb_stereo_pipeline;
         .ref_req     (ddr_ref)
     );
 
-    // 单位单应矩阵，专门测试自动垂直偏移收敛（+4 行）+ 2D 3x5 Census 视差恢复
     stereo_pipeline_ctrl #(
         .IMG_W(W), .IMG_H(H), .LINE_BEATS(LBEATS), .FRAME_BEATS(FBEATS),
         .RAW_A_BASE(RAW_A_BASE), .RAW_B_BASE(RAW_B_BASE),
         .RECT_A_BASE(RECT_A_BASE), .RECT_B_BASE(RECT_B_BASE),
-        .DEPTH_BASE(DEPTH_BASE),
-        .LA00(28'sd4096), .LA01(28'sd0), .LA02(28'sd0),
-        .LA10(28'sd0),    .LA11(28'sd4096), .LA12(28'sd0),
-        .LA20(28'sd0),    .LA21(28'sd0),    .LA22(28'sd4096),
-        .RB00(28'sd4096), .RB01(28'sd0), .RB02(28'sd0),
-        .RB10(28'sd0),    .RB11(28'sd4096), .RB12(28'sd0),
-        .RB20(28'sd0),    .RB21(28'sd0),    .RB22(28'sd4096)
+        .DEPTH_BASE(DEPTH_BASE)
     ) u_dut (
         .clk           (clk),
         .rst_n         (rst_n),
@@ -149,25 +138,26 @@ module tb_stereo_pipeline;
         .invalid_pct   (invalid_pct)
     );
 
-    // 覆写 auto_epipolar_cal 小图参数，使 x_B = x_A + dx 落在 128x48 范围内
-    defparam u_dut.u_cal.Y_START  = 10'd12;
-    defparam u_dut.u_cal.Y_STEP   = 10'd4;
-    defparam u_dut.u_cal.NUM_ROWS = 4'd6;
-    defparam u_dut.u_cal.LEFT_X0  = 10'd16;
-    defparam u_dut.u_cal.RIGHT_X0 = 10'd64;
-    defparam u_dut.u_cal.PATCH_W  = 8'd24;
-    defparam u_dut.u_cal.DX_MIN   = 8'd4;
-    defparam u_dut.u_cal.DX_MAX   = 8'd28;
+    // 覆写小图半分辨参数 (W=160 -> W_H=80)
+    defparam u_dut.u_cal.Y_START    = 10'd18;
+    defparam u_dut.u_cal.Y_STEP     = 10'd6;
+    defparam u_dut.u_cal.NUM_ROWS   = 4'd5;
+    defparam u_dut.u_cal.LEFT_X0_H  = 9'd6;
+    defparam u_dut.u_cal.RIGHT_X0_H = 9'd22;
+    defparam u_dut.u_cal.PATCH_W_H  = 8'd16;
+    defparam u_dut.u_cal.DX_MIN_H   = 8'd4;
+    defparam u_dut.u_cal.DX_MAX_H   = 8'd36;
 
-    // 合成强纹理函数：根据 (x, y) 生成确定性 RGB565 像素
     function [15:0] scene_pix;
         input integer xx;
         input integer yy;
         input integer lum_bias;
-        integer h, g6, r5, b5;
+        integer bx, h, g6, r5, b5;
         begin
-            h  = ((xx * 37 + yy * 73) ^ (xx * yy * 13) ^ ((xx >> 2) * 19 + (yy >> 1) * 41)) & 63;
-            g6 = h + lum_bias;
+            // 2px 水平平滑纹理，保证 2x 降采样后依然具有强梯度和唯一性
+            bx = xx >> 1;
+            h  = ((bx * 37 + yy * 89) ^ (bx * yy * 17) ^ ((bx >> 1) * 23 + (yy >> 1) * 53)) & 47;
+            g6 = h + lum_bias + 8;
             if (g6 > 63) g6 = 63;
             if (g6 < 0)  g6 = 0;
             r5 = g6 >> 1;
@@ -179,11 +169,10 @@ module tb_stereo_pipeline;
     integer x, y, b_idx, p_idx, f;
     integer err_cnt = 0;
     reg [15:0] pix_a, pix_b;
-    integer fg_r_sum, fg_b_sum, fg_nz;
-    integer bg_r_sum, bg_b_sum, bg_nz;
+    integer fg_r_sum, fg_g_sum, fg_nz;
+    integer bg_r_sum, bg_g_sum, bg_nz;
     reg [15:0] dpix;
 
-    // 校验 lcd_rd_busy 期间绝不给 bg 放行 ack
     always @(posedge clk) begin
         if (rst_n && lcd_rd_busy && (bg_rd_ack || bg_wr_ack)) begin
             $display("[FAIL] bg accessed DDR while lcd_rd_busy=1!");
@@ -192,29 +181,25 @@ module tb_stereo_pipeline;
     end
 
     initial begin
-        for (b_idx = 0; b_idx < 4096; b_idx = b_idx + 1)
+        for (b_idx = 0; b_idx < 8192; b_idx = b_idx + 1)
             mem[b_idx] = 256'd0;
 
-        // 填充 Raw A (bank0 & bank1) 和 Raw B (bank0 & bank1)
-        // 真实 T_x > 0 物理几何：x_B = x_A + d（B 图像向右平移 +d），
-        // 且 Raw B 故意相对 Raw A 向下错位 +4 行（B(x+d, y+4) 对应 A(x, y)）：
-        //   前景 (x_A in [32..71], y in [14..34]) 视差 d=20 -> B 中位于 x_B in [52..91]
-        //   背景视差 d=8 -> B 中位于 x_B = x_A + 8
-        // 并给 Raw B 叠加 +6 的曝光亮度差。
+        // Raw B 故意相对 Raw A 向下错位 +10 行（测试宽范围 ±16 行自动校准！）
+        // 且叠加 +12 的大曝光差（测试水平梯度对曝光差的免疫性！）
+        // 前景 (x_A in [20..67], y in [18..45]) 视差 d=64 px（近景！）
+        // 背景视差 d=24 px（远景）
         for (y = 0; y < H; y = y + 1) begin
             for (x = 0; x < W; x = x + 1) begin
-                // A 图像
-                if (x >= 32 && x < 72 && y >= 14 && y < 34)
-                    pix_a = scene_pix(x + 100, y + 50, 0);   // 前景纹理
+                if (x >= 10 && x < 78 && y >= 14 && y < 48)
+                    pix_a = scene_pix(x + 113, y + 47, 0);
                 else
-                    pix_a = scene_pix(x, y, 0);              // 背景纹理
+                    pix_a = scene_pix(x, y, 0);
 
-                // B 图像：B(x, y) 对应 A(x - d, y - 4)
-                if (y >= 4) begin
-                    if (x >= 52 && x < 92 && (y - 4) >= 14 && (y - 4) < 34)
-                        pix_b = scene_pix((x - 20) + 100, (y - 4) + 50, 6);
-                    else if (x >= 8)
-                        pix_b = scene_pix(x - 8, y - 4, 6);
+                if (y >= 10) begin
+                    if (x >= 74 && x < 142 && (y - 10) >= 14 && (y - 10) < 48)
+                        pix_b = scene_pix((x - 64) + 113, (y - 10) + 47, 12);
+                    else if (x >= 24)
+                        pix_b = scene_pix(x - 24, y - 10, 12);
                     else
                         pix_b = 16'd0;
                 end else begin
@@ -234,7 +219,6 @@ module tb_stereo_pipeline;
         rst_n = 1'b1;
         repeat (5) @(posedge clk);
 
-        // 先测一次 LCD 读优先 + lcd_rd_busy 门控
         lcd_rd_busy = 1'b1;
         lcd_rd_req  = 1'b1;
         lcd_rd_addr = 29'd0;
@@ -244,7 +228,6 @@ module tb_stereo_pipeline;
         lcd_rd_busy = 1'b0;
         repeat (4) @(posedge clk);
 
-        // 连续喂 6 帧，观察自动基线/极线校准收敛与锁定
         frame_ready_a = 1'b1;
         frame_ready_b = 1'b1;
 
@@ -262,59 +245,59 @@ module tb_stereo_pipeline;
 
             wait (proc_busy == 1'b0);
             repeat (5) @(posedge clk);
-            $display("[Frame %0d] proc_ready=%0d proc_bank=%0d cal_locked=%0d dy_l=%0d dy_r=%0d cal_dy_px=%.2f invalid=%0d%%",
-                     f, proc_ready, proc_bank, cal_locked,
+            $display("[Frame %0d] proc_ready=%0d cal_locked=%0d dy_l=%0d dy_r=%0d cal_dy_px=%.2f invalid=%0d%%",
+                     f, proc_ready, cal_locked,
                      $signed(cal_dy_left), $signed(cal_dy_right),
                      $itor($signed(cal_dy_q12)) / 4096.0, invalid_pct);
         end
 
-        // 校验 1：自动校准应收敛到约 +4 px（允许 ±1 px 误差）并锁定
+        // 校验 1：自动校准应收敛到 +10 px（±1 px）并锁定
         if (!cal_locked) begin
             $display("[FAIL] auto_epipolar_cal did not lock!");
             err_cnt = err_cnt + 1;
         end
-        if ($signed(cal_dy_q12) < 20'sd12288 || $signed(cal_dy_q12) > 20'sd20480) begin
-            $display("[FAIL] cal_dy_q12=%0d out of expected [12288..20480] (+3..+5 px)!", $signed(cal_dy_q12));
+        if ($signed(cal_dy_q12) < 20'sd36864 || $signed(cal_dy_q12) > 20'sd45056) begin
+            $display("[FAIL] cal_dy_q12=%0d out of expected [36864..45056] (+9..+11 px)!", $signed(cal_dy_q12));
             err_cnt = err_cnt + 1;
         end
 
-        // 校验 2：检查最终深度伪热力图（前景 d=20 应偏绿/青高 G 低 B，背景 d=8 应偏蓝高 B）
-        fg_r_sum = 0; fg_b_sum = 0; fg_nz = 0;
-        bg_r_sum = 0; bg_b_sum = 0; bg_nz = 0;
+        // 校验 2：前景 d=64 (d_half=32 -> cmap=20, 高 G) vs 背景 d=24 (d_half=12 -> cmap=7, 低 G)
+        fg_r_sum = 0; fg_g_sum = 0; fg_nz = 0;
+        bg_r_sum = 0; bg_g_sum = 0; bg_nz = 0;
 
-        for (y = 18; y < 30; y = y + 1) begin
-            for (x = 40; x < 64; x = x + 1) begin
+        for (y = 24; y < 40; y = y + 1) begin
+            for (x = 28; x < 60; x = x + 1) begin
                 b_idx = DEPTH_BASE + (proc_bank ? FBEATS : 0) + y * LBEATS + (x >> 4);
                 dpix  = mem[b_idx][(x & 15)*16 +: 16];
                 if (dpix != 16'd0) begin
                     fg_nz    = fg_nz + 1;
-                    fg_r_sum = fg_r_sum + dpix[10:5];
-                    fg_b_sum = fg_b_sum + dpix[4:0];
+                    fg_r_sum = fg_r_sum + dpix[15:11];
+                    fg_g_sum = fg_g_sum + dpix[10:5];
                 end
             end
         end
 
-        for (y = 6; y < 12; y = y + 1) begin
-            for (x = 24; x < 64; x = x + 1) begin
+        for (y = 4; y < 14; y = y + 1) begin
+            for (x = 20; x < 100; x = x + 1) begin
                 b_idx = DEPTH_BASE + (proc_bank ? FBEATS : 0) + y * LBEATS + (x >> 4);
                 dpix  = mem[b_idx][(x & 15)*16 +: 16];
                 if (dpix != 16'd0) begin
                     bg_nz    = bg_nz + 1;
-                    bg_r_sum = bg_r_sum + dpix[10:5];
-                    bg_b_sum = bg_b_sum + dpix[4:0];
+                    bg_r_sum = bg_r_sum + dpix[15:11];
+                    bg_g_sum = bg_g_sum + dpix[10:5];
                 end
             end
         end
 
-        $display("[Depth Check] FG valid=%0d avg_G=%0d avg_B=%0d | BG valid=%0d avg_G=%0d avg_B=%0d",
-                 fg_nz, (fg_nz ? fg_r_sum/fg_nz : 0), (fg_nz ? fg_b_sum/fg_nz : 0),
-                 bg_nz, (bg_nz ? bg_r_sum/bg_nz : 0), (bg_nz ? bg_b_sum/bg_nz : 0));
+        $display("[Depth Check] FG valid=%0d avg_R=%0d avg_G=%0d | BG valid=%0d avg_R=%0d avg_G=%0d",
+                 fg_nz, (fg_nz ? fg_r_sum/fg_nz : 0), (fg_nz ? fg_g_sum/fg_nz : 0),
+                 bg_nz, (bg_nz ? bg_r_sum/bg_nz : 0), (bg_nz ? bg_g_sum/bg_nz : 0));
 
-        if (fg_nz < 100 || bg_nz < 100) begin
+        if (fg_nz < 300 || bg_nz < 300) begin
             $display("[FAIL] Too few valid depth pixels!");
             err_cnt = err_cnt + 1;
         end
-        if ((fg_r_sum / (fg_nz + 1)) <= (bg_r_sum / (bg_nz + 1))) begin
+        if ((fg_g_sum / (fg_nz + 1)) <= (bg_g_sum / (bg_nz + 1))) begin
             $display("[FAIL] Foreground heatmap is not warmer than background!");
             err_cnt = err_cnt + 1;
         end
