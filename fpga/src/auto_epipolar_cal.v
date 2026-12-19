@@ -1,6 +1,7 @@
 // =====================================================================
 // auto_epipolar_cal —— 全 FPGA 自动基线/极线垂直偏移与滚转微调引擎
 //   严格单写单同步读 BSRAM + 100MHz 时序优化（零乘法器，全移位相加）
+//   物理双目基线 T_x = +60.7 mm（B 在 A 左侧），同一点满足 x_B = x_A + dx (dx >= 0)
 // =====================================================================
 `timescale 1ns / 1ps
 
@@ -11,11 +12,11 @@ module auto_epipolar_cal #(
     parameter [9:0] Y_START    = 10'd120,
     parameter [9:0] Y_STEP     = 10'd40,
     parameter [3:0] NUM_ROWS   = 4'd6,
-    parameter [9:0] LEFT_X0    = 10'd110,
-    parameter [9:0] RIGHT_X0   = 10'd230,
+    parameter [9:0] LEFT_X0    = 10'd60,
+    parameter [9:0] RIGHT_X0   = 10'd180,
     parameter [7:0] PATCH_W    = 8'd64,
     parameter [7:0] DX_MIN     = 8'd0,
-    parameter [7:0] DX_MAX     = 8'd48,
+    parameter [7:0] DX_MAX     = 8'd60,
     parameter signed [4:0] MAX_DY = 5'sd6
 )(
     input  wire               clk,
@@ -241,19 +242,20 @@ module auto_epipolar_cal #(
                     end else upix <= upix + 1'b1;
                 end
 
+                // 正视差方向：x_B = x_A + dx (T_x > 0)
                 S_EVAL_INIT: begin
                     dx          <= DX_MIN;
                     px          <= 8'd0;
                     cur_sad     <= 16'd0;
                     best_dx_sad <= 16'hFFFF;
                     raddr_a     <= base_x[8:0];
-                    raddr_b     <= base_x[8:0] - {1'b0, DX_MIN};
+                    raddr_b     <= base_x[8:0] + {1'b0, DX_MIN};
                     st          <= S_EVAL_PIPE;
                 end
 
                 S_EVAL_PIPE: begin
                     raddr_a <= base_x[8:0] + 9'd1;
-                    raddr_b <= base_x[8:0] + 9'd1 - {1'b0, dx};
+                    raddr_b <= base_x[8:0] + 9'd1 + {1'b0, dx};
                     px      <= 8'd0;
                     cur_sad <= 16'd0;
                     st      <= S_EVAL_ACC;
@@ -266,7 +268,7 @@ module auto_epipolar_cal #(
                     end else begin
                         px      <= px + 1'b1;
                         raddr_a <= base_x[8:0] + {1'b0, px} + 9'd2;
-                        raddr_b <= base_x[8:0] + {1'b0, px} + 9'd2 - {1'b0, dx};
+                        raddr_b <= base_x[8:0] + {1'b0, px} + 9'd2 + {1'b0, dx};
                     end
                 end
 
@@ -304,7 +306,7 @@ module auto_epipolar_cal #(
                     end else begin
                         dx      <= dx + 8'd2;
                         raddr_a <= base_x[8:0];
-                        raddr_b <= base_x[8:0] - {1'b0, dx + 8'd2};
+                        raddr_b <= base_x[8:0] + {1'b0, dx + 8'd2};
                         st      <= S_EVAL_PIPE;
                     end
                 end

@@ -1,6 +1,6 @@
 // =====================================================================
-// tb_stereo_pipeline —— 全 FPGA 双目自动极线校准 + 校正 + Census 深度伪热力图
-//                       端到端自检仿真（含 DDR3 仲裁与 LCD 优先门控测试）
+// tb_stereo_pipeline —— 全 FPGA 双目自动极线校准 + 校正 + 2D 3x5 Census 深度伪热力图
+//                       端到端自检仿真（匹配真实 T_x > 0 物理几何 x_B = x_A + d）
 // =====================================================================
 `timescale 1ns / 1ps
 
@@ -108,7 +108,7 @@ module tb_stereo_pipeline;
         .ref_req     (ddr_ref)
     );
 
-    // 单位单应矩阵，专门测试自动垂直偏移收敛（+4 行）+ Census 视差恢复
+    // 单位单应矩阵，专门测试自动垂直偏移收敛（+4 行）+ 2D 3x5 Census 视差恢复
     stereo_pipeline_ctrl #(
         .IMG_W(W), .IMG_H(H), .LINE_BEATS(LBEATS), .FRAME_BEATS(FBEATS),
         .RAW_A_BASE(RAW_A_BASE), .RAW_B_BASE(RAW_B_BASE),
@@ -149,12 +149,12 @@ module tb_stereo_pipeline;
         .invalid_pct   (invalid_pct)
     );
 
-    // 覆写 auto_epipolar_cal 小图参数，使采样带落在 128x48 范围内
+    // 覆写 auto_epipolar_cal 小图参数，使 x_B = x_A + dx 落在 128x48 范围内
     defparam u_dut.u_cal.Y_START  = 10'd12;
     defparam u_dut.u_cal.Y_STEP   = 10'd4;
     defparam u_dut.u_cal.NUM_ROWS = 4'd6;
-    defparam u_dut.u_cal.LEFT_X0  = 10'd32;
-    defparam u_dut.u_cal.RIGHT_X0 = 10'd80;
+    defparam u_dut.u_cal.LEFT_X0  = 10'd16;
+    defparam u_dut.u_cal.RIGHT_X0 = 10'd64;
     defparam u_dut.u_cal.PATCH_W  = 8'd24;
     defparam u_dut.u_cal.DX_MIN   = 8'd4;
     defparam u_dut.u_cal.DX_MAX   = 8'd28;
@@ -166,7 +166,6 @@ module tb_stereo_pipeline;
         input integer lum_bias;
         integer h, g6, r5, b5;
         begin
-            // 伪随机高频纹理，确保 Census 唯一性强
             h  = ((xx * 37 + yy * 73) ^ (xx * yy * 13) ^ ((xx >> 2) * 19 + (yy >> 1) * 41)) & 63;
             g6 = h + lum_bias;
             if (g6 > 63) g6 = 63;
@@ -193,29 +192,31 @@ module tb_stereo_pipeline;
     end
 
     initial begin
-        // 初始化 DDR 内存
         for (b_idx = 0; b_idx < 4096; b_idx = b_idx + 1)
             mem[b_idx] = 256'd0;
 
         // 填充 Raw A (bank0 & bank1) 和 Raw B (bank0 & bank1)
-        // Raw B 故意相对 Raw A 向下错位 +4 行（即 B(x, y+4) 对应 A(x, y)），
-        // 且前景 (x in [56..95], y in [14..34]) 视差 d=20，背景视差 d=8，
+        // 真实 T_x > 0 物理几何：x_B = x_A + d（B 图像向右平移 +d），
+        // 且 Raw B 故意相对 Raw A 向下错位 +4 行（B(x+d, y+4) 对应 A(x, y)）：
+        //   前景 (x_A in [32..71], y in [14..34]) 视差 d=20 -> B 中位于 x_B in [52..91]
+        //   背景视差 d=8 -> B 中位于 x_B = x_A + 8
         // 并给 Raw B 叠加 +6 的曝光亮度差。
         for (y = 0; y < H; y = y + 1) begin
             for (x = 0; x < W; x = x + 1) begin
                 // A 图像
-                if (x >= 56 && x < 96 && y >= 14 && y < 34)
+                if (x >= 32 && x < 72 && y >= 14 && y < 34)
                     pix_a = scene_pix(x + 100, y + 50, 0);   // 前景纹理
                 else
                     pix_a = scene_pix(x, y, 0);              // 背景纹理
 
-                // B 图像：y_src = y - 4，对应 A 的 (x + d, y - 4)
+                // B 图像：B(x, y) 对应 A(x - d, y - 4)
                 if (y >= 4) begin
-                    // 检查该 B 像素是否属于前景投影 (x_A = x_B + 20 in [56..95] -> x_B in [36..75])
-                    if (x >= 36 && x < 76 && (y - 4) >= 14 && (y - 4) < 34)
-                        pix_b = scene_pix((x + 20) + 100, (y - 4) + 50, 6);
+                    if (x >= 52 && x < 92 && (y - 4) >= 14 && (y - 4) < 34)
+                        pix_b = scene_pix((x - 20) + 100, (y - 4) + 50, 6);
+                    else if (x >= 8)
+                        pix_b = scene_pix(x - 8, y - 4, 6);
                     else
-                        pix_b = scene_pix(x + 8, y - 4, 6);
+                        pix_b = 16'd0;
                 end else begin
                     pix_b = 16'd0;
                 end
@@ -229,7 +230,6 @@ module tb_stereo_pipeline;
             end
         end
 
-        // 释放复位
         repeat (10) @(posedge clk);
         rst_n = 1'b1;
         repeat (5) @(posedge clk);
@@ -252,7 +252,6 @@ module tb_stereo_pipeline;
             ready_bank_a = f[0];
             ready_bank_b = f[0];
             wait (proc_busy == 1'b1);
-            // 中途模拟一次 LCD 抢占
             repeat (200) @(posedge clk);
             lcd_rd_busy = 1'b1;
             lcd_rd_req  = 1'b1;
@@ -266,7 +265,7 @@ module tb_stereo_pipeline;
             $display("[Frame %0d] proc_ready=%0d proc_bank=%0d cal_locked=%0d dy_l=%0d dy_r=%0d cal_dy_px=%.2f invalid=%0d%%",
                      f, proc_ready, proc_bank, cal_locked,
                      $signed(cal_dy_left), $signed(cal_dy_right),
-                     $itor($signed(cal_dy_q12)) / 4096.0);
+                     $itor($signed(cal_dy_q12)) / 4096.0, invalid_pct);
         end
 
         // 校验 1：自动校准应收敛到约 +4 px（允许 ±1 px 误差）并锁定
@@ -284,25 +283,25 @@ module tb_stereo_pipeline;
         bg_r_sum = 0; bg_b_sum = 0; bg_nz = 0;
 
         for (y = 18; y < 30; y = y + 1) begin
-            for (x = 64; x < 88; x = x + 1) begin
+            for (x = 40; x < 64; x = x + 1) begin
                 b_idx = DEPTH_BASE + (proc_bank ? FBEATS : 0) + y * LBEATS + (x >> 4);
                 dpix  = mem[b_idx][(x & 15)*16 +: 16];
                 if (dpix != 16'd0) begin
                     fg_nz    = fg_nz + 1;
-                    fg_r_sum = fg_r_sum + dpix[10:5];  // G 通道 (d=20 -> G=63)
-                    fg_b_sum = fg_b_sum + dpix[4:0];   // B 通道 (d=20 -> B=23)
+                    fg_r_sum = fg_r_sum + dpix[10:5];
+                    fg_b_sum = fg_b_sum + dpix[4:0];
                 end
             end
         end
 
         for (y = 6; y < 12; y = y + 1) begin
-            for (x = 40; x < 80; x = x + 1) begin
+            for (x = 24; x < 64; x = x + 1) begin
                 b_idx = DEPTH_BASE + (proc_bank ? FBEATS : 0) + y * LBEATS + (x >> 4);
                 dpix  = mem[b_idx][(x & 15)*16 +: 16];
                 if (dpix != 16'd0) begin
                     bg_nz    = bg_nz + 1;
-                    bg_r_sum = bg_r_sum + dpix[10:5];  // G 通道 (d=8 -> G=32)
-                    bg_b_sum = bg_b_sum + dpix[4:0];   // B 通道 (d=8 -> B=24)
+                    bg_r_sum = bg_r_sum + dpix[10:5];
+                    bg_b_sum = bg_b_sum + dpix[4:0];
                 end
             end
         end
