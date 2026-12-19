@@ -3,7 +3,7 @@
 //        + Census 立体匹配 + 深度伪热力图 -> 800x480 LCD
 //   SPI A : P2-1 SCK / P2-2 MOSI / P2-3 CS / GND
 //   SPI B : P2-4 SCK / P2-8(临时E17) MOSI / P2-6 CS / GND
-//   KEY0 (P20)  : 循环切换显示模式 (2:校正A+深度热力图 -> 0:原始A+B -> 1:校正A+B)
+//   KEY0 (P20)  : 循环切换显示模式 (0:原始A+B -> 1:校正A+B -> 2:校正A+深度热力图)
 //   KEY1 (AB18) : 手动触发重新自动基线/极线校准
 //   KEY2 (V17)  : 系统复位 Rst_n
 //   DDR3 : 板载 2 x MT41K256M16TW，32bit / 1GB / 1.35V
@@ -130,7 +130,7 @@ module top (
     reg [20:0] k0_cnt, k1_cnt;
     reg        k0_stable, k1_stable;
     reg        k0_prev, k1_prev;
-    reg [1:0]  disp_mode_ddr;      // 默认 2：校正A + 深度伪热力图（无深度时自动回退原图）
+    reg [1:0]  disp_mode_ddr;      // 默认 0：原始A+B（与main完全一致），按KEY0切到1校正A+B / 2校正A+热力图
     reg        recal_req_pulse;
 
     always @(posedge ddr_clk_out or negedge rst_vid_n) begin
@@ -139,7 +139,7 @@ module top (
             k0_cnt <= 21'd0; k1_cnt <= 21'd0;
             k0_stable <= 1'b1; k1_stable <= 1'b1;
             k0_prev <= 1'b1; k1_prev <= 1'b1;
-            disp_mode_ddr <= 2'd2;
+            disp_mode_ddr <= 2'd0;
             recal_req_pulse <= 1'b0;
         end else begin
             k0_sync <= {k0_sync[0], Key0};
@@ -163,7 +163,7 @@ module top (
             k0_prev <= k0_stable;
             k1_prev <= k1_stable;
 
-            // KEY0 下降沿（按下）：2 -> 0 -> 1 -> 2
+            // KEY0 下降沿（按下）：0 -> 1 -> 2 -> 0
             if (k0_prev && !k0_stable) begin
                 disp_mode_ddr <= (disp_mode_ddr == 2'd2) ? 2'd0 : (disp_mode_ddr + 2'd1);
             end
@@ -410,7 +410,7 @@ module top (
             fr_sync_a <= 2'b00; rb_sync_a <= 2'b00;
             fr_sync_b <= 2'b00; rb_sync_b <= 2'b00;
             pr_sync   <= 2'b00; pb_sync   <= 2'b00;
-            dm_sync0  <= 2'd2;  dm_sync1  <= 2'd2;
+            dm_sync0  <= 2'd0;  dm_sync1  <= 2'd0;
         end else begin
             fr_sync_a <= {fr_sync_a[0], frame_ready_a};
             rb_sync_a <= {rb_sync_a[0], ready_bank_a};
@@ -438,7 +438,7 @@ module top (
             disp_bank_a    <= 1'b0;
             disp_bank_b    <= 1'b0;
             disp_proc_bank <= 1'b0;
-            disp_mode_lcd  <= 2'd2;
+            disp_mode_lcd  <= 2'd0;
         end else begin
             if (lcd_frame_start) begin
                 disp_mode_lcd <= dm_sync1;

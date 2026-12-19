@@ -12,9 +12,9 @@ create_generated_clock -name ddr_clk_x1 -source [get_pins {u_pll/u_pll_0/PLL_ins
 
 set_clock_groups -asynchronous -group [get_clocks {clk50}] -group [get_clocks {lcd_clk}] -group [get_clocks {spi_clk}] -group [get_clocks {mem400}] -group [get_clocks {ddr_clk_x1}]
 
-set_false_path -from [get_ports {Gpio1[0] Gpio1[1] Gpio1[2] Gpio1[3] Gpio1[4] Gpio1[5]}]
-# Gpio0[11] 是送给面板的像素时钟本身，不是数据；不要套 output_delay
-set_false_path -to [get_ports {Gpio0[11]}]
+set_false_path -from [get_ports {Rst_n Key0 Key1 Gpio1[0] Gpio1[1] Gpio1[2] Gpio1[3] Gpio1[4] Gpio1[5] Gpio1[7]}]
+# Gpio0[11] 是送给面板的像素时钟本身，不是数据；慢速状态/调试输出不套高速时序
+set_false_path -to [get_ports {Gpio0[11] Led[0] Led[1] uart_tx Gpio1[6] Gpio1[8] Gpio1[9] Gpio1[11] Gpio1[13] Gpio1[15] Gpio1[17]}]
 
 set_output_delay -clock lcd_clk -max 5.0 [get_ports {Gpio0[*] Gpio1[28]}]
 set_output_delay -clock lcd_clk -min -2.0 [get_ports {Gpio0[*] Gpio1[28]}]

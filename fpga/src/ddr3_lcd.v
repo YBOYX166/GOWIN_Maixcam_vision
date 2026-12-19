@@ -169,7 +169,10 @@ module ddr3_lcd #(
     wire        half_valid = use_proc ? 1'b1 : (half ? valid_b_s : valid_a_s);
 
     // beat index -> 32-bit word address: BL8 burst = 8 words per 256-bit beat.
-    wire [28:0] this_beat = base_cam + ({19'd0, src_line} * LINE_BEATS) + {19'd0, beat};
+    wire [28:0] srcline_mul = (LINE_BEATS == 10'd25)
+                              ? ({15'd0, src_line, 4'd0} + {16'd0, src_line, 3'd0} + {19'd0, src_line})
+                              : ({19'd0, src_line} * {19'd0, LINE_BEATS});
+    wire [28:0] this_beat = base_cam + srcline_mul + {19'd0, beat};
     wire [28:0] this_addr = {this_beat[25:0], 3'b000};
     wire [9:0]  lb_base = half ? 10'd400 : 10'd0;
 

@@ -5,10 +5,10 @@
 //       u = (H00*x + H01*y + H02) / (H20*x + H21*y + H22)
 //       v = ((H10 + droll_q12)*x + H11*y + H12 + dy_q12 - droll_q12*200)
 //           / (H20*x + H21*y + H22)
-//   相较 attic_depth 版本改进：
-//     1) 修复负坐标越界：严格拦截 neg_u / neg_v / den<=0；
-//     2) 支持自动校准动态输入 dy_q12 (垂直偏移) 和 droll_q12 (滚转微调)；
-//     3) 2-entry 拍缓存（LRU），显著减少旋转跨行时的 DDR3 重复读。
+//   时序优化（100MHz 轻松收敛）：
+//     1) 分子/分母拆成 3 级流水：S_MUL(乘法) -> S_SUM(累加) -> S_ABS(取绝对值)；
+//     2) 源/目标行地址改用移位相加（vv*25）与行基址递增，消除 29bit 乘法器；
+//     3) 2-entry LRU 拍缓存，减少旋转跨行时的 DDR3 重复读。
 // =====================================================================
 `timescale 1ns / 1ps
 
@@ -49,27 +49,29 @@ module rectify_eng #(
     input  wire               wr_ack
 );
     localparam [3:0] S_IDLE  = 4'd0,
-                     S_CALC  = 4'd1,
-                     S_DIV   = 4'd2,
-                     S_CHECK = 4'd3,
-                     S_ADDR  = 4'd4,
-                     S_RD    = 4'd5,
-                     S_RDW   = 4'd6,
-                     S_PIX   = 4'd7,
-                     S_WR    = 4'd8;
+                     S_MUL   = 4'd1,
+                     S_SUM   = 4'd2,
+                     S_ABS   = 4'd3,
+                     S_DIV   = 4'd4,
+                     S_CHECK = 4'd5,
+                     S_ADDR  = 4'd6,
+                     S_RD    = 4'd7,
+                     S_RDW   = 4'd8,
+                     S_PIX   = 4'd9,
+                     S_WR    = 4'd10;
 
     reg [3:0] st;
     reg [9:0] x, y;
+    reg [28:0] row_wr_base;
 
-    // 相对图像中心 x_rel = x - IMG_W/2，滚转微调围绕水平中心旋转
-    wire signed [11:0] x_s     = $signed({2'b00, x});
-    wire signed [11:0] y_s     = $signed({2'b00, y});
-    wire signed [11:0] x_rel   = x_s - $signed({2'b00, IMG_W >> 1});
+    // 相对图像中心 x_rel = x - IMG_W/2
+    wire signed [11:0] x_s   = $signed({2'b00, x});
+    wire signed [11:0] y_s   = $signed({2'b00, y});
+    wire signed [11:0] x_rel = x_s - $signed({2'b00, IMG_W >> 1});
 
-    wire signed [31:0] numu = H00 * x_s + H01 * y_s + H02;
-    wire signed [31:0] numv = H10 * x_s + H11 * y_s + H12
-                            + $signed(dy_q12) + ($signed(droll_q12) * x_rel);
-    wire signed [31:0] den  = H20 * x_s + H21 * y_s + H22;
+    // 3 级流水寄存器：乘法 -> 累加 -> 取绝对值
+    reg signed [31:0] p_u0, p_u1, p_v0, p_v1, p_vr, p_d0, p_d1;
+    reg signed [31:0] numu_r, numv_r, den_r;
 
     // ---------------- 两个并行 24-bit 移位除法 ----------------
     reg  [4:0]  dcnt;
@@ -84,23 +86,31 @@ module rectify_eng #(
     reg  [28:0]  c_addr0, c_addr1;
     reg  [255:0] c_data0, c_data1;
     reg          c_val0,  c_val1;
-    reg          c_lru;            // 0 = 下次替换槽0，1 = 下次替换槽1
+    reg          c_lru;
 
     reg  [9:0]   uu, vv;
     reg  [15:0]  pix16;
     reg  [255:0] out_shift;
     reg  [28:0]  src_beat_r;
 
-    wire [28:0] wr_beat_w = dst_base + ({19'd0, y} * {19'd0, LINE_BEATS}) + {23'd0, x[9:4]};
+    // vv * 25（当 LINE_BEATS==25 时零乘法器）
+    wire [28:0] vv_mul_lb = (LINE_BEATS == 10'd25)
+                            ? ({15'd0, vv, 4'd0} + {16'd0, vv, 3'd0} + {19'd0, vv})
+                            : ({19'd0, vv} * {19'd0, LINE_BEATS});
+    wire [28:0] wr_beat_w = row_wr_base + {23'd0, x[9:4]};
     wire        hit0      = c_val0 && (c_addr0 == src_beat_r);
     wire        hit1      = c_val1 && (c_addr1 == src_beat_r);
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            st <= S_IDLE; x <= 10'd0; y <= 10'd0;
+            st <= S_IDLE; x <= 10'd0; y <= 10'd0; row_wr_base <= 29'd0;
             busy <= 1'b0; done <= 1'b0;
             rd_req <= 1'b0; rd_addr <= 29'd0;
             wr_req <= 1'b0; wr_addr <= 29'd0; wr_data <= 256'd0;
+            p_u0 <= 32'sd0; p_u1 <= 32'sd0;
+            p_v0 <= 32'sd0; p_v1 <= 32'sd0; p_vr <= 32'sd0;
+            p_d0 <= 32'sd0; p_d1 <= 32'sd0;
+            numu_r <= 32'sd0; numv_r <= 32'sd0; den_r <= 32'sd1;
             dcnt <= 5'd0;
             du_sh <= 24'd0; dv_sh <= 24'd0;
             du_rem <= 24'd0; dv_rem <= 24'd0;
@@ -121,20 +131,42 @@ module rectify_eng #(
                     wr_req <= 1'b0;
                     if (start) begin
                         x <= 10'd0; y <= 10'd0;
+                        row_wr_base <= dst_base;
                         busy <= 1'b1;
                         out_shift <= 256'd0;
                         c_val0 <= 1'b0; c_val1 <= 1'b0; c_lru <= 1'b0;
-                        st <= S_CALC;
+                        st <= S_MUL;
                     end
                 end
 
-                S_CALC: begin
-                    den_le0 <= (den <= 32'sd0);
-                    neg_u   <= numu[31];
-                    neg_v   <= numv[31];
-                    du_sh   <= numu[31] ? (-numu[23:0]) : numu[23:0];
-                    dv_sh   <= numv[31] ? (-numv[23:0]) : numv[23:0];
-                    den_abs <= den[31]  ? (-den[23:0])  : den[23:0];
+                // Stage 1: 单级乘法打拍
+                S_MUL: begin
+                    p_u0 <= H00 * x_s;
+                    p_u1 <= H01 * y_s;
+                    p_v0 <= H10 * x_s;
+                    p_v1 <= H11 * y_s;
+                    p_vr <= $signed(droll_q12) * x_rel;
+                    p_d0 <= H20 * x_s;
+                    p_d1 <= H21 * y_s;
+                    st   <= S_SUM;
+                end
+
+                // Stage 2: 累加打拍
+                S_SUM: begin
+                    numu_r <= p_u0 + p_u1 + H02;
+                    numv_r <= p_v0 + p_v1 + H12 + $signed(dy_q12) + p_vr;
+                    den_r  <= p_d0 + p_d1 + H22;
+                    st     <= S_ABS;
+                end
+
+                // Stage 3: 取符号与绝对值
+                S_ABS: begin
+                    den_le0 <= (den_r <= 32'sd0);
+                    neg_u   <= numu_r[31];
+                    neg_v   <= numv_r[31];
+                    du_sh   <= numu_r[31] ? (-numu_r[23:0]) : numu_r[23:0];
+                    dv_sh   <= numv_r[31] ? (-numv_r[23:0]) : numv_r[23:0];
+                    den_abs <= den_r[31]  ? (-den_r[23:0])  : den_r[23:0];
                     du_rem  <= 24'd0; dv_rem <= 24'd0;
                     du_q    <= 24'd0; dv_q   <= 24'd0;
                     dcnt    <= 5'd0;
@@ -168,7 +200,6 @@ module rectify_eng #(
                 S_CHECK: begin
                     uu <= du_q[9:0];
                     vv <= dv_q[9:0];
-                    // 严格拦截负坐标、分母 <= 0 和超边界坐标
                     if (den_le0 || neg_u || neg_v ||
                         (du_q >= {14'd0, IMG_W}) || (dv_q >= {14'd0, IMG_H})) begin
                         pix16 <= 16'd0;
@@ -179,7 +210,7 @@ module rectify_eng #(
                 end
 
                 S_ADDR: begin
-                    src_beat_r <= src_base + ({19'd0, vv} * {19'd0, LINE_BEATS}) + {23'd0, uu[9:4]};
+                    src_beat_r <= src_base + vv_mul_lb + {23'd0, uu[9:4]};
                     st         <= S_RD;
                 end
 
@@ -230,7 +261,7 @@ module rectify_eng #(
                         st      <= S_WR;
                     end else begin
                         x  <= x + 1'b1;
-                        st <= S_CALC;
+                        st <= S_MUL;
                     end
                 end
 
@@ -244,12 +275,13 @@ module rectify_eng #(
                                 done <= 1'b1;
                                 st   <= S_IDLE;
                             end else begin
-                                y  <= y + 1'b1;
-                                st <= S_CALC;
+                                y           <= y + 1'b1;
+                                row_wr_base <= row_wr_base + {19'd0, LINE_BEATS};
+                                st          <= S_MUL;
                             end
                         end else begin
                             x  <= x + 1'b1;
-                            st <= S_CALC;
+                            st <= S_MUL;
                         end
                     end
                 end
