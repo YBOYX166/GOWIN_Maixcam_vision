@@ -60,7 +60,8 @@ module spi_pkt_rx #(
     localparam [2:0] S_MCRC = 3'd2;
     localparam [2:0] S_HDR  = 3'd3;
     localparam [2:0] S_PAY  = 3'd4;
-    localparam [2:0] S_CRC  = 3'd5;
+    localparam [2:0] S_CRC     = 3'd5;
+    localparam [2:0] S_HDR_CHK = 3'd6;
 
     localparam [7:0] T_HDR  = 8'h01;
     localparam [7:0] T_DATA = 8'h02;
@@ -146,6 +147,9 @@ module spi_pkt_rx #(
     reg [3:0]  hdr_idx;
 
     reg [15:0] pay_target;
+    reg [15:0] pay_last;
+    reg        hdr_ok_r;
+    reg        end_ok_r;
     reg [15:0] pay_cnt;
     reg [7:0]  pay_type;
     reg        data_good;
@@ -185,8 +189,7 @@ module spi_pkt_rx #(
 
     reg [7:0] frame_seq;
     wire [15:0] cur_idx = {h_idx_hi, h_idx_lo};
-    wire [15:0] cur_len = (hdr_idx == 4'd5) ? {in_byte_r, h_len_lo} :
-                                              {h_len_hi, h_len_lo};
+    wire [15:0] cur_len = {h_len_hi, h_len_lo};
 
     wire [15:0] fw = {w_hi, w_lo};
     wire [15:0] fh = {h_hi, h_lo};
@@ -240,6 +243,9 @@ module spi_pkt_rx #(
             h_len_lo     <= 8'd0;
             h_len_hi     <= 8'd0;
             pay_target   <= 16'd0;
+            pay_last     <= 16'd0;
+            hdr_ok_r     <= 1'b0;
+            end_ok_r     <= 1'b0;
             pay_cnt      <= 16'd0;
             pay_type     <= 8'd0;
             data_good    <= 1'b0;
@@ -375,51 +381,58 @@ module spi_pkt_rx #(
                         endcase
 
                         if (hdr_idx == 4'd5) begin
-                            // 利用已锁存的字段和当前 in_byte_r（len_hi）分支
-                            if (h_type == T_HDR && cur_len == 16'd12) begin
-                                pay_type   <= T_HDR;
-                                pay_target <= 16'd12;
-                                pay_cnt    <= 16'd0;
-                                state      <= S_PAY;
-                            end else if (h_type == T_DATA && cur_len <= PAYLOAD_MAX) begin
-                                pay_type   <= T_DATA;
-                                pay_target <= cur_len;
-                                pay_cnt    <= 16'd0;
-                                if (frame_active && !frame_bad &&
-                                    (h_seq == frame_seq) && (cur_idx == expected_idx) &&
-                                    (cur_len != 0) && (data_bytes + {16'd0,cur_len} <= frame_bytes_r) &&
-                                    (cur_len <= PAYLOAD_MAX)) begin
-                                    data_good <= 1'b1;
-                                end else begin
-                                    data_good <= 1'b0;
-                                    frame_bad <= 1'b1;
-                                end
-                                state <= (cur_len == 16'd0) ? S_CRC : S_PAY;
-                                if (cur_len == 16'd0)
-                                    crc_rx_idx <= 1'b0;
-                            end else if (h_type == T_END && cur_len == 16'd2) begin
-                                pay_type   <= T_END;
-                                pay_target <= 16'd2;
-                                pay_cnt    <= 16'd0;
-                                state      <= S_PAY;
-                            end else if (h_type == T_INFO && cur_len <= PAYLOAD_MAX) begin
-                                pay_type   <= T_INFO;
-                                pay_target <= cur_len;
-                                pay_cnt    <= 16'd0;
-                                state      <= (cur_len == 16'd0) ? S_CRC : S_PAY;
-                                if (cur_len == 16'd0)
-                                    crc_rx_idx <= 1'b0;
-                            end else begin
-                                frame_bad <= 1'b1;
-                                wait_crc  <= 1'b0;
-                                state     <= S_PRE;
-                                pre_cnt   <= 5'd0;
-                                norm_en   <= 1'b0;
-                                norm_rst  <= 1'b1;
-                            end
+                            state <= S_HDR_CHK;
                         end else begin
                             hdr_idx <= hdr_idx + 1'b1;
                         end
+                    end
+                end
+
+                // 单独 1 拍做包头长度与字节数校验，切开 in_byte_r -> 32bit 加法比较长路径
+                S_HDR_CHK: begin
+                    if (h_type == T_HDR && cur_len == 16'd12) begin
+                        pay_type   <= T_HDR;
+                        pay_target <= 16'd12;
+                        pay_last   <= 16'd11;
+                        pay_cnt    <= 16'd0;
+                        state      <= S_PAY;
+                    end else if (h_type == T_DATA && cur_len <= PAYLOAD_MAX) begin
+                        pay_type   <= T_DATA;
+                        pay_target <= cur_len;
+                        pay_last   <= cur_len - 16'd1;
+                        pay_cnt    <= 16'd0;
+                        if (frame_active && !frame_bad &&
+                            (h_seq == frame_seq) && (cur_idx == expected_idx) &&
+                            (cur_len != 0) && (data_bytes + {16'd0,cur_len} <= frame_bytes_r)) begin
+                            data_good <= 1'b1;
+                        end else begin
+                            data_good <= 1'b0;
+                            frame_bad <= 1'b1;
+                        end
+                        state <= (cur_len == 16'd0) ? S_CRC : S_PAY;
+                        if (cur_len == 16'd0)
+                            crc_rx_idx <= 1'b0;
+                    end else if (h_type == T_END && cur_len == 16'd2) begin
+                        pay_type   <= T_END;
+                        pay_target <= 16'd2;
+                        pay_last   <= 16'd1;
+                        pay_cnt    <= 16'd0;
+                        state      <= S_PAY;
+                    end else if (h_type == T_INFO && cur_len <= PAYLOAD_MAX) begin
+                        pay_type   <= T_INFO;
+                        pay_target <= cur_len;
+                        pay_last   <= cur_len - 16'd1;
+                        pay_cnt    <= 16'd0;
+                        state      <= (cur_len == 16'd0) ? S_CRC : S_PAY;
+                        if (cur_len == 16'd0)
+                            crc_rx_idx <= 1'b0;
+                    end else begin
+                        frame_bad <= 1'b1;
+                        wait_crc  <= 1'b0;
+                        state     <= S_PRE;
+                        pre_cnt   <= 5'd0;
+                        norm_en   <= 1'b0;
+                        norm_rst  <= 1'b1;
                     end
                 end
 
@@ -458,7 +471,7 @@ module spi_pkt_rx #(
                             end
                         end
 
-                        if (pay_cnt == pay_target - 1'b1) begin
+                        if (pay_cnt == pay_last) begin
                             state      <= S_CRC;
                             crc_rx_idx <= 1'b0;
                         end else begin
@@ -475,6 +488,11 @@ module spi_pkt_rx #(
                         if (!crc_rx_idx) begin
                             crc_rx_hi <= in_byte_r;
                             crc_rx_idx<= 1'b1;
+                            hdr_ok_r  <= hdr_ok && (cur_idx == 16'd0);
+                            end_ok_r  <= frame_active && !frame_bad &&
+                                         (h_seq == frame_seq) && (cur_idx == expected_idx) &&
+                                         (data_bytes == frame_bytes_r) &&
+                                         (chunk_count == end_chunks_w);
                         end else begin
                             if (!crc_match) begin
                                 crc_err   <= 1'b1;
@@ -487,7 +505,7 @@ module spi_pkt_rx #(
                                         last_hdr_w   <= fw;
                                         last_hdr_h   <= fh;
                                     end
-                                    if (crc_match && hdr_ok && cur_idx == 0) begin
+                                    if (crc_match && hdr_ok_r) begin
                                         frame_seq <= h_seq;
                                         hdr_valid    <= 1'b1;
                                         hdr_w        <= fw;
@@ -519,10 +537,7 @@ module spi_pkt_rx #(
                                 end
 
                                 T_END: begin
-                                    if (crc_match && frame_active && !frame_bad &&
-                                        (h_seq == frame_seq) && (cur_idx == expected_idx) &&
-                                        (data_bytes == frame_bytes_r) &&
-                                        (chunk_count == end_chunks_w)) begin
+                                    if (crc_match && end_ok_r) begin
                                         frame_done <= 1'b1;
                                         end_chunks <= chunk_count;
                                     end else begin
