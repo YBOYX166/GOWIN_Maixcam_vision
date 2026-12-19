@@ -1,9 +1,13 @@
 // =====================================================================
 // stereo_depth_eng —— 全 FPGA Census 3x3 + 5-tap 立体匹配 + 深度伪热力图
-//   严格单写单同步读 BSRAM (9 块 512x8/6 BSRAM) + 100MHz 流水线优化：
-//     1) S_M_SCAN: 5-tap 汉明距加法树与最小代价比较拆成 2 级流水（cur_cost_r）
-//     2) S_WR_PX : BSRAM -> median3 -> filt_disp_r -> depth_colormap 拆成 2 级流水
-//     3) 行地址 *25 改用移位相加，零乘法器
+//   严格单写单同步读 BSRAM (9 块 BSRAM) + 全 3 级细粒度流水（100MHz 零违例）：
+//     1) S_UNPACK: beat_cap 逐拍右移 16bit，固定取 beat_cap[15:0]，彻底消除 256:16 动态 MUX
+//     2) S_M_SCAN: 3 级流水：
+//          Stage1: 5 个独立 8-bit XOR + popcnt8 -> pc0_r..pc4_r (~3.5ns)
+//          Stage2: pc0_r..pc4_r 求和 -> cur_cost_r (~3.5ns)
+//          Stage3: cur_cost_r 与 best_cost/second_cost 比较更新 (~3.0ns)
+//     3) S_WR_PX : BSRAM -> median3 -> filt_disp_r -> depth_colormap 2 级流水
+//     4) 行地址 *25 移位相加，零乘法器
 // =====================================================================
 `timescale 1ns / 1ps
 
@@ -93,20 +97,21 @@ module stereo_depth_eng #(
     end
 
     // ---------------- 状态机 ----------------
-    localparam [3:0] S_IDLE       = 4'd0,
-                     S_RD_REQ     = 4'd1,
-                     S_RD_WAIT    = 4'd2,
-                     S_UNPACK     = 4'd3,
-                     S_CEN_PRIME  = 4'd4,
-                     S_CEN_RUN    = 4'd5,
-                     S_M_LA_INIT  = 4'd6,
-                     S_M_LB_INIT  = 4'd7,
-                     S_M_SCAN     = 4'd8,
-                     S_M_SCAN_END = 4'd9,
-                     S_M_FIN      = 4'd10,
-                     S_WR_PRIME   = 4'd11,
-                     S_WR_PX      = 4'd12,
-                     S_WR_DDR     = 4'd13;
+    localparam [3:0] S_IDLE        = 4'd0,
+                     S_RD_REQ      = 4'd1,
+                     S_RD_WAIT     = 4'd2,
+                     S_UNPACK      = 4'd3,
+                     S_CEN_PRIME   = 4'd4,
+                     S_CEN_RUN     = 4'd5,
+                     S_M_LA_INIT   = 4'd6,
+                     S_M_LB_INIT   = 4'd7,
+                     S_M_SCAN      = 4'd8,
+                     S_M_SCAN_END1 = 4'd9,
+                     S_M_SCAN_END2 = 4'd10,
+                     S_M_FIN       = 4'd11,
+                     S_WR_PRIME    = 4'd12,
+                     S_WR_PX       = 4'd13,
+                     S_WR_DDR      = 4'd14;
 
     reg [3:0]   st;
     reg [9:0]   y_out, y_load;
@@ -127,8 +132,11 @@ module stereo_depth_eng #(
     reg [9:0] mx;
     reg [2:0] sub_cnt;
     reg [6:0] d_cur;
-    reg       pipe_v;
-    reg [5:0] pipe_d;
+
+    // 3 级汉明距匹配流水线寄存器
+    reg       p1_v, p2_v;
+    reg [5:0] p1_d, p2_d;
+    reg [3:0] pc0_r, pc1_r, pc2_r, pc3_r, pc4_r;
     reg [5:0] cur_cost_r;
     reg [5:0] best_cost, second_cost, best_d;
 
@@ -138,8 +146,8 @@ module stereo_depth_eng #(
     reg [9:0] wx;
     reg [255:0] out_shift;
 
-    // RGB565 -> 8-bit 亮度
-    wire [15:0] cur_rgb = beat_cap[{upix, 4'd0} +: 16];
+    // 固定取 beat_cap[15:0]，零 256:16 动态 MUX！
+    wire [15:0] cur_rgb = beat_cap[15:0];
     wire [7:0]  cur_lum = {2'b00, cur_rgb[15:11], 1'b0}
                         + {1'b0,  cur_rgb[10:5],  1'b0}
                         + {3'b000, cur_rgb[4:0]};
@@ -176,17 +184,26 @@ module stereo_depth_eng #(
 
     function [3:0] popcnt8;
         input [7:0] v;
+        reg [1:0] s0, s1, s2, s3;
         begin
-            popcnt8 = v[0] + v[1] + v[2] + v[3] + v[4] + v[5] + v[6] + v[7];
+            s0 = {1'b0, v[0]} + {1'b0, v[1]};
+            s1 = {1'b0, v[2]} + {1'b0, v[3]};
+            s2 = {1'b0, v[4]} + {1'b0, v[5]};
+            s3 = {1'b0, v[6]} + {1'b0, v[7]};
+            popcnt8 = ({2'b00, s0} + {2'b00, s1}) + ({2'b00, s2} + {2'b00, s3});
         end
     endfunction
 
-    wire [5:0] cur_cost_w =
-          {2'b00, popcnt8(win_a0 ^ win_b0)}
-        + {2'b00, popcnt8(win_a1 ^ win_b1)}
-        + {2'b00, popcnt8(win_a2 ^ win_b2)}
-        + {2'b00, popcnt8(win_a3 ^ win_b3)}
-        + {2'b00, popcnt8(win_a4 ^ win_b4)};
+    wire [3:0] pc0_w = popcnt8(win_a0 ^ win_b0);
+    wire [3:0] pc1_w = popcnt8(win_a1 ^ win_b1);
+    wire [3:0] pc2_w = popcnt8(win_a2 ^ win_b2);
+    wire [3:0] pc3_w = popcnt8(win_a3 ^ win_b3);
+    wire [3:0] pc4_w = popcnt8(win_a4 ^ win_b4);
+
+    // Stage 2 平衡加法树
+    wire [4:0] sum_01  = {1'b0, pc0_r} + {1'b0, pc1_r};
+    wire [4:0] sum_23  = {1'b0, pc2_r} + {1'b0, pc3_r};
+    wire [5:0] sum_all = {1'b0, sum_01} + {1'b0, sum_23} + {2'b00, pc4_r};
 
     function [5:0] median3;
         input [5:0] a, b, c;
@@ -234,7 +251,9 @@ module stereo_depth_eng #(
             win_a0 <= 8'd0; win_a1 <= 8'd0; win_a2 <= 8'd0; win_a3 <= 8'd0; win_a4 <= 8'd0;
             win_b0 <= 8'd0; win_b1 <= 8'd0; win_b2 <= 8'd0; win_b3 <= 8'd0; win_b4 <= 8'd0;
             mx <= 10'd0; sub_cnt <= 3'd0; d_cur <= 7'd0;
-            pipe_v <= 1'b0; pipe_d <= 6'd0; cur_cost_r <= 6'd63;
+            p1_v <= 1'b0; p2_v <= 1'b0; p1_d <= 6'd0; p2_d <= 6'd0;
+            pc0_r <= 4'd0; pc1_r <= 4'd0; pc2_r <= 4'd0; pc3_r <= 4'd0; pc4_r <= 4'd0;
+            cur_cost_r <= 6'd63;
             best_cost <= 6'd63; second_cost <= 6'd63; best_d <= 6'd0;
             dm0 <= 6'd0; dm1 <= 6'd0; filt_disp_r <= 6'd0;
             wx <= 10'd0; out_shift <= 256'd0;
@@ -282,9 +301,11 @@ module stereo_depth_eng #(
                     end
                 end
 
+                // 每拍右移 16bit，固定取 beat_cap[15:0]，零 16:1 大 MUX
                 S_UNPACK: begin
                     line_wr_addr <= {beat, upix};
                     line_wr_data <= cur_lum;
+                    beat_cap     <= {16'd0, beat_cap[255:16]};
                     if (!load_side) begin
                         line_we_a0 <= (load_slot == 2'd0);
                         line_we_a1 <= (load_slot == 2'd1);
@@ -391,7 +412,8 @@ module stereo_depth_eng #(
                                 second_cost <= 6'd63;
                                 best_d      <= 6'd0;
                                 d_cur       <= 7'd0;
-                                pipe_v      <= 1'b0;
+                                p1_v        <= 1'b0;
+                                p2_v        <= 1'b0;
                                 cb_rd_addr  <= mx[8:0] + 9'd2;
                                 st          <= S_M_LB_INIT;
                             end
@@ -413,24 +435,36 @@ module stereo_depth_eng #(
                         default: begin
                             win_b0     <= cb_q;
                             d_cur      <= 7'd0;
-                            pipe_v     <= 1'b0;
+                            p1_v       <= 1'b0;
+                            p2_v       <= 1'b0;
                             cb_rd_addr <= (mx >= 10'd4) ? (mx[8:0] - 9'd4) : 9'd0;
                             st         <= S_M_SCAN;
                         end
                     endcase
                 end
 
-                // Stage 1: 打拍保存 cur_cost_w；Stage 2: 用上一拍的 cur_cost_r 更新 best/second
+                // 3 级流水：Stage1(popcnt8) -> Stage2(5-way sum) -> Stage3(min compare)
                 S_M_SCAN: begin
-                    cur_cost_r <= cur_cost_w;
-                    pipe_d     <= d_cur[5:0];
-                    pipe_v     <= (mx >= {3'd0, d_cur} + 10'd2);
+                    // Stage 1
+                    pc0_r <= pc0_w;
+                    pc1_r <= pc1_w;
+                    pc2_r <= pc2_w;
+                    pc3_r <= pc3_w;
+                    pc4_r <= pc4_w;
+                    p1_d  <= d_cur[5:0];
+                    p1_v  <= (mx >= {3'd0, d_cur} + 10'd2);
 
-                    if (pipe_v) begin
+                    // Stage 2
+                    cur_cost_r <= sum_all;
+                    p2_d       <= p1_d;
+                    p2_v       <= p1_v;
+
+                    // Stage 3
+                    if (p2_v) begin
                         if (cur_cost_r < best_cost) begin
                             second_cost <= best_cost;
                             best_cost   <= cur_cost_r;
-                            best_d      <= pipe_d;
+                            best_d      <= p2_d;
                         end else if (cur_cost_r < second_cost) begin
                             second_cost <= cur_cost_r;
                         end
@@ -443,26 +477,45 @@ module stereo_depth_eng #(
                     win_b0 <= cb_q;
 
                     if (d_cur == 7'd63 || mx <= {3'd0, d_cur} + 10'd2) begin
-                        st <= S_M_SCAN_END;
+                        st <= S_M_SCAN_END1;
                     end else begin
                         d_cur <= d_cur + 1'b1;
                         cb_rd_addr <= (mx >= {3'd0, d_cur} + 10'd5) ? (mx[8:0] - {2'd0, d_cur} - 9'd5) : 9'd0;
                     end
                 end
 
-                // 排空最后 1 拍流水线
-                S_M_SCAN_END: begin
-                    if (pipe_v) begin
+                // 排空流水线第 1 拍
+                S_M_SCAN_END1: begin
+                    cur_cost_r <= sum_all;
+                    p2_d       <= p1_d;
+                    p2_v       <= p1_v;
+                    p1_v       <= 1'b0;
+
+                    if (p2_v) begin
                         if (cur_cost_r < best_cost) begin
                             second_cost <= best_cost;
                             best_cost   <= cur_cost_r;
-                            best_d      <= pipe_d;
+                            best_d      <= p2_d;
                         end else if (cur_cost_r < second_cost) begin
                             second_cost <= cur_cost_r;
                         end
                     end
-                    pipe_v <= 1'b0;
-                    st     <= S_M_FIN;
+                    st <= S_M_SCAN_END2;
+                end
+
+                // 排空流水线第 2 拍
+                S_M_SCAN_END2: begin
+                    if (p2_v) begin
+                        if (cur_cost_r < best_cost) begin
+                            second_cost <= best_cost;
+                            best_cost   <= cur_cost_r;
+                            best_d      <= p2_d;
+                        end else if (cur_cost_r < second_cost) begin
+                            second_cost <= cur_cost_r;
+                        end
+                    end
+                    p2_v <= 1'b0;
+                    st   <= S_M_FIN;
                 end
 
                 S_M_FIN: begin
@@ -484,7 +537,6 @@ module stereo_depth_eng #(
                     end
                 end
 
-                // 预填 3-tap 中值滤波 + 1 拍 filt_disp_r 流水
                 S_WR_PRIME: begin
                     if (prime_cnt == 2'd0) begin
                         dl_rd_addr <= 9'd1;
@@ -495,7 +547,6 @@ module stereo_depth_eng #(
                         dl_rd_addr <= 9'd2;
                         prime_cnt  <= 2'd2;
                     end else begin
-                        // 此时 dl_q = disp_line[1], dm0=dm1=disp_line[0]，打拍得到 wx=0 的 filt_disp_r
                         filt_disp_r <= filt_disp_w;
                         dm0         <= dm1;
                         dm1         <= dl_q;
@@ -506,7 +557,6 @@ module stereo_depth_eng #(
                     end
                 end
 
-                // filt_disp_r -> depth_colormap -> out_shift 与下一像素 median3 并行流水
                 S_WR_PX: begin
                     out_shift <= {heat_rgb565, out_shift[255:16]};
 

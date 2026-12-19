@@ -108,7 +108,7 @@ module auto_epipolar_cal #(
     wire [28:0] beat_addr_a = rect_a_base + ya_mul + {24'd0, beat};
     wire [28:0] beat_addr_b = rect_b_base + yb_mul + {24'd0, beat};
 
-    wire [15:0] cur_rgb = beat_cap[{upix, 4'd0} +: 16];
+    wire [15:0] cur_rgb = beat_cap[15:0];
     wire [7:0]  cur_lum = {2'b00, cur_rgb[15:11], 1'b0}
                         + {1'b0,  cur_rgb[10:5],  1'b0}
                         + {3'b000, cur_rgb[4:0]};
@@ -199,6 +199,7 @@ module auto_epipolar_cal #(
                     we_a     <= 1'b1;
                     waddr_ab <= {beat, upix};
                     wdata_ab <= cur_lum;
+                    beat_cap <= {16'd0, beat_cap[255:16]};
                     if (upix == 4'd15) begin
                         if (beat == LINE_BEATS - 1'b1) begin
                             beat <= 5'd0; dy_idx <= 4'd0; st <= S_PREP_B;
@@ -230,6 +231,7 @@ module auto_epipolar_cal #(
                     we_b     <= 1'b1;
                     waddr_ab <= {beat, upix};
                     wdata_ab <= cur_lum;
+                    beat_cap <= {16'd0, beat_cap[255:16]};
                     if (upix == 4'd15) begin
                         if (beat == LINE_BEATS - 1'b1) begin
                             zone <= 1'b0; st <= S_EVAL_INIT;
