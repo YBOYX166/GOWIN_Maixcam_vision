@@ -20,6 +20,11 @@
         <File path="src/ddr3_arb.v" type="file.verilog" enable="1"/>
         <File path="src/ddr3_fb_writer.v" type="file.verilog" enable="1"/>
         <File path="src/ddr3_lcd.v" type="file.verilog" enable="1"/>
+        <File path="src/gmii2rgmii.v" type="file.verilog" enable="1"/>
+        <File path="src/eth_udp_tx.v" type="file.verilog" enable="1"/>
+        <File path="src/eth_crc.v" type="file.verilog" enable="1"/>
+        <File path="src/pll_eth.v" type="file.verilog" enable="1"/>
+        <File path="src/mdio_master.v" type="file.verilog" enable="1"/>
         <File path="src/lcd_osd.v" type="file.verilog" enable="1"/>
         <File path="src/depth_colormap.v" type="file.verilog" enable="1"/>
         <File path="src/rectify_eng.v" type="file.verilog" enable="1"/>

@@ -21,6 +21,14 @@ module top (
     output wire [1:0]  Led,
     output wire        uart_tx,
 
+    // 以太网调试通道（BX72 RGMII，ENET0_*）
+    output wire        eth_txc,       // ENET0_GTX_CLK   V18
+    output wire        eth_txctl,     // ENET0_TX_EN     P17
+    output wire [3:0]  eth_txd,       // ENET0_TX_DATA0..3 R17/N17/P16/P15
+    output wire        eth_rstn,      // ENET0_RST       N15
+    output wire        eth_mdc,       // ENET0_MDC       U17
+    inout  wire        eth_mdio,      // ENET0_MDIO      U18
+
     output wire [14:0] ddr_addr,
     output wire [2:0]  ddr_bank,
     output wire        ddr_cs,
@@ -47,6 +55,63 @@ module top (
         .mem_clk (mem_clk),
         .spi_clk (spi_clk),
         .lock    (pll_lock)
+    );
+
+    // ---------------- 以太网调试通道的 125MHz 时钟（第二路 PLL） ----------------
+    // 只用于 RGMII 发送；与视频链路完全独立。
+    wire eth_clk125, eth_pll_lock;
+    Gowin_PLL_ETH u_eth_pll (
+        .clkout0 (eth_clk125),
+        .clkout1 (),
+        .clkout2 (),
+        .lock    (eth_pll_lock),
+        .clkin   (Clk)
+    );
+
+    // PHY 复位：上电后保持低 约33ms（2^22 / 125MHz）再释放
+    reg [22:0] eth_rst_cnt;
+    always @(posedge eth_clk125 or negedge eth_pll_lock) begin
+        if (!eth_pll_lock) eth_rst_cnt <= 23'd0;
+        else if (!eth_rst_cnt[22]) eth_rst_cnt <= eth_rst_cnt + 1'b1;
+    end
+    assign eth_rstn = eth_rst_cnt[22];
+
+    // ---------------- MDIO：上电读取 PHY ID（先查型号，不依赖网线） ----------------
+    wire        mdio_oe, mdio_o, mdio_i;
+    wire        mdio_found, mdio_done;
+    wire [4:0]  mdio_addr;
+    wire [15:0] mdio_id1, mdio_id2, mdio_bmcr;
+    wire [7:0]  mdio_dbg;
+    wire [15:0] mdio_last_rx;
+    wire [15:0] mdio_r_a003, mdio_r_a001, mdio_r_a003_after, mdio_r_a001_after;
+    wire [15:0] mdio_bmcr2, mdio_bmsr2, mdio_t1000c, mdio_lpabil, mdio_t1000s;
+    assign eth_mdio = mdio_oe ? mdio_o : 1'bz;
+    assign mdio_i   = eth_mdio;
+    mdio_master u_mdio (
+        .clk        (eth_clk125),
+        .rst_n      (Rst_n & eth_pll_lock),
+        .start_en   (eth_rst_cnt[22]),
+        .mdc        (eth_mdc),
+        .mdio_o     (mdio_o),
+        .mdio_oe    (mdio_oe),
+        .mdio_i     (mdio_i),
+        .found      (mdio_found),
+        .found_addr (mdio_addr),
+        .id1        (mdio_id1),
+        .id2        (mdio_id2),
+        .bmcr       (mdio_bmcr),
+        .done       (mdio_done),
+        .dbg        (mdio_dbg),
+        .last_rx    (mdio_last_rx),
+        .r_a003     (mdio_r_a003),
+        .r_a001     (mdio_r_a001),
+        .r_a003_after (mdio_r_a003_after),
+        .r_a001_after (mdio_r_a001_after),
+        .bmcr2      (mdio_bmcr2),
+        .bmsr2      (mdio_bmsr2),
+        .t1000c     (mdio_t1000c),
+        .lpabil     (mdio_lpabil),
+        .t1000s     (mdio_t1000s)
     );
 
     // ---------------- POR / 复位 ----------------
@@ -638,11 +703,51 @@ module top (
         cal_dy_left[4:0], cal_dy_right[4:0]
     };
 
+    // ---------------- 网线调试通道：UDP 广播遥测（125MHz 域） ----------------
+    reg [31:0] eth_ts;
+    always @(posedge ddr_clk_out or negedge rst_vid_n)
+        if (!rst_vid_n) eth_ts <= 32'd0;
+        else            eth_ts <= eth_ts + 32'd1;
+
+    wire [7:0]  gmii_txd;
+    wire        gmii_txen;
+    wire [31:0] eth_pkt_cnt;
+    eth_udp_tx #(
+        .DES_MAC  (48'hff_ff_ff_ff_ff_ff),
+        .DES_IP   ({8'd255, 8'd255, 8'd255, 8'd255}),
+        .DES_PORT (16'h1234)
+    ) u_eth_udp (
+        .clk          (eth_clk125),
+        .rst_n        (Rst_n & eth_pll_lock),
+        .enable       (1'b1),
+        .status_word  (dbg_stereo_status),
+        .counter_word (eth_ts),
+        .gmii_txd     (gmii_txd),
+        .gmii_txen    (gmii_txen),
+        .pkt_cnt      (eth_pkt_cnt)
+    );
+
+    // GMII -> RGMII（Gowin ODDR 原语），TXEN 延迟 3 拍与 ODDR 对齐
+    reg [7:0] gmii_txd_r;
+    always @(posedge eth_clk125) gmii_txd_r <= gmii_txd;
+    GMII2RGMII u_gmii2rgmii (
+        .clk (eth_clk125),
+        .din (gmii_txd_r),
+        .q   (eth_txd)
+    );
+
+    reg [2:0] gmii_txen_d;
+    reg       eth_txctl_r;
+    always @(posedge eth_clk125) gmii_txen_d <= {gmii_txen_d[1:0], gmii_txen};
+    always @(posedge eth_clk125) eth_txctl_r <= gmii_txen_d[2];
+    assign eth_txctl = eth_txctl_r;
+    assign eth_txc   = eth_clk125;
+
     dbg_uart u_dbg (
         .clk     (ddr_clk_out),
         .rst_n   (rst_vid_n),
-        .a_bytes (dbg_a_bytes), .a_hdr(dbg_a_hdr), .a_done(dbg_a_done), .a_crc(dbg_a_magic), .a_pix(skew_ticks),
-        .b_bytes (dbg_b_bytes), .b_hdr(dbg_b_hdr), .b_done(dbg_b_done), .b_crc(dbg_b_magic), .b_pix(dbg_stereo_status),
+        .a_bytes ({16'd0, mdio_bmcr2}), .a_hdr({16'd0, mdio_t1000c}), .a_done({16'd0, mdio_bmsr2}), .a_crc({31'd0, eth_pll_lock}), .a_pix({27'd0, mdio_found, mdio_addr}),
+        .b_bytes ({16'd0, mdio_r_a003}), .b_hdr({16'd0, mdio_lpabil}), .b_done({16'd0, mdio_t1000s}), .b_crc({24'd0, mdio_dbg}), .b_pix({16'd0, mdio_r_a003_after}),
         .a_rdy   (frame_ready_a), .b_rdy(frame_ready_b),
         .init    (ddr_init_calib),
         .tx      (uart_tx)
