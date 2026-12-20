@@ -224,10 +224,12 @@ module stereo_depth_eng #(
                      S_M_END2      = 5'd11,
                      S_M_END3      = 5'd12,
                      S_M_END4      = 5'd13,
-                     S_M_FIN       = 5'd14,
-                     S_WR_PRIME    = 5'd15,
-                     S_WR_PX       = 5'd16,
-                     S_WR_DDR      = 5'd17;
+                     S_M_END5      = 5'd14,
+                     S_M_FIN       = 5'd15,
+                     S_WR_PRIME    = 5'd16,
+                     S_WR_MED      = 5'd17,
+                     S_WR_RGB      = 5'd18,
+                     S_WR_DDR      = 5'd19;
 
     reg [4:0]   st;
     reg [9:0]   y_out, y_load;
@@ -275,9 +277,9 @@ module stereo_depth_eng #(
     reg [7:0]  ldr_dm1, ldr_d0;
 
     // 流水线 Stage 1 -> Stage 2 -> Stage 3 -> Stage 4 寄存器
-    reg        s1_v, s2_v, s3_v, s4_v;
-    reg [6:0]  s1_d, s2_d, s3_d, s4_d;
-    reg        s1_oob, s2_oob, s3_oob, s4_oob;
+    reg        s1_v, s2_v, s2b_v, s3_v, s4_v;
+    reg [6:0]  s1_d, s2_d, s2b_d, s3_d, s4_d;
+    reg        s1_oob, s2_oob, s2b_oob, s3_oob, s4_oob;
 
     // Stage 1: 5 行 16-bit 汉明距 + 列历史 + 4 路径三邻域锁存
     reg [4:0]  s1_h0, s1_h1, s1_h2, s1_h3, s1_h4;
@@ -296,6 +298,11 @@ module stereo_depth_eng #(
     reg [8:0]  s2_drm1, s2_drm2;
     reg [7:0]  s2_ldlh_prev;
 
+    // Stage 2B: 锁存 4 路径新 L_r，彻底切断 min/sub/add 到 BSRAM 与 4 路求和的组合链
+    reg [7:0]  s2b_lh, s2b_lv, s2b_ldl, s2b_ldr;
+    reg [8:0]  s2b_box;
+    reg [7:0]  s2b_ldlh_prev;
+
     // Stage 3: 4 路径新 L_r 写回 + 总代价 S(x,y,d)
     reg [9:0]  s3_scost;
     reg [8:0]  s3_box;
@@ -312,6 +319,7 @@ module stereo_depth_eng #(
     reg [255:0] wr_pack;
     reg [6:0]  med_r0_0, med_r0_1, med_r1_0, med_r1_1, med_r2_0, med_r2_1;
     reg [6:0]  med_prev_valid;
+    reg [6:0]  d_out_r;
 
     // 统计
     localparam [11:0] INV_STEP = (IMG_W_H * IMG_H) / 100;
@@ -514,8 +522,8 @@ module stereo_depth_eng #(
     wire [7:0] s2_ldl_new = s2_ldl_new_9[8] ? 8'd255 : s2_ldl_new_9[7:0];
     wire [7:0] s2_ldr_new = s2_ldr_new_9[8] ? 8'd255 : s2_ldr_new_9[7:0];
 
-    wire [9:0] s2_scost_sum = ({2'b00, s2_lh_new} + {2'b00, s2_lv_new}) +
-                              ({2'b00, s2_ldl_new} + {2'b00, s2_ldr_new});
+    wire [9:0] s2b_scost_sum = ({2'b00, s2b_lh} + {2'b00, s2b_lv}) +
+                               ({2'b00, s2b_ldl} + {2'b00, s2b_ldr});
 
     // 3x3 2D 中值滤波组合
     wire [6:0] m_row0 = med3_7(med_r0_0, med_r0_1, dl0_q);
@@ -525,7 +533,8 @@ module stereo_depth_eng #(
     wire [6:0] d_out_final = (m_3x3 != 7'd0) ? m_3x3 : med_prev_valid;
 
     // 16 像素解包辅助
-    wire [15:0] upix_word = beat_cap[{upix, 4'b0000} +: 16];
+    wire [15:0] upix_word = beat_cap[15:0];
+    wire [15:0] rgb_out_w = disp_to_rgb565(d_out_r, cmap_sel);
     wire [7:0]  upix_y    = rgb565_to_y(upix_word);
     wire [8:0]  upix_avg  = {1'b0, lum_even} + {1'b0, upix_y};
 
@@ -583,7 +592,7 @@ module stereo_depth_eng #(
             mx          <= 9'd0;
             d_scan      <= 7'd0;
             sgm_bank    <= 1'b0;
-            s1_v <= 1'b0; s2_v <= 1'b0; s3_v <= 1'b0; s4_v <= 1'b0;
+            s1_v <= 1'b0; s2_v <= 1'b0; s2b_v <= 1'b0; s3_v <= 1'b0; s4_v <= 1'b0;
             inv_sub_cnt <= 12'd0;
             inv_pct_acc <= 8'd0;
             min_h_prev  <= 8'd0; min_v_prev  <= 8'd0;
@@ -650,6 +659,7 @@ module stereo_depth_eng #(
                 end
 
                 S_UNPACK: begin
+                    beat_cap <= {16'd0, beat_cap[255:16]};
                     if (!upix[0]) begin
                         lum_even <= upix_y;
                     end else begin
@@ -830,7 +840,7 @@ module stereo_depth_eng #(
                     col_raddr  <= 7'd1;
 
                     d_scan      <= 7'd0;
-                    s1_v <= 1'b0; s2_v <= 1'b0; s3_v <= 1'b0; s4_v <= 1'b0;
+                    s1_v <= 1'b0; s2_v <= 1'b0; s2b_v <= 1'b0; s3_v <= 1'b0; s4_v <= 1'b0;
                     best_cost   <= 10'd1023;
                     second_cost <= 10'd1023;
                     best_box    <= 9'd511;
@@ -842,8 +852,8 @@ module stereo_depth_eng #(
                     st          <= S_M_SCAN;
                 end
 
-                // ---- 4 级流水线主循环：每拍处理 1 个视差 d ----
-                S_M_SCAN, S_M_END1, S_M_END2, S_M_END3, S_M_END4: begin
+                // ---- 5 级流水线主循环：每拍处理 1 个视差 d ----
+                S_M_SCAN, S_M_END1, S_M_END2, S_M_END3, S_M_END4, S_M_END5: begin
                     // === Stage 1: 计算 5 行汉明距 + 锁存 4 路径三邻域 ===
                     if (st == S_M_SCAN) begin
                         s1_v   <= 1'b1;
@@ -911,47 +921,55 @@ module stereo_depth_eng #(
                         s2_drm2 <= min2_9({1'b0, s1_ldr_p1}+ {1'b0, SGM_P1}, {1'b0, min_dr_prev} + {1'b0, SGM_P2});
                     end
 
-                    // === Stage 3: 4 路径 L_r 写回 + 总代价 S(x,y,d) ===
-                    s3_v   <= s2_v;
-                    s3_d   <= s2_d;
-                    s3_oob <= s2_oob;
+                    // === Stage 2B: 锁存 4 路径新 L_r (切断到 BSRAM 与求和树的组合链) ===
+                    s2b_v   <= s2_v;
+                    s2b_d   <= s2_d;
+                    s2b_oob <= s2_oob;
                     if (s2_v) begin
-                        // 写 H 乒乓
-                        lh_waddr <= s2_d;
-                        lh_wdata <= s2_lh_new;
+                        s2b_lh        <= s2_lh_new;
+                        s2b_lv        <= s2_lv_new;
+                        s2b_ldl       <= s2_ldl_new;
+                        s2b_ldr       <= s2_ldr_new;
+                        s2b_box       <= s2_box;
+                        s2b_ldlh_prev <= s2_ldlh_prev;
+                    end
+
+                    // === Stage 3: 4 路径 BSRAM 写回 + 总代价 S(x,y,d) (纯寄存器直连) ===
+                    s3_v   <= s2b_v;
+                    s3_d   <= s2b_d;
+                    s3_oob <= s2b_oob;
+                    if (s2b_v) begin
+                        lh_waddr <= s2b_d;
+                        lh_wdata <= s2b_lh;
                         if (sgm_bank) lh_we_a <= 1'b1;
                         else          lh_we_b <= 1'b1;
 
-                        // 写 V 行缓冲 (原地覆盖安全：写地址落后读地址 5 拍)
                         lv_we    <= 1'b1;
-                        lv_waddr <= {mx[7:0], s2_d};
-                        lv_wdata <= s2_lv_new;
+                        lv_waddr <= {mx[7:0], s2b_d};
+                        lv_wdata <= s2b_lv;
 
-                        // 写 DR 行缓冲 (左->右扫描，写 x 不影响未读的 x+1)
                         ldr_we    <= 1'b1;
-                        ldr_waddr <= {mx[7:0], s2_d};
-                        ldr_wdata <= s2_ldr_new;
+                        ldr_waddr <= {mx[7:0], s2b_d};
+                        ldr_wdata <= s2b_ldr;
 
-                        // 写 DL 1 像素延迟乒乓 + 将上一像素 (x-1) 的 DL 结果落盘到 ldl_buf[{x-1, d}]
-                        ldlh_waddr <= s2_d;
-                        ldlh_wdata <= s2_ldl_new;
+                        ldlh_waddr <= s2b_d;
+                        ldlh_wdata <= s2b_ldl;
                         if (sgm_bank) ldlh_we_0 <= 1'b1;
                         else          ldlh_we_1 <= 1'b1;
 
                         if (mx != 9'd0) begin
                             ldl_we    <= 1'b1;
-                            ldl_waddr <= {mx_m1, s2_d};
-                            ldl_wdata <= s2_ldlh_prev;
+                            ldl_waddr <= {mx_m1, s2b_d};
+                            ldl_wdata <= s2b_ldlh_prev;
                         end
 
-                        // 更新 4 路径当前像素 min
-                        if (s2_lh_new  < min_h_curr)  min_h_curr  <= s2_lh_new;
-                        if (s2_lv_new  < min_v_curr)  min_v_curr  <= s2_lv_new;
-                        if (s2_ldl_new < min_dl_curr) min_dl_curr <= s2_ldl_new;
-                        if (s2_ldr_new < min_dr_curr) min_dr_curr <= s2_ldr_new;
+                        if (s2b_lh  < min_h_curr)  min_h_curr  <= s2b_lh;
+                        if (s2b_lv  < min_v_curr)  min_v_curr  <= s2b_lv;
+                        if (s2b_ldl < min_dl_curr) min_dl_curr <= s2b_ldl;
+                        if (s2b_ldr < min_dr_curr) min_dr_curr <= s2b_ldr;
 
-                        s3_scost <= s2_scost_sum;
-                        s3_box   <= s2_box;
+                        s3_scost <= s2b_scost_sum;
+                        s3_box   <= s2b_box;
                     end
 
                     // === Stage 4: WTA + 唯一性检查 (|d - best_d| > 1) ===
@@ -977,6 +995,7 @@ module stereo_depth_eng #(
                     end else if (st == S_M_END1) st <= S_M_END2;
                     else if (st == S_M_END2)     st <= S_M_END3;
                     else if (st == S_M_END3)     st <= S_M_END4;
+                    else if (st == S_M_END4)     st <= S_M_END5;
                     else                         st <= S_M_FIN;
                 end
 
@@ -1047,13 +1066,12 @@ module stereo_depth_eng #(
                         med_r1_0 <= dl1_q; med_r1_1 <= dl1_q;
                         med_r2_0 <= dl2_q; med_r2_1 <= dl2_q;
                         dl_rd_addr <= 8'd2;
-                        st         <= S_WR_PX;
+                        st         <= S_WR_MED;
                     end
                 end
 
-                S_WR_PX: begin
-                    wr_pack[{wr_pix[3:1], 5'b00000} +: 16] <= disp_to_rgb565(d_out_final, cmap_sel);
-                    wr_pack[{wr_pix[3:1], 5'b10000} +: 16] <= disp_to_rgb565(d_out_final, cmap_sel);
+                S_WR_MED: begin
+                    d_out_r <= d_out_final;
                     if (m_3x3 != 7'd0)
                         med_prev_valid <= m_3x3;
 
@@ -1066,6 +1084,11 @@ module stereo_depth_eng #(
                     else
                         dl_rd_addr <= IMG_W_H[7:0] - 8'd1;
 
+                    st <= S_WR_RGB;
+                end
+
+                S_WR_RGB: begin
+                    wr_pack <= {rgb_out_w, rgb_out_w, wr_pack[255:32]};
                     if (wr_pix == 4'd14) begin
                         wr_pix <= 4'd0;
                         wx     <= wx + 9'd1;
@@ -1073,6 +1096,7 @@ module stereo_depth_eng #(
                     end else begin
                         wr_pix <= wr_pix + 4'd2;
                         wx     <= wx + 9'd1;
+                        st     <= S_WR_MED;
                     end
                 end
 
@@ -1116,7 +1140,7 @@ module stereo_depth_eng #(
                             end
                         end else begin
                             wr_beat <= wr_beat + 5'd1;
-                            st      <= S_WR_PX;
+                            st      <= S_WR_MED;
                         end
                     end
                 end
