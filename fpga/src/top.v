@@ -392,6 +392,10 @@ module top (
     wire         bg_rd_req, bg_rd_ack, bg_rd_valid;
     wire [28:0]  bg_rd_addr;
     wire [255:0] bg_rd_data;
+    wire         stereo_rd_req, stereo_rd_ack, stereo_rd_valid;
+    wire [28:0]  stereo_rd_addr;
+    wire         eth_rd_req, eth_rd_ack, eth_rd_valid, eth_dump_active;
+    wire [28:0]  eth_rd_addr;
     wire         bg_wr_req, bg_wr_ack;
     wire [28:0]  bg_wr_addr;
     wire [255:0] bg_wr_data;
@@ -402,6 +406,28 @@ module top (
     wire signed [4:0]  cal_dy_left, cal_dy_right;
     wire [7:0]         depth_invalid_pct;
 
+    // 1-bit 无竞争单拍读锁：仅在 !proc_busy 时借出 bg_rd 给以太网帧抓取，
+    // 一旦借出则完成该拍 (~150ns) 再归还，stereo 与 eth 零冲突
+    reg bg_rd_grant_eth;
+    always @(posedge ddr_clk_out or negedge rst_vid_n) begin
+        if (!rst_vid_n) begin
+            bg_rd_grant_eth <= 1'b0;
+        end else if (!bg_rd_grant_eth) begin
+            if (!proc_busy && !stereo_rd_req && eth_rd_req)
+                bg_rd_grant_eth <= 1'b1;
+        end else begin
+            if (bg_rd_valid)
+                bg_rd_grant_eth <= 1'b0;
+        end
+    end
+
+    assign bg_rd_req       = bg_rd_grant_eth ? eth_rd_req   : stereo_rd_req;
+    assign bg_rd_addr      = bg_rd_grant_eth ? eth_rd_addr  : stereo_rd_addr;
+    assign eth_rd_ack      = bg_rd_grant_eth ? bg_rd_ack    : 1'b0;
+    assign eth_rd_valid    = bg_rd_grant_eth ? bg_rd_valid  : 1'b0;
+    assign stereo_rd_ack   = bg_rd_grant_eth ? 1'b0         : bg_rd_ack;
+    assign stereo_rd_valid = bg_rd_grant_eth ? 1'b0         : bg_rd_valid;
+
     stereo_pipeline_ctrl u_stereo (
         .clk           (ddr_clk_out),
         .rst_n         (rst_vid_n),
@@ -411,11 +437,11 @@ module top (
         .ready_bank_b  (ready_bank_b),
         .recal_req     (recal_req_pulse),
         .cmap_sel      (cmap_sel_ddr),
-        .rd_req        (bg_rd_req),
-        .rd_addr       (bg_rd_addr),
+        .rd_req        (stereo_rd_req),
+        .rd_addr       (stereo_rd_addr),
         .rd_data       (bg_rd_data),
-        .rd_valid      (bg_rd_valid),
-        .rd_ack        (bg_rd_ack),
+        .rd_valid      (stereo_rd_valid),
+        .rd_ack        (stereo_rd_ack),
         .wr_req        (bg_wr_req),
         .wr_addr       (bg_wr_addr),
         .wr_data       (bg_wr_data),
@@ -703,11 +729,45 @@ module top (
         cal_dy_left[4:0], cal_dy_right[4:0]
     };
 
-    // ---------------- 网线调试通道：UDP 广播遥测（125MHz 域） ----------------
+    // ---------------- 网线调试通道：UDP 广播遥测 + 实时图像流（125MHz 域） ----------------
     reg [31:0] eth_ts;
     always @(posedge ddr_clk_out or negedge rst_vid_n)
         if (!rst_vid_n) eth_ts <= 32'd0;
         else            eth_ts <= eth_ts + 32'd1;
+
+    wire        eth_img_req, eth_img_done;
+    wire [15:0] eth_img_fid, eth_img_rowy;
+    wire [7:0]  eth_img_sid, eth_img_flg, eth_img_rdata;
+    wire [9:0]  eth_img_raddr;
+
+    eth_frame_dumper u_eth_dump (
+        .ddr_clk       (ddr_clk_out),
+        .ddr_rst_n     (rst_vid_n),
+        .frame_ready_a (frame_ready_a),
+        .frame_ready_b (frame_ready_b),
+        .disp_bank_a   (disp_bank_sync_a),
+        .disp_bank_b   (disp_bank_sync_b),
+        .proc_ready    (proc_ready),
+        .proc_bank     (proc_bank),
+        .cal_locked    (cal_locked),
+        .stereo_busy   (proc_busy),
+        .rd_req        (eth_rd_req),
+        .rd_addr       (eth_rd_addr),
+        .rd_data       (bg_rd_data),
+        .rd_valid      (eth_rd_valid),
+        .rd_ack        (eth_rd_ack),
+        .active        (eth_dump_active),
+        .eth_clk       (eth_clk125),
+        .eth_rst_n     (Rst_n & eth_pll_lock),
+        .img_req       (eth_img_req),
+        .img_frame_id  (eth_img_fid),
+        .img_stream_id (eth_img_sid),
+        .img_flags     (eth_img_flg),
+        .img_row_y     (eth_img_rowy),
+        .img_rd_addr   (eth_img_raddr),
+        .img_rd_data   (eth_img_rdata),
+        .img_done      (eth_img_done)
+    );
 
     wire [7:0]  gmii_txd;
     wire        gmii_txen;
@@ -717,14 +777,22 @@ module top (
         .DES_IP   ({8'd255, 8'd255, 8'd255, 8'd255}),
         .DES_PORT (16'h1234)
     ) u_eth_udp (
-        .clk          (eth_clk125),
-        .rst_n        (Rst_n & eth_pll_lock),
-        .enable       (1'b1),
-        .status_word  (dbg_stereo_status),
-        .counter_word (eth_ts),
-        .gmii_txd     (gmii_txd),
-        .gmii_txen    (gmii_txen),
-        .pkt_cnt      (eth_pkt_cnt)
+        .clk           (eth_clk125),
+        .rst_n         (Rst_n & eth_pll_lock),
+        .enable        (1'b1),
+        .status_word   (dbg_stereo_status),
+        .counter_word  (eth_ts),
+        .img_req       (eth_img_req),
+        .img_frame_id  (eth_img_fid),
+        .img_stream_id (eth_img_sid),
+        .img_flags     (eth_img_flg),
+        .img_row_y     (eth_img_rowy),
+        .img_rd_addr   (eth_img_raddr),
+        .img_rd_data   (eth_img_rdata),
+        .img_done      (eth_img_done),
+        .gmii_txd      (gmii_txd),
+        .gmii_txen     (gmii_txen),
+        .pkt_cnt       (eth_pkt_cnt)
     );
 
     // GMII -> RGMII：TXD[3:0]、TX_CTL、TXC 全部走同级 ODDR，0 拍对齐零偏斜
