@@ -190,8 +190,10 @@ module auto_epipolar_cal #(
             sc_we_r <= 1'b0;
 
             if (recal_req) begin
-                cal_locked <= 1'b0;
-                lock_cnt   <= 2'd0;
+                cal_locked    <= 1'b0;
+                lock_cnt      <= 2'd0;
+                cal_dy_q12    <= 20'sd0;
+                cal_droll_q12 <= 16'sd0;
             end
 
             case (st)
@@ -400,7 +402,7 @@ module auto_epipolar_cal #(
                         cal_locked <= 1'b0;
                     end
 
-                    if (!(dy_l_s == 6'sd0 && dy_r_s == 6'sd0)) begin
+                    if (!recal_req && !(dy_l_s == 6'sd0 && dy_r_s == 6'sd0)) begin
                         if (next_dy_raw > DY_LIMIT)        cal_dy_q12 <= DY_LIMIT;
                         else if (next_dy_raw < -DY_LIMIT)  cal_dy_q12 <= -DY_LIMIT;
                         else                               cal_dy_q12 <= next_dy_raw[19:0];

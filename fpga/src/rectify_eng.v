@@ -68,9 +68,10 @@ module rectify_eng #(
     wire signed [11:0] x_s   = $signed({2'b00, x});
     wire signed [11:0] y_s   = $signed({2'b00, y});
     wire signed [11:0] x_rel = x_s - $signed({2'b00, IMG_W >> 1});
+    wire signed [11:0] y_rel = y_s - $signed({2'b00, IMG_H >> 1});
 
     // 3 级流水寄存器：乘法 -> 累加 -> 取绝对值
-    reg signed [31:0] p_u0, p_u1, p_v0, p_v1, p_vr, p_d0, p_d1;
+    reg signed [31:0] p_u0, p_u1, p_ur, p_v0, p_v1, p_vr, p_d0, p_d1;
     reg signed [31:0] numu_r, numv_r, den_r;
 
     // ---------------- 两个并行 24-bit 移位除法 ----------------
@@ -107,7 +108,7 @@ module rectify_eng #(
             busy <= 1'b0; done <= 1'b0;
             rd_req <= 1'b0; rd_addr <= 29'd0;
             wr_req <= 1'b0; wr_addr <= 29'd0; wr_data <= 256'd0;
-            p_u0 <= 32'sd0; p_u1 <= 32'sd0;
+            p_u0 <= 32'sd0; p_u1 <= 32'sd0; p_ur <= 32'sd0;
             p_v0 <= 32'sd0; p_v1 <= 32'sd0; p_vr <= 32'sd0;
             p_d0 <= 32'sd0; p_d1 <= 32'sd0;
             numu_r <= 32'sd0; numv_r <= 32'sd0; den_r <= 32'sd1;
@@ -145,7 +146,8 @@ module rectify_eng #(
                     p_u1 <= H01 * y_s;
                     p_v0 <= H10 * x_s;
                     p_v1 <= H11 * y_s;
-                    p_vr <= $signed(droll_q12) * x_rel;
+                    p_ur <= -$signed(droll_q12) * y_rel;
+                    p_vr <=  $signed(droll_q12) * x_rel;
                     p_d0 <= H20 * x_s;
                     p_d1 <= H21 * y_s;
                     st   <= S_SUM;
@@ -153,7 +155,7 @@ module rectify_eng #(
 
                 // Stage 2: 累加打拍
                 S_SUM: begin
-                    numu_r <= p_u0 + p_u1 + H02;
+                    numu_r <= p_u0 + p_u1 + H02 + p_ur;
                     numv_r <= p_v0 + p_v1 + H12 + $signed(dy_q12) + p_vr;
                     den_r  <= p_d0 + p_d1 + H22;
                     st     <= S_ABS;
