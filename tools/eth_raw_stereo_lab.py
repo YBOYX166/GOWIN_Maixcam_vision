@@ -48,24 +48,36 @@ def rgb565_to_bgr(u16: np.ndarray) -> np.ndarray:
 
 
 def load_calib_maps(calib_path: str):
-    """若存在 calibration/result.json，生成 OpenCV 双目立体校正映射表"""
-    if not calib_path or not os.path.exists(calib_path):
+    """优先加载 calibration/eth_auto_calib.json，其次 calibration/result.json，返回统一校正函数 (raw_a, raw_b) -> (rect_a, rect_b, auto_swap)"""
+    candidates = [calib_path] if calib_path else []
+    for c in ("calibration/eth_auto_calib.json", "calibration/result.json"):
+        if c not in candidates:
+            candidates.append(c)
+    chosen = next((c for c in candidates if c and os.path.exists(c)), None)
+    if not chosen:
         return None
-    with open(calib_path, "r") as f:
+    with open(chosen, "r") as f:
         d = json.load(f)
     try:
+        auto_swap = bool(d.get("swap_lr", False))
+        if "H_A" in d and "H_B" in d and "K_A" not in d:
+            H1 = np.array(d["H_A"], dtype=np.float64)
+            H2 = np.array(d["H_B"], dtype=np.float64)
+            return (lambda a, b: (cv2.warpPerspective(a, H1, (W, H)), cv2.warpPerspective(b, H2, (W, H))), auto_swap, chosen)
         K1 = np.array(d["K_A"], dtype=np.float64)
         D1 = np.array(d["D_A"], dtype=np.float64)
         K2 = np.array(d["K_B"], dtype=np.float64)
         D2 = np.array(d["D_B"], dtype=np.float64)
         R = np.array(d["R"], dtype=np.float64)
         T = np.array(d["T_mm"], dtype=np.float64).reshape(3, 1)
-        R1, R2, P1, P2, Q, _, _ = cv2.stereoRectify(K1, D1, K2, D2, (W, H), R, T, alpha=0)
+        if "swap_lr" not in d:
+            auto_swap = bool(T[0, 0] > 0.0)
+        R1, R2, P1, P2, _, _, _ = cv2.stereoRectify(K1, D1, K2, D2, (W, H), R, T, alpha=0)
         m1x, m1y = cv2.initUndistortRectifyMap(K1, D1, R1, P1, (W, H), cv2.CV_32FC1)
         m2x, m2y = cv2.initUndistortRectifyMap(K2, D2, R2, P2, (W, H), cv2.CV_32FC1)
-        return (m1x, m1y, m2x, m2y)
+        return (lambda a, b: (cv2.remap(a, m1x, m1y, cv2.INTER_LINEAR), cv2.remap(b, m2x, m2y, cv2.INTER_LINEAR)), auto_swap, chosen)
     except Exception as e:
-        print(f"[WARN] 无法解析标定文件 {calib_path}: {e}")
+        print(f"[WARN] 无法解析标定文件 {chosen}: {e}")
         return None
 
 
@@ -192,9 +204,8 @@ def draw_epipolar_lines(img: np.ndarray) -> np.ndarray:
 def render_view(mode, raw_a, raw_b, fpga_d, use_calib, calib_maps, swap_lr, info_line):
     ia, ib = raw_a, raw_b
     if use_calib and calib_maps is not None:
-        m1x, m1y, m2x, m2y = calib_maps
-        ia = cv2.remap(raw_a, m1x, m1y, cv2.INTER_LINEAR)
-        ib = cv2.remap(raw_b, m2x, m2y, cv2.INTER_LINEAR)
+        rect_fn, _, _ = calib_maps
+        ia, ib = rect_fn(raw_a, raw_b)
 
     gl_src, gr_src = (ib, ia) if swap_lr else (ia, ib)
     gl = cv2.cvtColor(gl_src, cv2.COLOR_BGR2GRAY)
@@ -283,7 +294,7 @@ def run_replay(replay_dir: str, calib_maps):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=PORT)
-    ap.add_argument("--calib", default="calibration/result.json")
+    ap.add_argument("--calib", default="calibration/eth_auto_calib.json")
     ap.add_argument("--replay", default="", help="离线回放录制目录")
     ap.add_argument("--out", default="captures", help="录制/截图保存根目录")
     args = ap.parse_args()
@@ -294,7 +305,7 @@ def main():
 
     calib_maps = load_calib_maps(args.calib)
     if calib_maps is not None:
-        print(f"[INFO] 已加载标定文件 {args.calib}（按 c 键可实时开关标定校正）")
+        print(f"[INFO] 已加载标定文件 {calib_maps[2]} (建议 swap_lr={calib_maps[1]}，按 c 开关校正，按 f 换左右)")
 
     if args.replay:
         run_replay(args.replay, calib_maps)
