@@ -1,9 +1,9 @@
 // =====================================================================
 // eth_udp_tx —— 125MHz GMII 层以太网 UDP 广播发送（调试遥测用）
 //   每 GAP 个时钟发一包：Ethernet(广播) + IPv4(broadcast) + UDP +
-//   16 字节 payload：'MAX1' + seq(4) + status_word(4) + counter_word(4)
-//   目标端口 0x1234；GMII_TXD/TXEN 交给 gmii2rgmii.v 转成 RGMII 双沿
-//   结构参照 sipeed tangmega-138kpro-example/udp_rgmii_send（GMII_send）
+//   20 字节 payload：'MAX1' + seq(4) + status_word(4) + counter_word(4) + pad(4)
+//   (总帧长 = 14 MAC + 20 IP + 8 UDP + 20 PAY + 4 FCS = 66B >= 64B IEEE 802.3 最小帧长)
+//   目标端口 0x1234；全程单沿 posedge clk 驱动 eth_crc（无 ~clk 半周期路径，125MHz 轻松收敛）
 // =====================================================================
 `timescale 1ns / 1ps
 module eth_udp_tx #(
@@ -24,8 +24,8 @@ module eth_udp_tx #(
     output reg         gmii_txen,
     output reg  [31:0] pkt_cnt
 );
-    localparam [63:0] IP_HEAD_CODE = 64'h55_55_55_55_55_55_55_d5;
-    localparam [111:0] MAC_DATA = {DES_MAC, BOARD_MAC, 16'h0800};
+    localparam [63:0]  IP_HEAD_CODE = 64'h55_55_55_55_55_55_55_d5;
+    localparam [111:0] MAC_DATA     = {DES_MAC, BOARD_MAC, 16'h0800};
 
     localparam [3:0] S_IDLE=4'd0, S_CHK1=4'd1, S_CHK2=4'd2, S_CHK3=4'd3, S_CHK4=4'd4,
                      S_HEAD=4'd5, S_MAC=4'd6, S_IPHDR=4'd7, S_DATA=4'd8, S_FCS=4'd9, S_DELAY=4'd10;
@@ -37,19 +37,7 @@ module eth_udp_tx #(
     reg [31:0] sum;
     reg [31:0] seq_lat, status_lat, counter_lat;
     reg [15:0] ip_id;
-    reg        crc_en;
-    reg        crc_rst;
-    wire [31:0] crc_data;
-    wire [31:0] crc_next;
-
-    eth_crc u_crc (
-        .Clk     (~clk),
-        .Reset   (crc_rst),
-        .Data_in (gmii_txd),
-        .Enable  (crc_en),
-        .Crc     (crc_data),
-        .CrcNext (crc_next)
-    );
+    reg [31:0] fcs_reg;
 
     wire [31:0] ip_hdr_word = (cnt[4:2] == 3'd0) ? hdr0 :
                               (cnt[4:2] == 3'd1) ? hdr1 :
@@ -60,25 +48,47 @@ module eth_udp_tx #(
 
     reg [7:0] pay_byte;
     always @(*) begin
-        case (cnt[3:0])
-            4'd0:  pay_byte = 8'h4D;                       // 'M'
-            4'd1:  pay_byte = 8'h41;                       // 'A'
-            4'd2:  pay_byte = 8'h58;                       // 'X'
-            4'd3:  pay_byte = 8'h31;                       // '1'
-            4'd4:  pay_byte = seq_lat[31:24];
-            4'd5:  pay_byte = seq_lat[23:16];
-            4'd6:  pay_byte = seq_lat[15:8];
-            4'd7:  pay_byte = seq_lat[7:0];
-            4'd8:  pay_byte = status_lat[31:24];
-            4'd9:  pay_byte = status_lat[23:16];
-            4'd10: pay_byte = status_lat[15:8];
-            4'd11: pay_byte = status_lat[7:0];
-            4'd12: pay_byte = counter_lat[31:24];
-            4'd13: pay_byte = counter_lat[23:16];
-            4'd14: pay_byte = counter_lat[15:8];
-            default: pay_byte = counter_lat[7:0];
+        case (cnt[4:0])
+            5'd0:  pay_byte = 8'h4D;                       // 'M'
+            5'd1:  pay_byte = 8'h41;                       // 'A'
+            5'd2:  pay_byte = 8'h58;                       // 'X'
+            5'd3:  pay_byte = 8'h31;                       // '1'
+            5'd4:  pay_byte = seq_lat[31:24];
+            5'd5:  pay_byte = seq_lat[23:16];
+            5'd6:  pay_byte = seq_lat[15:8];
+            5'd7:  pay_byte = seq_lat[7:0];
+            5'd8:  pay_byte = status_lat[31:24];
+            5'd9:  pay_byte = status_lat[23:16];
+            5'd10: pay_byte = status_lat[15:8];
+            5'd11: pay_byte = status_lat[7:0];
+            5'd12: pay_byte = counter_lat[31:24];
+            5'd13: pay_byte = counter_lat[23:16];
+            5'd14: pay_byte = counter_lat[15:8];
+            5'd15: pay_byte = counter_lat[7:0];
+            default: pay_byte = 8'h00;                     // 4B pad -> 20B UDP payload (66B frame >= 64B)
         endcase
     end
+
+    wire [7:0] mac_byte   = MAC_DATA[(13 - cnt[3:0]) * 8 +: 8];
+    wire [7:0] iphdr_byte = ip_hdr_word[(3 - cnt[1:0]) * 8 +: 8];
+
+    // 组合选择当前送入 eth_crc 的字节与使能（严格同步 posedge clk，无 ~clk 半周期路径）
+    wire [7:0] crc_din = (st == S_MAC)   ? mac_byte   :
+                         (st == S_IPHDR) ? iphdr_byte : pay_byte;
+    wire       crc_en  = (st == S_MAC) || (st == S_IPHDR) || (st == S_DATA);
+    wire       crc_rst = (st == S_IDLE) || (st == S_HEAD);
+
+    wire [31:0] crc_data;
+    wire [31:0] crc_next;
+
+    eth_crc u_crc (
+        .Clk     (clk),
+        .Reset   (crc_rst),
+        .Data_in (crc_din),
+        .Enable  (crc_en),
+        .Crc     (crc_data),
+        .CrcNext (crc_next)
+    );
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -87,28 +97,25 @@ module eth_udp_tx #(
             hdr0 <= 32'd0; hdr1 <= 32'd0; hdr2 <= 32'd0; hdr3 <= BOARD_IP;
             hdr4 <= DES_IP; hdr5 <= {BOARD_PORT, DES_PORT}; hdr6 <= 32'd0;
             sum <= 32'd0; seq_lat <= 32'd0; status_lat <= 32'd0; counter_lat <= 32'd0;
-            ip_id <= 16'd0; crc_en <= 1'b0; crc_rst <= 1'b1;
+            ip_id <= 16'd0; fcs_reg <= 32'd0;
         end else begin
             case (st)
             S_IDLE: begin
                 gmii_txen <= 1'b0;
                 gmii_txd  <= 8'd0;
-                crc_en    <= 1'b0;
-                crc_rst   <= 1'b1;
                 if (enable && (gap_cnt >= GAP)) begin
                     gap_cnt <= 17'd0;
-                    hdr0 <= {16'h4500, 16'd44};                 // IP total len 20+8+16
+                    hdr0 <= {16'h4500, 16'd48};                 // IP total len 20+8+20 = 48
                     hdr1 <= {ip_id + 16'd1, 16'h4000};
                     hdr2 <= {8'h40, 8'h11, 16'h0000};           // TTL 64, UDP, csum=0
                     hdr3 <= BOARD_IP;
                     hdr4 <= DES_IP;
                     hdr5 <= {BOARD_PORT, DES_PORT};
-                    hdr6 <= {16'd24, 16'h0000};                 // UDP len 8+16
+                    hdr6 <= {16'd28, 16'h0000};                 // UDP len 8+20 = 28, csum=0
                     seq_lat     <= seq_lat + 32'd1;
                     ip_id       <= ip_id + 16'd1;
                     status_lat  <= status_word;
                     counter_lat <= counter_word;
-                    crc_rst     <= 1'b0;
                     st          <= S_CHK1;
                 end else begin
                     gap_cnt <= gap_cnt + 17'd1;
@@ -142,37 +149,42 @@ module eth_udp_tx #(
                 else cnt <= cnt + 16'd1;
             end
             S_MAC: begin                                   // 14 字节 MAC
-                gmii_txd <= MAC_DATA[(13 - cnt[3:0]) * 8 +: 8];
-                crc_en   <= 1'b1;
+                gmii_txd <= mac_byte;
                 if (cnt[3:0] == 4'd13) begin cnt <= 16'd0; st <= S_IPHDR; end
                 else cnt <= cnt + 16'd1;
             end
             S_IPHDR: begin                                 // 28 字节 IP+UDP 头
-                gmii_txd <= ip_hdr_word[(3 - cnt[1:0]) * 8 +: 8];
+                gmii_txd <= iphdr_byte;
                 if (cnt[4:0] == 5'd27) begin cnt <= 16'd0; st <= S_DATA; end
                 else cnt <= cnt + 16'd1;
             end
-            S_DATA: begin                                  // 16 字节 payload
+            S_DATA: begin                                  // 20 字节 payload (16B 数据 + 4B 填充)
                 gmii_txd <= pay_byte;
-                if (cnt[3:0] == 4'd15) begin cnt <= 16'd0; st <= S_FCS; end
-                else cnt <= cnt + 16'd1;
+                if (cnt[4:0] == 5'd19) begin
+                    fcs_reg <= crc_next;                   // 锁存包含末字节的最终 CRC32
+                    cnt     <= 16'd0;
+                    st      <= S_FCS;
+                end else begin
+                    cnt <= cnt + 16'd1;
+                end
             end
             S_FCS: begin
                 case (cnt[1:0])
-                    2'd0: gmii_txd <= {~crc_data[24], ~crc_data[25], ~crc_data[26], ~crc_data[27],
-                                       ~crc_data[28], ~crc_data[29], ~crc_data[30], ~crc_data[31]};
-                    2'd1: gmii_txd <= {~crc_data[16], ~crc_data[17], ~crc_data[18], ~crc_data[19],
-                                       ~crc_data[20], ~crc_data[21], ~crc_data[22], ~crc_data[23]};
-                    2'd2: gmii_txd <= {~crc_data[8],  ~crc_data[9],  ~crc_data[10], ~crc_data[11],
-                                       ~crc_data[12], ~crc_data[13], ~crc_data[14], ~crc_data[15]};
-                    default: gmii_txd <= {~crc_data[0], ~crc_data[1], ~crc_data[2], ~crc_data[3],
-                                          ~crc_data[4], ~crc_data[5], ~crc_data[6], ~crc_data[7]};
+                    2'd0: gmii_txd <= {~fcs_reg[24], ~fcs_reg[25], ~fcs_reg[26], ~fcs_reg[27],
+                                       ~fcs_reg[28], ~fcs_reg[29], ~fcs_reg[30], ~fcs_reg[31]};
+                    2'd1: gmii_txd <= {~fcs_reg[16], ~fcs_reg[17], ~fcs_reg[18], ~fcs_reg[19],
+                                       ~fcs_reg[20], ~fcs_reg[21], ~fcs_reg[22], ~fcs_reg[23]};
+                    2'd2: gmii_txd <= {~fcs_reg[8],  ~fcs_reg[9],  ~fcs_reg[10], ~fcs_reg[11],
+                                       ~fcs_reg[12], ~fcs_reg[13], ~fcs_reg[14], ~fcs_reg[15]};
+                    default: gmii_txd <= {~fcs_reg[0], ~fcs_reg[1], ~fcs_reg[2], ~fcs_reg[3],
+                                          ~fcs_reg[4], ~fcs_reg[5], ~fcs_reg[6], ~fcs_reg[7]};
                 endcase
-                if (cnt[1:0] == 2'd0) crc_en <= 1'b0;
                 if (cnt[1:0] == 2'd3) begin
                     cnt <= 16'd0;
                     st  <= S_DELAY;
-                end else cnt <= cnt + 16'd1;
+                end else begin
+                    cnt <= cnt + 16'd1;
+                end
             end
             S_DELAY: begin
                 gmii_txen <= 1'b0;

@@ -727,21 +727,34 @@ module top (
         .pkt_cnt      (eth_pkt_cnt)
     );
 
-    // GMII -> RGMII（Gowin ODDR 原语），TXEN 延迟 3 拍与 ODDR 对齐
+    // GMII -> RGMII：TXD[3:0]、TX_CTL、TXC 全部走同级 ODDR，0 拍对齐零偏斜
+    // （YT8531C 扩展寄存器 0xA003 已开启内部 ~1.95ns GE TX 延时，FPGA 侧边沿对齐输出即可）
     reg [7:0] gmii_txd_r;
-    always @(posedge eth_clk125) gmii_txd_r <= gmii_txd;
+    reg       gmii_txen_r;
+    always @(posedge eth_clk125) begin
+        gmii_txd_r  <= gmii_txd;
+        gmii_txen_r <= gmii_txen;
+    end
     GMII2RGMII u_gmii2rgmii (
         .clk (eth_clk125),
         .din (gmii_txd_r),
         .q   (eth_txd)
     );
-
-    reg [2:0] gmii_txen_d;
-    reg       eth_txctl_r;
-    always @(posedge eth_clk125) gmii_txen_d <= {gmii_txen_d[1:0], gmii_txen};
-    always @(posedge eth_clk125) eth_txctl_r <= gmii_txen_d[2];
-    assign eth_txctl = eth_txctl_r;
-    assign eth_txc   = eth_clk125;
+    ODDR u_oddr_txctl (
+        .Q0  (eth_txctl),
+        .Q1  (),
+        .D0  (gmii_txen_r),
+        .D1  (gmii_txen_r),
+        .TX  (1'b0),
+        .CLK (eth_clk125)
+    );
+    ODDR u_oddr_txc (
+        .Q0  (eth_txc),
+        .Q1  (),
+        .D0  (1'b1),
+        .D1  (1'b0),
+        .CLK (eth_clk125)
+    );
 
     dbg_uart u_dbg (
         .clk     (ddr_clk_out),
