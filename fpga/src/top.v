@@ -193,6 +193,12 @@ module top (
     end
     wire rst_vid_n = por_ddr_n & ddr_init_calib;
 
+    wire               host_cal_en, host_swap_lr, host_cfg_pulse;
+    wire [1:0]         host_mode_req;
+    wire signed [19:0] host_dy_q12;
+    wire signed [15:0] host_droll_q12;
+    wire [7:0]         host_cal_seq;
+
     // ---------------- 按键消抖（KEY0 切屏 / KEY1 手动重校准） ----------------
     reg [1:0]  k0_sync, k1_sync;
     reg [20:0] k0_cnt, k1_cnt;
@@ -433,11 +439,6 @@ module top (
     assign stereo_rd_ack   = bg_rd_grant_eth ? 1'b0         : bg_rd_ack;
     assign stereo_rd_valid = bg_rd_grant_eth ? 1'b0         : bg_rd_valid;
 
-    wire               host_cal_en, host_swap_lr, host_cfg_pulse;
-    wire [1:0]         host_mode_req;
-    wire signed [19:0] host_dy_q12;
-    wire signed [15:0] host_droll_q12;
-    wire [7:0]         host_cal_seq;
 
     eth_udp_rx u_eth_rx (
         .eth_rxc        (eth_rxc),
