@@ -33,6 +33,9 @@ module eth_frame_dumper #(
     input  wire         proc_ready,
     input  wire         proc_bank,
     input  wire         cal_locked,
+    input  wire         host_cal_en,
+    input  wire         host_swap_lr,
+    input  wire         host_cal_seq_bit,
     input  wire         stereo_busy,
 
     output reg          rd_req,
@@ -239,7 +242,7 @@ module eth_frame_dumper #(
                         if (beat == LINE_BEATS[4:0] - 5'd1) begin
                             meta_fid_ddr  <= frame_id;
                             meta_sid_ddr  <= cur_sid;
-                            meta_flg_ddr  <= {3'd0, snap_proc_rdy, snap_bank_b, snap_bank_a, snap_locked, snap_proc_bank};
+                            meta_flg_ddr  <= {host_cal_seq_bit, host_swap_lr, host_cal_en, snap_proc_rdy, snap_bank_b, snap_bank_a, snap_locked, snap_proc_bank};
                             meta_rowy_ddr <= {6'd0, row_y};
                             req_tog_ddr   <= ~req_tog_ddr;
                             st            <= D_SEND;

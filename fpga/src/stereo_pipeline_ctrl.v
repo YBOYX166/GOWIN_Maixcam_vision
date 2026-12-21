@@ -39,6 +39,11 @@ module stereo_pipeline_ctrl #(
     input  wire               ready_bank_b,
     input  wire               recal_req,       // 手动触发重新自动校准（单拍脉冲）
     input  wire [1:0]         cmap_sel,        // 伪彩色方案 0:Turbo 1:Jet 2:Hot 3:Gray
+    // 上位机网口一键标定参数注入（host_cal_en=1 时跳过片上 S_CAL，直接生效）
+    input  wire               host_cal_en,
+    input  wire               host_swap_lr,
+    input  wire signed [19:0] host_dy_q12,
+    input  wire signed [15:0] host_droll_q12,
 
     // 共享后台 DDR3 读口
     output wire               rd_req,
@@ -165,7 +170,14 @@ module stereo_pipeline_ctrl #(
         .wr_ack    (wr_ack   && (st == S_RECT_B))
     );
 
-    // ---- 自动基线/极线校准引擎（水平梯度匹配，宽视差 dx=16..208px，宽 dy=±16px） ----
+    wire signed [19:0] auto_dy_q12;
+    wire signed [15:0] auto_droll_q12;
+    wire               auto_cal_locked;
+    assign cal_dy_q12    = host_cal_en ? host_dy_q12    : auto_dy_q12;
+    assign cal_droll_q12 = host_cal_en ? host_droll_q12 : auto_droll_q12;
+    assign cal_locked    = host_cal_en ? 1'b1           : auto_cal_locked;
+
+    // ---- 自动基线/极线校准引擎（host_cal_en=1 时旁路，完全由上位机标定接管） ----
     auto_epipolar_cal #(
         .IMG_W(IMG_W), .IMG_H(IMG_H), .LINE_BEATS(LINE_BEATS)
     ) u_cal (
@@ -182,22 +194,22 @@ module stereo_pipeline_ctrl #(
         .rd_ack        (rd_ack   && (st == S_CAL)),
         .busy          (),
         .done          (cal_done),
-        .cal_dy_q12    (cal_dy_q12),
-        .cal_droll_q12 (cal_droll_q12),
+        .cal_dy_q12    (auto_dy_q12),
+        .cal_droll_q12 (auto_droll_q12),
         .last_dy_left  (cal_dy_left),
         .last_dy_right (cal_dy_right),
-        .cal_locked    (cal_locked)
+        .cal_locked    (auto_cal_locked)
     );
 
-    // ---- 近距离 10-50cm 2D 3x5 Census 立体匹配 + 伪热力图引擎 ----
+    // ---- 近距离 10-50cm 4-path SGM + 5x5 Census 立体匹配 + 伪热力图引擎 ----
     stereo_depth_eng #(
         .IMG_W(IMG_W), .IMG_H(IMG_H), .LINE_BEATS(LINE_BEATS)
     ) u_depth (
         .clk         (clk),
         .rst_n       (rst_n),
         .start       (start_dep),
-        .rect_a_base (dst_a),
-        .rect_b_base (dst_b),
+        .rect_a_base (host_swap_lr ? dst_b : dst_a),
+        .rect_b_base (host_swap_lr ? dst_a : dst_b),
         .depth_base  (dst_d),
         .cmap_sel    (cmap_sel),
         .busy        (),
@@ -216,7 +228,7 @@ module stereo_pipeline_ctrl #(
 
     wire new_pair = frame_ready_a && frame_ready_b &&
                     (!have_seen_pair || (ready_bank_a != last_bank_a) || (ready_bank_b != last_bank_b));
-    wire need_cal = (!cal_locked) || recal_latched || (frame_cnt == 5'd0);
+    wire need_cal = (!host_cal_en) && ((!auto_cal_locked) || recal_latched || (frame_cnt == 5'd0));
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin

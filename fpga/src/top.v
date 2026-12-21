@@ -28,6 +28,9 @@ module top (
     output wire        eth_rstn,      // ENET0_RST       N15
     output wire        eth_mdc,       // ENET0_MDC       U17
     inout  wire        eth_mdio,      // ENET0_MDIO      U18
+    input  wire        eth_rxc,       // ENET0_RX_CLK    V19
+    input  wire        eth_rxctl,     // ENET0_RX_DV     R14
+    input  wire [3:0]  eth_rxd,       // ENET0_RX_DATA0..3 T18/R18/R16/P14
 
     output wire [14:0] ddr_addr,
     output wire [2:0]  ddr_bank,
@@ -234,8 +237,10 @@ module top (
             k0_prev <= k0_stable;
             k1_prev <= k1_stable;
 
-            // KEY0 下降沿（按下）：0 -> 1 -> 2 -> 0
-            if (k0_prev && !k0_stable) begin
+            // KEY0 下降沿（按下）：0 -> 1 -> 2 -> 0；也支持上位机网口远程切模式
+            if (host_cfg_pulse && (host_mode_req != 2'd0)) begin
+                disp_mode_ddr <= host_mode_req - 2'd1;
+            end else if (k0_prev && !k0_stable) begin
                 disp_mode_ddr <= (disp_mode_ddr == 2'd2) ? 2'd0 : (disp_mode_ddr + 2'd1);
             end
             // KEY1：短按释放立即触发自动基线/极线校准；长按 >= 0.8s 切换热力图伪彩色
@@ -428,6 +433,28 @@ module top (
     assign stereo_rd_ack   = bg_rd_grant_eth ? 1'b0         : bg_rd_ack;
     assign stereo_rd_valid = bg_rd_grant_eth ? 1'b0         : bg_rd_valid;
 
+    wire               host_cal_en, host_swap_lr, host_cfg_pulse;
+    wire [1:0]         host_mode_req;
+    wire signed [19:0] host_dy_q12;
+    wire signed [15:0] host_droll_q12;
+    wire [7:0]         host_cal_seq;
+
+    eth_udp_rx u_eth_rx (
+        .eth_rxc        (eth_rxc),
+        .eth_rxctl      (eth_rxctl),
+        .eth_rxd        (eth_rxd),
+        .eth_rst_n      (Rst_n & eth_pll_lock),
+        .ddr_clk        (ddr_clk_out),
+        .ddr_rst_n      (rst_vid_n),
+        .host_cal_en    (host_cal_en),
+        .host_swap_lr   (host_swap_lr),
+        .host_mode_req  (host_mode_req),
+        .host_dy_q12    (host_dy_q12),
+        .host_droll_q12 (host_droll_q12),
+        .host_cal_seq   (host_cal_seq),
+        .host_cfg_pulse (host_cfg_pulse)
+    );
+
     stereo_pipeline_ctrl u_stereo (
         .clk           (ddr_clk_out),
         .rst_n         (rst_vid_n),
@@ -437,6 +464,10 @@ module top (
         .ready_bank_b  (ready_bank_b),
         .recal_req     (recal_req_pulse),
         .cmap_sel      (cmap_sel_ddr),
+        .host_cal_en   (host_cal_en),
+        .host_swap_lr  (host_swap_lr),
+        .host_dy_q12   (host_dy_q12),
+        .host_droll_q12(host_droll_q12),
         .rd_req        (stereo_rd_req),
         .rd_addr       (stereo_rd_addr),
         .rd_data       (bg_rd_data),
@@ -749,8 +780,11 @@ module top (
         .disp_bank_b   (disp_bank_sync_b),
         .proc_ready    (proc_ready),
         .proc_bank     (proc_bank),
-        .cal_locked    (cal_locked),
-        .stereo_busy   (proc_busy),
+        .cal_locked      (cal_locked),
+        .host_cal_en     (host_cal_en),
+        .host_swap_lr    (host_swap_lr),
+        .host_cal_seq_bit(host_cal_seq[0]),
+        .stereo_busy     (proc_busy),
         .rd_req        (eth_rd_req),
         .rd_addr       (eth_rd_addr),
         .rd_data       (bg_rd_data),
