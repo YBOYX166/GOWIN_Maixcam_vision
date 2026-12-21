@@ -160,10 +160,10 @@ class StereoStudioEngine:
         # 深度算法参数（自动使用当前标定）
         self.depth_algo = "sgbm"      # sgbm | census
         self.depth_rect_src = "calib" # calib | fpga_rigid | raw
-        self.num_disp = 64
+        self.num_disp = 128
         self.block_size = 5
-        self.uniqueness = 10
-        self.speckle = 50
+        self.uniqueness = 6
+        self.speckle = 30
         self.show_lines = True
         self.view_src = "rect"        # raw | rect | fpga_rect
 
@@ -704,9 +704,9 @@ HTML_PAGE = r"""<!DOCTYPE html>
   .tab.active { background:var(--bg); color:var(--txt); border-color:var(--bd); }
   main { padding:14px 18px; max-width:1520px; margin:0 auto; }
   .page { display:none; }
-  .page.active { display:grid; grid-template-columns:1fr 340px; gap:14px; }
-  .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
-  .card { background:var(--card); border:1px solid var(--bd); border-radius:10px; padding:12px; }
+  .page.active { display:grid; grid-template-columns:minmax(0, 1fr) 340px; gap:14px; align-items:start; }
+  .grid2 { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:10px; min-width:0; }
+  .card { background:var(--card); border:1px solid var(--bd); border-radius:10px; padding:12px; min-width:0; overflow:hidden; }
   .card h3 { margin:0 0 10px; font-size:14px; color:#c9d1d9; display:flex; justify-content:space-between; align-items:center; }
   .cambox { background:#000; border:1px solid var(--bd); border-radius:8px; overflow:hidden; position:relative; }
   .cambox img { width:100%; display:block; aspect-ratio:400/480; object-fit:contain; background:#05080c; }
@@ -848,9 +848,9 @@ HTML_PAGE = r"""<!DOCTYPE html>
           </select>
         </div>
         <div class="field">
-          <label><span>最大视差 numDisparities</span><b id="v_nd">64</b></label>
+          <label><span>最大视差 numDisparities</span><b id="v_nd">128</b></label>
           <select id="d_nd" style="width:100%" onchange="v_nd.textContent=this.value;setDepth()">
-            <option value="32">32</option><option value="64" selected>64</option><option value="96">96</option><option value="128">128</option>
+            <option value="64">64</option><option value="96">96</option><option value="128" selected>128</option><option value="160">160</option>
           </select>
         </div>
         <div class="field">
@@ -858,12 +858,12 @@ HTML_PAGE = r"""<!DOCTYPE html>
           <input id="d_bs" type="range" min="3" max="9" step="2" value="5" oninput="v_bs.textContent=this.value" onchange="setDepth()">
         </div>
         <div class="field">
-          <label><span>唯一性阈值 uniqueness</span><b id="v_uq">10</b></label>
-          <input id="d_uq" type="range" min="0" max="30" step="1" value="10" oninput="v_uq.textContent=this.value" onchange="setDepth()">
+          <label><span>唯一性阈值 uniqueness</span><b id="v_uq">6</b></label>
+          <input id="d_uq" type="range" min="0" max="30" step="1" value="6" oninput="v_uq.textContent=this.value" onchange="setDepth()">
         </div>
         <div class="field">
-          <label><span>散斑去噪 speckle</span><b id="v_sp">50</b></label>
-          <input id="d_sp" type="range" min="0" max="150" step="10" value="50" oninput="v_sp.textContent=this.value" onchange="setDepth()">
+          <label><span>散斑去噪 speckle</span><b id="v_sp">30</b></label>
+          <input id="d_sp" type="range" min="0" max="150" step="10" value="30" oninput="v_sp.textContent=this.value" onchange="setDepth()">
         </div>
         <div id="d_kv" class="kv" style="margin-top:12px"></div>
       </div>
