@@ -22,7 +22,6 @@
         <File path="src/ddr3_lcd.v" type="file.verilog" enable="1"/>
         <File path="src/gmii2rgmii.v" type="file.verilog" enable="1"/>
         <File path="src/eth_udp_tx.v" type="file.verilog" enable="1"/>
-        <File path="src/eth_udp_rx.v" type="file.verilog" enable="1"/>
         <File path="src/eth_frame_dumper.v" type="file.verilog" enable="1"/>
         <File path="src/eth_crc.v" type="file.verilog" enable="1"/>
         <File path="src/pll_eth.v" type="file.verilog" enable="1"/>

@@ -28,9 +28,6 @@ module top (
     output wire        eth_rstn,      // ENET0_RST       N15
     output wire        eth_mdc,       // ENET0_MDC       U17
     inout  wire        eth_mdio,      // ENET0_MDIO      U18
-    input  wire        eth_rxc,       // ENET0_RX_CLK    V19
-    input  wire        eth_rxctl,     // ENET0_RX_DV     R14
-    input  wire [3:0]  eth_rxd,       // ENET0_RX_DATA0..3 T18/R18/R16/P14
 
     output wire [14:0] ddr_addr,
     output wire [2:0]  ddr_bank,
@@ -440,21 +437,14 @@ module top (
     assign stereo_rd_valid = bg_rd_grant_eth ? 1'b0         : bg_rd_valid;
 
 
-    eth_udp_rx u_eth_rx (
-        .eth_rxc        (eth_rxc),
-        .eth_rxctl      (eth_rxctl),
-        .eth_rxd        (eth_rxd),
-        .eth_rst_n      (Rst_n & eth_pll_lock),
-        .ddr_clk        (ddr_clk_out),
-        .ddr_rst_n      (rst_vid_n),
-        .host_cal_en    (host_cal_en),
-        .host_swap_lr   (host_swap_lr),
-        .host_mode_req  (host_mode_req),
-        .host_dy_q12    (host_dy_q12),
-        .host_droll_q12 (host_droll_q12),
-        .host_cal_seq   (host_cal_seq),
-        .host_cfg_pulse (host_cfg_pulse)
-    );
+    // 暂移除 eth_rxc 外部时钟域/IDDR，保持与 43c97d2 完全一致的时钟树与引脚（后续改走零新增时钟的通道下发）
+    assign host_cal_en    = 1'b0;
+    assign host_swap_lr   = 1'b0;
+    assign host_mode_req  = 2'd0;
+    assign host_dy_q12    = 20'sd0;
+    assign host_droll_q12 = 16'sd0;
+    assign host_cal_seq   = 8'd0;
+    assign host_cfg_pulse = 1'b0;
 
     stereo_pipeline_ctrl u_stereo (
         .clk           (ddr_clk_out),
