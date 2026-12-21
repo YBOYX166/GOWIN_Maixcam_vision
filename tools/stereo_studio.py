@@ -186,6 +186,92 @@ def pack_mca2_packet(seq: int, host_cal_en: bool, swap_lr: bool, disp_mode: int,
     return body + struct.pack("!HBBBB", csum, 0x55, 0xAA, 0x0D, 0x0A)
 
 
+
+def homography_metrics(M: np.ndarray):
+    """返回单应矩阵的倾斜角(度)、有效画面占比(0..1)和条件数，拦截畸变爆炸"""
+    M = np.array(M, dtype=np.float64).reshape(3, 3)
+    if not np.all(np.isfinite(M)) or abs(M[2, 2]) < 1e-9:
+        return 90.0, 0.0, 99.0
+    M = M / M[2, 2]
+    tilt_deg = abs(math.degrees(math.atan2(M[1, 0], M[0, 0])))
+    try:
+        Minv = np.linalg.inv(M)
+    except np.linalg.LinAlgError:
+        return 90.0, 0.0, 99.0
+    xs = np.linspace(0, W - 1, 20)
+    ys = np.linspace(0, H - 1, 24)
+    gx, gy = np.meshgrid(xs, ys)
+    pts = np.stack([gx.ravel(), gy.ravel(), np.ones(gx.size)], axis=0)
+    src = Minv @ pts
+    w_s = src[2]
+    ok = (w_s > 1e-6)
+    u = np.where(ok, src[0] / np.where(ok, w_s, 1.0), -1.0)
+    v = np.where(ok, src[1] / np.where(ok, w_s, 1.0), -1.0)
+    inside = ok & (u >= 0) & (u < W) & (v >= 0) & (v < H)
+    valid_ratio = float(np.mean(inside))
+    sv = np.linalg.svd(M[:2, :2], compute_uv=False)
+    cond = float(sv[0] / max(sv[1], 1e-6))
+    return tilt_deg, valid_ratio, cond
+
+
+def check_homography_sanity(H_A: np.ndarray, H_B: np.ndarray, max_tilt=12.0, min_valid=0.72, max_cond=1.35):
+    ta, va, ca = homography_metrics(H_A)
+    tb, vb, cb = homography_metrics(H_B)
+    ok = (ta <= max_tilt and tb <= max_tilt and va >= min_valid and vb >= min_valid and ca <= max_cond and cb <= max_cond)
+    return ok, dict(tilt_a=round(ta, 2), tilt_b=round(tb, 2), valid_a=round(va, 2), valid_b=round(vb, 2), cond=round(max(ca, cb), 2))
+
+
+def make_rigid_homography(dy_px: float, droll_rad: float) -> np.ndarray:
+    """绕图像中心的纯刚体校正矩阵（绝不产生梯形剪切畸变）"""
+    c, sn = math.cos(-droll_rad), math.sin(-droll_rad)
+    cx, cy = W * 0.5, H * 0.5
+    return np.array([
+        [c, -sn, cx - c * cx + sn * cy],
+        [sn, c, cy - sn * cx - c * cy - dy_px],
+        [0.0, 0.0, 1.0],
+    ], dtype=np.float64)
+
+
+def compute_fine_sgbm(rect_l: np.ndarray, rect_r: np.ndarray, num_disp: int, block_size: int, uniq: int, speckle: int) -> np.ndarray:
+    """精细 3 通道彩色 8 路径 SGBM-HH + WLS/保边双边滤波（彻底消除块状颗粒感）"""
+    bs = max(3, int(block_size) | 1)
+    nd = max(16, (int(num_disp) // 16) * 16)
+    cn = 3
+    sgbm_l = cv2.StereoSGBM_create(
+        minDisparity=0,
+        numDisparities=nd,
+        blockSize=bs,
+        P1=8 * cn * bs * bs,
+        P2=32 * cn * bs * bs,
+        disp12MaxDiff=1,
+        preFilterCap=63,
+        uniquenessRatio=int(uniq),
+        speckleWindowSize=int(speckle),
+        speckleRange=2,
+        mode=cv2.STEREO_SGBM_MODE_HH,
+    )
+    disp_l16 = sgbm_l.compute(rect_l, rect_r)
+
+    # 若装有 opencv-contrib，直接用标准 WLS 保边滤波；否则做轻量保边双边平滑
+    if hasattr(cv2, "ximgproc") and hasattr(cv2.ximgproc, "createDisparityWLSFilter"):
+        sgbm_r = cv2.ximgproc.createRightMatcher(sgbm_l)
+        disp_r16 = sgbm_r.compute(rect_r, rect_l)
+        wls = cv2.ximgproc.createDisparityWLSFilter(sgbm_l)
+        wls.setLambda(8000.0)
+        wls.setSigmaColor(1.5)
+        disp = wls.filter(disp_l16, rect_l, disparity_map_right=disp_r16).astype(np.float32) / 16.0
+        disp[disp_l16 <= 0] = 0.0
+        return disp
+
+    disp = disp_l16.astype(np.float32) / 16.0
+    valid = disp > 0.5
+    if valid.any():
+        # 保边双边滤波：只在有效视差区平滑细碎台阶，不糊掉物体边缘
+        d_smooth = cv2.bilateralFilter(np.where(valid, disp, 0.0).astype(np.float32), 5, 3.0, 5.0)
+        disp = np.where(valid, d_smooth, 0.0)
+    return disp
+
+
 class StereoStudioEngine:
     def __init__(self, udp_rx_port: int = UDP_RX_PORT, udp_tx_port: int = UDP_TX_PORT):
         self.udp_rx_port = udp_rx_port
@@ -244,7 +330,7 @@ class StereoStudioEngine:
         self.depth_algo = "sgbm"      # sgbm | census
         self.depth_rect_src = "calib" # calib | fpga_rigid | raw
         self.num_disp = 128
-        self.block_size = 5
+        self.block_size = 3
         self.uniqueness = 6
         self.speckle = 30
         self.show_lines = True
@@ -276,16 +362,23 @@ class StereoStudioEngine:
         self._rx_thread.start()
         self._proc_thread.start()
 
-    def _load_existing_calib(self):
-        for p in (CALIB_PATH, RESULT_PATH):
+    def _load_existing_calib(self, prefer_chessboard: bool = False):
+        order = (RESULT_PATH, CALIB_PATH) if prefer_chessboard else (CALIB_PATH, RESULT_PATH)
+        for p in order:
             if os.path.exists(p):
                 try:
                     with open(p, "r") as f:
                         d = json.load(f)
-                    self._apply_calib_dict(d, source_msg=f"已自动加载历史标定: {p}")
-                    return
+                    if "H_A" in d and "H_B" in d and "K_A" not in d:
+                        ok, info = check_homography_sanity(np.array(d["H_A"]), np.array(d["H_B"]))
+                        if not ok:
+                            print(f"[StereoStudio] 自动丢弃歪斜/畸变过大的历史标定 {p}: {info}")
+                            continue
+                    self._apply_calib_dict(d, source_msg=f"已加载标定: {p}")
+                    return True
                 except Exception:
                     pass
+        return False
 
     def _apply_calib_dict(self, d: dict, source_msg: str = ""):
         self.calib_data = d
@@ -457,7 +550,15 @@ class StereoStudioEngine:
 
         os.makedirs(os.path.dirname(CALIB_PATH) or ".", exist_ok=True)
         if mode == "feature":
-            F, mask = cv2.findFundamentalMat(pa, pb, cv2.FM_RANSAC, 1.2, 0.999)
+            # 严格基于原始未畸变 Raw A / Raw B 特征点解算，绝不叠加历史标定！
+            dy_pre = pb[:, 1] - pa[:, 1]
+            dx_pre = pa[:, 0] - pb[:, 0]
+            keep = (np.abs(dy_pre) < 65.0) & (np.abs(dx_pre) < 240.0)
+            pa, pb = pa[keep], pb[keep]
+            if len(pa) < 25:
+                return False, "有效匹配点不足（请确认两路原始画面均未被遮挡且对准有纹理场景）"
+
+            F, mask = cv2.findFundamentalMat(pa, pb, cv2.FM_RANSAC, 1.5, 0.999)
             if F is None or mask is None or mask.sum() < 20:
                 return False, "内点不足，请对准纹理更丰富的场景重试"
             inl = mask.ravel().astype(bool)
@@ -465,19 +566,69 @@ class StereoStudioEngine:
             dx_all = pa[:, 0] - pb[:, 0]
             dx_med = float(np.median(dx_all))
             swap_lr = bool(dx_med < -2.0)
+
             dy_raw = pb[:, 1] - pa[:, 1]
             xc = pa[:, 0] - (W / 2.0)
-            coef, _, _, _ = np.linalg.lstsq(np.stack([np.ones_like(xc), xc], axis=1), dy_raw, rcond=None)
-            dy_px, droll_rad = float(coef[0]), float(coef[1])
+            w_irls = np.ones(len(xc), dtype=np.float64)
+            dy_px, droll_rad = 0.0, 0.0
+            for _ in range(4):
+                A_mat = np.stack([np.ones_like(xc), xc], axis=1) * w_irls[:, None]
+                coef, _, _, _ = np.linalg.lstsq(A_mat, dy_raw * w_irls, rcond=None)
+                dy_px, droll_rad = float(coef[0]), float(coef[1])
+                w_irls = 1.0 / np.maximum(np.abs(dy_raw - (dy_px + droll_rad * xc)), 0.5)
+            dy_px = max(-45.0, min(45.0, dy_px))
+            droll_rad = max(-math.radians(8.0), min(math.radians(8.0), droll_rad))
             dy_rig = dy_raw - (dy_px + droll_rad * xc)
-            ok, H1, H2 = cv2.stereoRectifyUncalibrated(pa, pb, F, (W, H), threshold=2.0)
-            if not ok:
-                H1, H2 = np.eye(3), np.eye(3)
+
+            # 彻底废弃会梯形爆炸的 stereoRectifyUncalibrated，改用 Essential 3D 旋转 / 受约束刚体校正
+            H1, H2 = np.eye(3, dtype=np.float64), make_rigid_homography(dy_px, droll_rad)
+            rect_method = "rigid_constrained"
+            try:
+                K_a = np.array([[504.0, 0.0, W / 2.0], [0.0, 498.0, H / 2.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+                K_b = K_a.copy()
+                if os.path.exists(RESULT_PATH):
+                    rd = json.load(open(RESULT_PATH))
+                    if "K_A" in rd and "K_B" in rd:
+                        K_a = np.array(rd["K_A"], dtype=np.float64)
+                        K_b = np.array(rd["K_B"], dtype=np.float64)
+                K_avg = 0.5 * (K_a + K_b)
+                E, emask = cv2.findEssentialMat(pa, pb, K_avg, method=cv2.RANSAC, prob=0.999, threshold=1.2)
+                if E is not None and E.shape == (3, 3) and emask is not None and emask.sum() >= 25:
+                    _, R_est, t_est, _ = cv2.recoverPose(E, pa, pb, K_avg, mask=emask)
+                    rvec, _ = cv2.Rodrigues(R_est)
+                    rot_deg = float(np.linalg.norm(rvec) * 180.0 / math.pi)
+                    if abs(float(t_est[0, 0])) > 0.80 and abs(float(t_est[1, 0])) < 0.25 and rot_deg < 12.0:
+                        R1, R2, P1, P2, _, _, _ = cv2.stereoRectify(
+                            K_a, np.zeros(5), K_b, np.zeros(5), (W, H), R_est, t_est, alpha=0
+                        )
+                        H1_cand = P1[:, :3] @ R1 @ np.linalg.inv(K_a)
+                        H2_cand = P2[:, :3] @ R2 @ np.linalg.inv(K_b)
+                        H1_cand /= H1_cand[2, 2]
+                        H2_cand /= H2_cand[2, 2]
+                        ok_s, _ = check_homography_sanity(H1_cand, H2_cand, max_tilt=10.0, min_valid=0.75)
+                        if ok_s:
+                            pa_c = cv2.perspectiveTransform(pa.reshape(-1, 1, 2), H1_cand).reshape(-1, 2)
+                            pb_c = cv2.perspectiveTransform(pb.reshape(-1, 1, 2), H2_cand).reshape(-1, 2)
+                            rms_c = float(np.sqrt(np.mean((pb_c[:, 1] - pa_c[:, 1]) ** 2)))
+                            rms_r = float(np.sqrt(np.mean(dy_rig ** 2)))
+                            if rms_c <= rms_r + 0.3:
+                                H1, H2 = H1_cand, H2_cand
+                                rect_method = "essential_3d"
+            except Exception:
+                pass
+
+            ok_final, san = check_homography_sanity(H1, H2, max_tilt=12.0, min_valid=0.72)
+            if not ok_final:
+                with self.lock:
+                    self.calib_mode = "idle"
+                    self.calib_msg = f"标定畸变过大已拦截 ({san})，请换有深度层次的场景或改用棋盘格标定"
+                return False, self.calib_msg
+
             pa_r = cv2.perspectiveTransform(pa.reshape(-1, 1, 2), H1).reshape(-1, 2)
             pb_r = cv2.perspectiveTransform(pb.reshape(-1, 1, 2), H2).reshape(-1, 2)
             dy_hom = pb_r[:, 1] - pa_r[:, 1]
             res = dict(
-                mode="uncalibrated_auto",
+                mode=f"auto_{rect_method}",
                 inliers=int(len(pa)),
                 swap_lr=swap_lr,
                 dx_median_px=round(dx_med, 2),
@@ -486,6 +637,7 @@ class StereoStudioEngine:
                 rms_dy_before_px=round(float(np.sqrt(np.mean(dy_raw ** 2))), 3),
                 rms_dy_rigid_after_px=round(float(np.sqrt(np.mean(dy_rig ** 2))), 3),
                 rms_dy_homography_after_px=round(float(np.sqrt(np.mean(dy_hom ** 2))), 3),
+                sanity=san,
                 fpga_rigid=dict(
                     dy_px=round(dy_px, 3),
                     droll_deg=round(math.degrees(droll_rad), 3),
@@ -501,10 +653,9 @@ class StereoStudioEngine:
                 self._apply_calib_dict(res)
                 self.calib_mode = "idle"
                 self.calib_msg = (
-                    f"标定完成！swap_lr={swap_lr} | dy={dy_px:+.2f}px droll={math.degrees(droll_rad):+.2f}° | "
+                    f"标定完成 ({rect_method})！swap={swap_lr} | 倾斜={san['tilt_a']}°/{san['tilt_b']}° | "
                     f"极线RMS: {res['rms_dy_before_px']}px → {res['rms_dy_homography_after_px']}px"
                 )
-            # 自动下发到 FPGA，一步到位！
             self.push_to_fpga(host_cal_en=True)
             return True, self.calib_msg
 
@@ -709,14 +860,7 @@ class StereoStudioEngine:
             if d_algo == "census":
                 disp = compute_census_5x5(gl, gr, num_disp=nd, uniq=uq)
             else:
-                sgbm = cv2.StereoSGBM_create(
-                    minDisparity=0, numDisparities=nd, blockSize=bs,
-                    P1=8 * bs * bs, P2=32 * bs * bs,
-                    disp12MaxDiff=2, uniquenessRatio=uq,
-                    speckleWindowSize=sp, speckleRange=2,
-                    mode=cv2.STEREO_SGBM_MODE_SGBM_3WAY,
-                )
-                disp = sgbm.compute(gl, gr).astype(np.float32) / 16.0
+                disp = compute_fine_sgbm(rect_l, rect_r, num_disp=nd, block_size=bs, uniq=uq, speckle=sp)
 
             roi = disp[20:H - 20, min(nd, W - 32):W - 16]
             val_pct = float((roi > 1.0).mean() * 100.0) if roi.size else 0.0
@@ -727,7 +871,11 @@ class StereoStudioEngine:
 
             # 4. 编码为轻量 JPEG 供浏览器高速显示
             if ov_a is not None:
-                cal_l, cal_r = ov_a, ov_b
+                self.overlay_a, self.overlay_b = ov_a, ov_b
+            if cmode != "idle":
+                # 标定期间强制只显示原始方图 Raw A/B（绝不叠加旧标定预览）
+                cal_l = self.overlay_a if self.overlay_a is not None else raw_a
+                cal_r = self.overlay_b if self.overlay_b is not None else raw_b
             elif view_src == "raw":
                 cal_l, cal_r = raw_a, raw_b
             elif view_src == "fpga_rect" and fpga_ra is not None and fpga_rb is not None:
@@ -895,6 +1043,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
         <div class="row">
           <button onclick="api('/api/calib/solve',{})">立即解算</button>
           <button onclick="api('/api/calib/stop',{})">停止</button>
+          <button onclick="api('/api/calib/load_chessboard',{})">恢复棋盘格标定</button>
           <label style="font-size:12px;color:var(--mut)">棋盘:
             <input id="cb_c" type="number" value="10" style="width:48px">×<input id="cb_r" type="number" value="7" style="width:48px">
             <input id="cb_s" type="number" value="25" style="width:52px">mm
@@ -964,7 +1113,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
         <div class="field">
           <label><span>Python 匹配算法</span></label>
           <select id="d_algo" style="width:100%" onchange="setDepth()">
-            <option value="sgbm">OpenCV StereoSGBM (3-Way)</option>
+            <option value="sgbm">OpenCV 彩色 8 路径 SGBM-HH (精细)</option>
             <option value="census">Python 5×5 Census + 5×5 Box (FPGA 同构)</option>
           </select>
         </div>
@@ -983,8 +1132,8 @@ HTML_PAGE = r"""<!DOCTYPE html>
           </select>
         </div>
         <div class="field">
-          <label><span>匹配窗口 blockSize</span><b id="v_bs">5</b></label>
-          <input id="d_bs" type="range" min="3" max="9" step="2" value="5" oninput="v_bs.textContent=this.value" onchange="setDepth()">
+          <label><span>匹配窗口 blockSize</span><b id="v_bs">3</b></label>
+          <input id="d_bs" type="range" min="3" max="9" step="2" value="3" oninput="v_bs.textContent=this.value" onchange="setDepth()">
         </div>
         <div class="field">
           <label><span>唯一性阈值 uniqueness</span><b id="v_uq">6</b></label>
@@ -1198,6 +1347,12 @@ def make_handler(eng: StereoStudioEngine, server_ref: list):
             elif path == "/api/calib/solve":
                 ok, msg = eng.solve_calib_now()
                 self._send_json({"ok": ok, "msg": msg})
+            elif path == "/api/calib/load_chessboard":
+                with eng.lock:
+                    ok = eng._load_existing_calib(prefer_chessboard=True)
+                if ok:
+                    eng.push_to_fpga(host_cal_en=True)
+                self._send_json({"ok": ok, "msg": eng.calib_msg})
             elif path == "/api/fpga/push":
                 info = eng.push_to_fpga(
                     host_cal_en=body.get("host_cal_en", True),

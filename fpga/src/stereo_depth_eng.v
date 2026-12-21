@@ -23,10 +23,10 @@ module stereo_depth_eng #(
     parameter [9:0] IMG_H      = 10'd480,
     parameter [9:0] LINE_BEATS = 10'd25,
     parameter [6:0] MAX_DISP_H = 7'd111,   // 半分辨最大视差 = 111 -> 全分辨 222 px
-    parameter [8:0] BOX_MAX    = 9'd145,   // 400-bit 5x5 盒式聚合汉明距上限 (36%，滤除遮挡/错配)
-    parameter [9:0] UNIQ_MIN   = 10'd16,   // 4 路径总代价次优-最优唯一性裕度 (4%，抑制平坦区水平条纹)
-    parameter [7:0] SGM_P1     = 8'd6,     // 斜面视差 ±1 平滑惩罚 (0..100 尺度)
-    parameter [7:0] SGM_P2     = 8'd24     // 深度跳变边缘惩罚 (0..100 尺度，保证 L_r <= 124 < 255)
+    parameter [8:0] BOX_MAX    = 9'd56,    // 144-bit 3x3 盒式聚合汉明距上限 (39%，边缘更锐利、颗粒度减半)
+    parameter [9:0] UNIQ_MIN   = 10'd14,   // 4 路径总代价次优-最优唯一性裕度 (抑制平坦区条纹)
+    parameter [7:0] SGM_P1     = 8'd7,     // 斜面视差 ±1 平滑惩罚 (0..72 尺度)
+    parameter [7:0] SGM_P2     = 8'd28     // 深度跳变边缘惩罚 (0..72 尺度，保证 L_r <= 100 < 255)
 )(
     input  wire         clk,
     input  wire         rst_n,
@@ -494,18 +494,16 @@ module stereo_depth_eng #(
     wire [7:0] ldlh_prev_q = sgm_bank ? ldlh_1_q : ldlh_0_q;
 
     // 5x5 盒式代价组合
-    wire [5:0] s1_h01     = {1'b0, s1_h0} + {1'b0, s1_h1};
-    wire [5:0] s1_h23     = {1'b0, s1_h2} + {1'b0, s1_h3};
-    wire [6:0] s1_col_sum = ({1'b0, s1_h01} + {1'b0, s1_h23}) + {2'b00, s1_h4};
+    // 3x3 精细盒式聚合（3 行 s1_h1..h3 × 3 列），将水平支持窗从 10px 缩至 6px，显著提升深度颗粒度
+    wire [5:0] s1_h12     = {1'b0, s1_h1} + {1'b0, s1_h2};
+    wire [6:0] s1_col_sum = {1'b0, s1_h12} + {2'b00, s1_h3};
     wire [6:0] h_c0       = (mx == 9'd0) ? s1_col_sum : s1_hist[6:0];
     wire [6:0] h_c1       = (mx == 9'd0) ? s1_col_sum : s1_hist[13:7];
     wire [6:0] h_c2       = (mx == 9'd0) ? s1_col_sum : s1_hist[20:14];
-    wire [7:0] h_hist_01  = {1'b0, s1_hist[6:0]}   + {1'b0, s1_hist[13:7]};
-    wire [7:0] h_hist_23  = {1'b0, s1_hist[20:14]} + {1'b0, s1_hist[27:21]};
-    wire [8:0] h_hist_sum = {1'b0, h_hist_01}      + {1'b0, h_hist_23};
+    wire [7:0] h_hist_01  = {1'b0, s1_hist[6:0]} + {1'b0, s1_hist[13:7]};
     wire [8:0] s1_box_sum = (mx == 9'd0)
-                            ? ({s1_col_sum, 2'b00} + {2'b00, s1_col_sum})
-                            : ({2'b00, s1_col_sum} + h_hist_sum);
+                            ? ({1'b0, s1_col_sum, 1'b0} + {2'b00, s1_col_sum})
+                            : ({2'b00, s1_col_sum} + {1'b0, h_hist_01});
 
     // Stage 2 -> Stage 3: 4 路径 SGM 递归更新
     wire [8:0] s2_m_h  = min2_9(s2_hm1,  s2_hm2);
@@ -910,8 +908,8 @@ module stereo_depth_eng #(
                         col_waddr <= s1_d;
                         col_wdata <= {h_c2, h_c1, h_c0, s1_col_sum};
 
-                        s2_box <= s1_oob ? 9'd400 : s1_box_sum;
-                        s2_c   <= s1_oob ? 7'd100 : s1_box_sum[8:2];
+                        s2_box <= s1_oob ? 9'd144 : s1_box_sum;
+                        s2_c   <= s1_oob ? 7'd72  : s1_box_sum[7:1];
                         s2_ldlh_prev <= ldlh_prev_q;
 
                         s2_hm1  <= min2_9({1'b0, s1_lh_0},              {1'b0, s1_lh_m1}  + {1'b0, SGM_P1});
