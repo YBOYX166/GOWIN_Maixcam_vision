@@ -17,6 +17,10 @@ import socket
 import struct
 import threading
 import time
+try:
+    import termios
+except ImportError:
+    termios = None
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
@@ -108,6 +112,80 @@ def draw_green_lines(img: np.ndarray) -> np.ndarray:
     return out
 
 
+
+def list_serial_ports():
+    """自动扫描 macOS / Linux 下的 USB-UART 串口（优先 FTDI / CH340 / CP210x）"""
+    patterns = [
+        "/dev/cu.usbserial*",
+        "/dev/cu.wchusbserial*",
+        "/dev/cu.SLAB_USBtoUART*",
+        "/dev/cu.usbmodem*",
+        "/dev/ttyUSB*",
+        "/dev/ttyACM*",
+    ]
+    found = []
+    for pat in patterns:
+        for path in sorted(glob.glob(pat)):
+            if path not in found:
+                found.append(path)
+    return found
+
+
+def send_uart_bytes(port: str, data: bytes, baud: int = 115200):
+    """零依赖串口发送：优先 pyserial，未安装时自动回退至 POSIX termios 115200 8N1"""
+    try:
+        import serial  # type: ignore
+        with serial.Serial(port, baudrate=baud, bytesize=8, parity="N", stopbits=1, timeout=0.5) as ser:
+            ser.write(data)
+            ser.flush()
+            time.sleep(0.02)
+        return
+    except ImportError:
+        pass
+
+    if termios is None:
+        raise RuntimeError("当前系统不支持 termios 且未安装 pyserial，请运行: pip3 install pyserial")
+
+    fd = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+    try:
+        attrs = termios.tcgetattr(fd)
+        attrs[0] = 0
+        attrs[1] = 0
+        attrs[2] = termios.CS8 | termios.CREAD | termios.CLOCAL
+        attrs[3] = 0
+        spd = getattr(termios, f"B{baud}", termios.B115200)
+        attrs[4] = spd
+        attrs[5] = spd
+        termios.tcsetattr(fd, termios.TCSANOW, attrs)
+        os.set_blocking(fd, True)
+        total = 0
+        while total < len(data):
+            total += os.write(fd, data[total:])
+        termios.tcdrain(fd)
+        time.sleep(0.015)
+    finally:
+        os.close(fd)
+
+
+def pack_mca2_packet(seq: int, host_cal_en: bool, swap_lr: bool, disp_mode: int,
+                     H_A_inv: np.ndarray, H_B_inv: np.ndarray) -> bytes:
+    """打包 84 字节 'MCA2' 串口标定包（与 fpga/src/uart_calib_rx.v 位精确一致）"""
+    def to_q12_9(M: np.ndarray):
+        M = np.array(M, dtype=np.float64).reshape(3, 3)
+        if abs(M[2, 2]) > 1e-9:
+            M = M / M[2, 2]
+        vals = [int(round(float(v) * 4096.0)) for v in M.ravel()]
+        lim = (1 << 27) - 1
+        return [max(-lim, min(lim, v)) for v in vals]
+
+    flags = (1 if host_cal_en else 0) | ((1 if swap_lr else 0) << 1) | ((int(disp_mode) & 3) << 2)
+    la = to_q12_9(H_A_inv)
+    rb = to_q12_9(H_B_inv)
+    body = struct.pack("!4sBB18i", b"MCA2", int(seq) & 0xFF, flags, *(la + rb))
+    csum = sum(body) & 0xFFFF
+    return body + struct.pack("!HBBBB", csum, 0x55, 0xAA, 0x0D, 0x0A)
+
+
 class StereoStudioEngine:
     def __init__(self, udp_rx_port: int = UDP_RX_PORT, udp_tx_port: int = UDP_TX_PORT):
         self.udp_rx_port = udp_rx_port
@@ -153,9 +231,14 @@ class StereoStudioEngine:
         self.fpga_droll_deg = 0.0
         self.fpga_swap_lr = False
         self.fpga_disp_mode = 0       # 0=保持KEY0, 1=M0, 2=M1, 3=M2
+        self.fpga_H_A_inv = np.eye(3, dtype=np.float64)
+        self.fpga_H_B_inv = np.eye(3, dtype=np.float64)
+        self.has_full_homography = False
+        ports = list_serial_ports()
+        self.serial_port = ports[0] if ports else ""
         self.tx_seq = 0
         self.last_push_time = 0.0
-        self.last_push_info = "尚未下发"
+        self.last_push_info = "尚未下发（请选择 BX72 USB 串口后点击一键下发）"
 
         # 深度算法参数（自动使用当前标定）
         self.depth_algo = "sgbm"      # sgbm | census
@@ -225,15 +308,31 @@ class StereoStudioEngine:
                 m1x, m1y = cv2.initUndistortRectifyMap(K2, D2, R1, P1, (W, H), cv2.CV_32FC1)
                 m2x, m2y = cv2.initUndistortRectifyMap(K1, D1, R2, P2, (W, H), cv2.CV_32FC1)
                 self._rect_maps = ("remap_swap", m1x, m1y, m2x, m2y)
+                self.fpga_H_B_inv = K2 @ R1.T @ np.linalg.inv(P1[:, :3])
+                self.fpga_H_A_inv = K1 @ R2.T @ np.linalg.inv(P2[:, :3])
             else:
                 R1, R2, P1, P2, _, _, _ = cv2.stereoRectify(K1, D1, K2, D2, (W, H), R, T, alpha=0)
                 m1x, m1y = cv2.initUndistortRectifyMap(K1, D1, R1, P1, (W, H), cv2.CV_32FC1)
                 m2x, m2y = cv2.initUndistortRectifyMap(K2, D2, R2, P2, (W, H), cv2.CV_32FC1)
                 self._rect_maps = ("remap", m1x, m1y, m2x, m2y)
+                self.fpga_H_A_inv = K1 @ R1.T @ np.linalg.inv(P1[:, :3])
+                self.fpga_H_B_inv = K2 @ R2.T @ np.linalg.inv(P2[:, :3])
+            self.fpga_H_A_inv /= self.fpga_H_A_inv[2, 2]
+            self.fpga_H_B_inv /= self.fpga_H_B_inv[2, 2]
+            self.has_full_homography = True
+            self.fpga_dy_px = 0.0
+            self.fpga_droll_deg = 0.0
         elif "H_A" in d and "H_B" in d:
             H1 = np.array(d["H_A"], dtype=np.float64)
             H2 = np.array(d["H_B"], dtype=np.float64)
             self._rect_maps = ("warp_swap" if self.fpga_swap_lr else "warp", H1, H2)
+            self.fpga_H_A_inv = np.linalg.inv(H1)
+            self.fpga_H_B_inv = np.linalg.inv(H2)
+            self.fpga_H_A_inv /= self.fpga_H_A_inv[2, 2]
+            self.fpga_H_B_inv /= self.fpga_H_B_inv[2, 2]
+            self.has_full_homography = True
+            self.fpga_dy_px = 0.0
+            self.fpga_droll_deg = 0.0
         if source_msg:
             self.calib_msg = source_msg
 
@@ -260,8 +359,9 @@ class StereoStudioEngine:
 
         return (raw_b, raw_a) if self.fpga_swap_lr else (raw_a, raw_b)
 
-    def push_to_fpga(self, host_cal_en: bool = True, dy_px=None, droll_deg=None, swap_lr=None, disp_mode=None):
-        """通过千兆网口 UDP 4661 广播 'MCAL' 包，直接让 FPGA 应用上位机标定参数"""
+    def push_to_fpga(self, host_cal_en: bool = True, dy_px=None, droll_deg=None,
+                     swap_lr=None, disp_mode=None, serial_port=None):
+        """通过 BX72 USB 串口 (115200 8N1, N13) 下发 84 字节 'MCA2' 完整双 3x3 单应矩阵到 FPGA"""
         with self.lock:
             if dy_px is not None:
                 self.fpga_dy_px = float(dy_px)
@@ -271,35 +371,57 @@ class StereoStudioEngine:
                 self.fpga_swap_lr = bool(swap_lr)
             if disp_mode is not None:
                 self.fpga_disp_mode = int(disp_mode) & 3
-            self.tx_seq = (self.tx_seq + 1) & 0xFFFF
+            if serial_port is not None:
+                self.serial_port = str(serial_port).strip()
+            if not self.serial_port:
+                ports = list_serial_ports()
+                if ports:
+                    self.serial_port = ports[0]
+            port = self.serial_port
+            self.tx_seq = (self.tx_seq + 1) & 0xFF
             seq = self.tx_seq
-            dy_q12 = int(round(self.fpga_dy_px * 4096.0))
-            droll_q12 = int(round(math.radians(self.fpga_droll_deg) * 4096.0))
-            flags = (1 if host_cal_en else 0) | ((1 if self.fpga_swap_lr else 0) << 1) | ((self.fpga_disp_mode & 3) << 2)
 
-        pay_head = struct.pack("!4sHHiii", b"MCAL", seq, flags, dy_q12, droll_q12, 0)
-        csum = sum(pay_head) & 0xFFFF
-        pkt = pay_head + struct.pack("!HBB", csum, 0x55, 0xAA)
+            H_A_inv = self.fpga_H_A_inv.copy()
+            H_B_inv = self.fpga_H_B_inv.copy()
+            if abs(self.fpga_dy_px) > 1e-4 or abs(self.fpga_droll_deg) > 1e-4:
+                th = math.radians(self.fpga_droll_deg)
+                c, sn = math.cos(th), math.sin(th)
+                cx, cy = W * 0.5, H * 0.5
+                T_tweak = np.array([
+                    [c, -sn, cx - c * cx + sn * cy],
+                    [sn, c, cy - sn * cx - c * cy + self.fpga_dy_px],
+                    [0.0, 0.0, 1.0],
+                ], dtype=np.float64)
+                H_B_inv = H_B_inv @ T_tweak
+                H_B_inv /= H_B_inv[2, 2]
 
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+            swap = self.fpga_swap_lr
+            dmode = self.fpga_disp_mode
+            full_h = self.has_full_homography
+
+        if not port:
+            msg = "未检测到 USB 串口：请确认 BX72 的 USB-UART 线已插在 Mac 上，并检查串口下拉框"
+            with self.lock:
+                self.last_push_info = msg
+            return msg
+
+        pkt = pack_mca2_packet(seq, host_cal_en, swap, dmode, H_A_inv, H_B_inv)
         try:
-            # 连发 3 次防偶然丢包，同时尝试 255.255.255.255 和 10.0.0.255
-            for _ in range(3):
-                for dst in ("255.255.255.255", "10.0.0.255"):
-                    try:
-                        sock.sendto(pkt, (dst, self.udp_tx_port))
-                    except OSError:
-                        pass
-                time.sleep(0.005)
-        finally:
-            sock.close()
+            send_uart_bytes(port, pkt, baud=115200)
+            time.sleep(0.015)
+            send_uart_bytes(port, pkt, baud=115200)
+        except Exception as e:
+            msg = f"串口下发失败 ({port}): {e}"
+            with self.lock:
+                self.last_push_info = msg
+            return msg
 
         with self.lock:
             self.last_push_time = time.time()
+            tag = "完整双3×3矩阵" if full_h else "刚体微调矩阵"
             self.last_push_info = (
-                f"已下发 seq={seq} | {'启用上位机标定' if host_cal_en else '恢复片上标定'} | "
-                f"dy={self.fpga_dy_px:+.2f}px droll={self.fpga_droll_deg:+.2f}° swap={self.fpga_swap_lr}"
+                f"已通过 {os.path.basename(port)} 下发 seq={seq} ({tag}) | "
+                f"{'启用上位机标定' if host_cal_en else '恢复片上标定'} | swap={swap}"
             )
         return self.last_push_info
 
@@ -668,6 +790,9 @@ class StereoStudioEngine:
                     droll_deg=round(self.fpga_droll_deg, 2),
                     swap_lr=self.fpga_swap_lr,
                     disp_mode=self.fpga_disp_mode,
+                    serial_port=self.serial_port,
+                    serial_ports=list_serial_ports(),
+                    has_full_homography=self.has_full_homography,
                     last_push=self.last_push_info,
                 ),
                 depth=dict(
@@ -779,14 +904,18 @@ HTML_PAGE = r"""<!DOCTYPE html>
       </div>
 
       <div class="card" style="margin-bottom:12px">
-        <h3>下发标定到 FPGA (UDP 4661)</h3>
+        <h3>下发完整 3×3 标定矩阵到 FPGA (USB 串口)</h3>
         <div class="field">
-          <label><span>垂直偏移 dy (px)</span><b id="v_dy">0.00</b></label>
-          <input id="s_dy" type="range" min="-32" max="32" step="0.25" value="0" oninput="v_dy.textContent=Number(this.value).toFixed(2)">
+          <label><span>BX72 USB 串口 (115200 bps)</span><b id="v_hmat">待加载</b></label>
+          <select id="sel_port" style="width:100%"></select>
         </div>
         <div class="field">
-          <label><span>滚转角 droll (°)</span><b id="v_dr">0.00</b></label>
-          <input id="s_dr" type="range" min="-6" max="6" step="0.05" value="0" oninput="v_dr.textContent=Number(this.value).toFixed(2)">
+          <label><span>附加垂直微调 dy (px)</span><b id="v_dy">0.00</b></label>
+          <input id="s_dy" type="range" min="-16" max="16" step="0.25" value="0" oninput="v_dy.textContent=Number(this.value).toFixed(2)">
+        </div>
+        <div class="field">
+          <label><span>附加滚转微调 droll (°)</span><b id="v_dr">0.00</b></label>
+          <input id="s_dr" type="range" min="-4" max="4" step="0.05" value="0" oninput="v_dr.textContent=Number(this.value).toFixed(2)">
         </div>
         <div class="row">
           <label style="font-size:13px"><input id="c_swap" type="checkbox"> 交换左右目 (B=左, A=右)</label>
@@ -910,7 +1039,8 @@ function pushFpga(en){
   sliderDirty = false;
   api('/api/fpga/push', {
     host_cal_en: en, dy_px: +s_dy.value, droll_deg: +s_dr.value,
-    swap_lr: c_swap.checked, disp_mode: +sel_mode.value
+    swap_lr: c_swap.checked, disp_mode: +sel_mode.value,
+    serial_port: sel_port.value
   });
 }
 function setUi(){ api('/api/ui', {show_lines: c_lines.checked, view_src: sel_vsrc.value}); }
@@ -962,6 +1092,14 @@ async function pollStatus(){
       c_swap.checked = s.fpga_params.swap_lr;
     }
     push_info.textContent = s.fpga_params.last_push;
+    v_hmat.textContent = s.fpga_params.has_full_homography ? '完整双3×3矩阵就绪' : '仅刚体微调';
+    const curPort = sel_port.value || s.fpga_params.serial_port || '';
+    const ports = s.fpga_params.serial_ports || [];
+    const optHtml = ports.length
+      ? ports.map(p=>`<option value="${p}">${p}</option>`).join('')
+      : '<option value="">未检测到 USB 串口</option>';
+    if(sel_port.innerHTML !== optHtml) sel_port.innerHTML = optHtml;
+    if(curPort && ports.includes(curPort)) sel_port.value = curPort;
     t_pd.textContent = `Mac Python 深度图 | 有效率 ${s.depth.stats.pc_valid}% | 中位视差 ${s.depth.stats.pc_med}px`;
     t_fd.textContent = `FPGA 实时深度图 | 无效点 ${s.fpga.invalid_pct}%`;
     d_kv.innerHTML = `
@@ -1067,6 +1205,7 @@ def make_handler(eng: StereoStudioEngine, server_ref: list):
                     droll_deg=body.get("droll_deg"),
                     swap_lr=body.get("swap_lr"),
                     disp_mode=body.get("disp_mode"),
+                    serial_port=body.get("serial_port"),
                 )
                 self._send_json({"ok": True, "info": info})
             elif path == "/api/ui":

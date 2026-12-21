@@ -20,6 +20,7 @@ module top (
     inout  wire [35:0] Gpio1,
     output wire [1:0]  Led,
     output wire        uart_tx,
+    input  wire        uart_rx,
 
     // 以太网调试通道（BX72 RGMII，ENET0_*）
     output wire        eth_txc,       // ENET0_GTX_CLK   V18
@@ -192,9 +193,13 @@ module top (
 
     wire               host_cal_en, host_swap_lr, host_cfg_pulse;
     wire [1:0]         host_mode_req;
-    wire signed [19:0] host_dy_q12;
-    wire signed [15:0] host_droll_q12;
     wire [7:0]         host_cal_seq;
+    wire signed [27:0] host_la00, host_la01, host_la02;
+    wire signed [27:0] host_la10, host_la11, host_la12;
+    wire signed [27:0] host_la20, host_la21, host_la22;
+    wire signed [27:0] host_rb00, host_rb01, host_rb02;
+    wire signed [27:0] host_rb10, host_rb11, host_rb12;
+    wire signed [27:0] host_rb20, host_rb21, host_rb22;
 
     // ---------------- 按键消抖（KEY0 切屏 / KEY1 手动重校准） ----------------
     reg [1:0]  k0_sync, k1_sync;
@@ -437,14 +442,27 @@ module top (
     assign stereo_rd_valid = bg_rd_grant_eth ? 1'b0         : bg_rd_valid;
 
 
-    // 暂移除 eth_rxc 外部时钟域/IDDR，保持与 43c97d2 完全一致的时钟树与引脚（后续改走零新增时钟的通道下发）
-    assign host_cal_en    = 1'b0;
-    assign host_swap_lr   = 1'b0;
-    assign host_mode_req  = 2'd0;
-    assign host_dy_q12    = 20'sd0;
-    assign host_droll_q12 = 16'sd0;
-    assign host_cal_seq   = 8'd0;
-    assign host_cfg_pulse = 1'b0;
+    // ---------------- USB_UART_RX (N13, 115200bps) 上位机完整标定矩阵接收 ----------------
+    // 直接运行在现有 100MHz ddr_clk_out 域，零新增时钟域、零 IDDR、零影响 DDR3
+    uart_calib_rx #(
+        .CLK_HZ (100_000_000),
+        .BAUD   (115_200)
+    ) u_uart_cal (
+        .clk           (ddr_clk_out),
+        .rst_n         (rst_vid_n),
+        .uart_rx       (uart_rx),
+        .host_cal_en   (host_cal_en),
+        .host_swap_lr  (host_swap_lr),
+        .host_mode_req (host_mode_req),
+        .host_cal_seq  (host_cal_seq),
+        .host_cfg_pulse(host_cfg_pulse),
+        .la00(host_la00), .la01(host_la01), .la02(host_la02),
+        .la10(host_la10), .la11(host_la11), .la12(host_la12),
+        .la20(host_la20), .la21(host_la21), .la22(host_la22),
+        .rb00(host_rb00), .rb01(host_rb01), .rb02(host_rb02),
+        .rb10(host_rb10), .rb11(host_rb11), .rb12(host_rb12),
+        .rb20(host_rb20), .rb21(host_rb21), .rb22(host_rb22)
+    );
 
     stereo_pipeline_ctrl u_stereo (
         .clk           (ddr_clk_out),
@@ -457,8 +475,12 @@ module top (
         .cmap_sel      (cmap_sel_ddr),
         .host_cal_en   (host_cal_en),
         .host_swap_lr  (host_swap_lr),
-        .host_dy_q12   (host_dy_q12),
-        .host_droll_q12(host_droll_q12),
+        .host_la00(host_la00), .host_la01(host_la01), .host_la02(host_la02),
+        .host_la10(host_la10), .host_la11(host_la11), .host_la12(host_la12),
+        .host_la20(host_la20), .host_la21(host_la21), .host_la22(host_la22),
+        .host_rb00(host_rb00), .host_rb01(host_rb01), .host_rb02(host_rb02),
+        .host_rb10(host_rb10), .host_rb11(host_rb11), .host_rb12(host_rb12),
+        .host_rb20(host_rb20), .host_rb21(host_rb21), .host_rb22(host_rb22),
         .rd_req        (stereo_rd_req),
         .rd_addr       (stereo_rd_addr),
         .rd_data       (bg_rd_data),

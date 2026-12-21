@@ -39,11 +39,15 @@ module stereo_pipeline_ctrl #(
     input  wire               ready_bank_b,
     input  wire               recal_req,       // 手动触发重新自动校准（单拍脉冲）
     input  wire [1:0]         cmap_sel,        // 伪彩色方案 0:Turbo 1:Jet 2:Hot 3:Gray
-    // 上位机网口一键标定参数注入（host_cal_en=1 时跳过片上 S_CAL，直接生效）
+    // 上位机串口完整双 3x3 单应矩阵注入（host_cal_en=1 时跳过片上 S_CAL，直接生效）
     input  wire               host_cal_en,
     input  wire               host_swap_lr,
-    input  wire signed [19:0] host_dy_q12,
-    input  wire signed [15:0] host_droll_q12,
+    input  wire signed [27:0] host_la00, host_la01, host_la02,
+    input  wire signed [27:0] host_la10, host_la11, host_la12,
+    input  wire signed [27:0] host_la20, host_la21, host_la22,
+    input  wire signed [27:0] host_rb00, host_rb01, host_rb02,
+    input  wire signed [27:0] host_rb10, host_rb11, host_rb12,
+    input  wire signed [27:0] host_rb20, host_rb21, host_rb22,
 
     // 共享后台 DDR3 读口
     output wire               rd_req,
@@ -116,11 +120,15 @@ module stereo_pipeline_ctrl #(
     assign wr_data = (st == S_RECT_A) ? ra_wr_data :
                      (st == S_RECT_B) ? rb_wr_data : dep_wr_data;
 
-    // ---- 左目校正引擎 ----
+    wire signed [19:0] auto_dy_q12;
+    wire signed [15:0] auto_droll_q12;
+    wire               auto_cal_locked;
+    assign cal_dy_q12    = host_cal_en ? 20'sd0 : auto_dy_q12;
+    assign cal_droll_q12 = host_cal_en ? 16'sd0 : auto_droll_q12;
+    assign cal_locked    = host_cal_en ? 1'b1   : auto_cal_locked;
+
+    // ---- A 路校正引擎（host_cal_en=1 时使用上位机完整 3x3 逆单应矩阵） ----
     rectify_eng #(
-        .H00(LA00), .H01(LA01), .H02(LA02),
-        .H10(LA10), .H11(LA11), .H12(LA12),
-        .H20(LA20), .H21(LA21), .H22(LA22),
         .IMG_W(IMG_W), .IMG_H(IMG_H), .LINE_BEATS(LINE_BEATS)
     ) u_rect_a (
         .clk       (clk),
@@ -128,6 +136,15 @@ module stereo_pipeline_ctrl #(
         .start     (start_ra),
         .src_base  (src_a),
         .dst_base  (dst_a),
+        .h00       (host_cal_en ? host_la00 : LA00),
+        .h01       (host_cal_en ? host_la01 : LA01),
+        .h02       (host_cal_en ? host_la02 : LA02),
+        .h10       (host_cal_en ? host_la10 : LA10),
+        .h11       (host_cal_en ? host_la11 : LA11),
+        .h12       (host_cal_en ? host_la12 : LA12),
+        .h20       (host_cal_en ? host_la20 : LA20),
+        .h21       (host_cal_en ? host_la21 : LA21),
+        .h22       (host_cal_en ? host_la22 : LA22),
         .dy_q12    (20'sd0),
         .droll_q12 (16'sd0),
         .busy      (),
@@ -143,11 +160,8 @@ module stereo_pipeline_ctrl #(
         .wr_ack    (wr_ack   && (st == S_RECT_A))
     );
 
-    // ---- 右目校正引擎（注入自动基线/极线校准偏移与滚转） ----
+    // ---- B 路校正引擎（host_cal_en=1 时用上位机完整 3x3 矩阵，否则用片上自动校准） ----
     rectify_eng #(
-        .H00(RB00), .H01(RB01), .H02(RB02),
-        .H10(RB10), .H11(RB11), .H12(RB12),
-        .H20(RB20), .H21(RB21), .H22(RB22),
         .IMG_W(IMG_W), .IMG_H(IMG_H), .LINE_BEATS(LINE_BEATS)
     ) u_rect_b (
         .clk       (clk),
@@ -155,6 +169,15 @@ module stereo_pipeline_ctrl #(
         .start     (start_rb),
         .src_base  (src_b),
         .dst_base  (dst_b),
+        .h00       (host_cal_en ? host_rb00 : RB00),
+        .h01       (host_cal_en ? host_rb01 : RB01),
+        .h02       (host_cal_en ? host_rb02 : RB02),
+        .h10       (host_cal_en ? host_rb10 : RB10),
+        .h11       (host_cal_en ? host_rb11 : RB11),
+        .h12       (host_cal_en ? host_rb12 : RB12),
+        .h20       (host_cal_en ? host_rb20 : RB20),
+        .h21       (host_cal_en ? host_rb21 : RB21),
+        .h22       (host_cal_en ? host_rb22 : RB22),
         .dy_q12    (cal_dy_q12),
         .droll_q12 (cal_droll_q12),
         .busy      (),
@@ -169,13 +192,6 @@ module stereo_pipeline_ctrl #(
         .wr_data   (rb_wr_data),
         .wr_ack    (wr_ack   && (st == S_RECT_B))
     );
-
-    wire signed [19:0] auto_dy_q12;
-    wire signed [15:0] auto_droll_q12;
-    wire               auto_cal_locked;
-    assign cal_dy_q12    = host_cal_en ? host_dy_q12    : auto_dy_q12;
-    assign cal_droll_q12 = host_cal_en ? host_droll_q12 : auto_droll_q12;
-    assign cal_locked    = host_cal_en ? 1'b1           : auto_cal_locked;
 
     // ---- 自动基线/极线校准引擎（host_cal_en=1 时旁路，完全由上位机标定接管） ----
     auto_epipolar_cal #(
@@ -202,14 +218,17 @@ module stereo_pipeline_ctrl #(
     );
 
     // ---- 近距离 10-50cm 4-path SGM + 5x5 Census 立体匹配 + 伪热力图引擎 ----
+    // 注：stereo_depth_eng 原生按 x_B = x_A + d（即 B=左目, A=右目, swap_lr=1）搜索；
+    // 因此仅当上位机明确标定 A=左/B=右 (host_cal_en=1 && host_swap_lr=0) 时才交换两路输入。
+    wire depth_swap = host_cal_en && (!host_swap_lr);
     stereo_depth_eng #(
         .IMG_W(IMG_W), .IMG_H(IMG_H), .LINE_BEATS(LINE_BEATS)
     ) u_depth (
         .clk         (clk),
         .rst_n       (rst_n),
         .start       (start_dep),
-        .rect_a_base (host_swap_lr ? dst_b : dst_a),
-        .rect_b_base (host_swap_lr ? dst_a : dst_b),
+        .rect_a_base (depth_swap ? dst_b : dst_a),
+        .rect_b_base (depth_swap ? dst_a : dst_b),
         .depth_base  (dst_d),
         .cmap_sel    (cmap_sel),
         .busy        (),

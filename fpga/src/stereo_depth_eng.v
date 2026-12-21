@@ -23,8 +23,8 @@ module stereo_depth_eng #(
     parameter [9:0] IMG_H      = 10'd480,
     parameter [9:0] LINE_BEATS = 10'd25,
     parameter [6:0] MAX_DISP_H = 7'd111,   // 半分辨最大视差 = 111 -> 全分辨 222 px
-    parameter [8:0] BOX_MAX    = 9'd180,   // 400-bit 5x5 盒式聚合汉明距上限 (45%)
-    parameter [9:0] UNIQ_MIN   = 10'd6,    // 4 路径总代价次优-最优唯一性裕度
+    parameter [8:0] BOX_MAX    = 9'd145,   // 400-bit 5x5 盒式聚合汉明距上限 (36%，滤除遮挡/错配)
+    parameter [9:0] UNIQ_MIN   = 10'd16,   // 4 路径总代价次优-最优唯一性裕度 (4%，抑制平坦区水平条纹)
     parameter [7:0] SGM_P1     = 8'd6,     // 斜面视差 ±1 平滑惩罚 (0..100 尺度)
     parameter [7:0] SGM_P2     = 8'd24     // 深度跳变边缘惩罚 (0..100 尺度，保证 L_r <= 124 < 255)
 )(
@@ -228,8 +228,9 @@ module stereo_depth_eng #(
                      S_M_FIN       = 5'd15,
                      S_WR_PRIME    = 5'd16,
                      S_WR_MED      = 5'd17,
-                     S_WR_RGB      = 5'd18,
-                     S_WR_DDR      = 5'd19;
+                     S_WR_MED2     = 5'd18,
+                     S_WR_RGB      = 5'd19,
+                     S_WR_DDR      = 5'd20;
 
     reg [4:0]   st;
     reg [9:0]   y_out, y_load;
@@ -318,6 +319,7 @@ module stereo_depth_eng #(
     reg [3:0]  wr_pix;
     reg [255:0] wr_pack;
     reg [6:0]  med_r0_0, med_r0_1, med_r1_0, med_r1_1, med_r2_0, med_r2_1;
+    reg [6:0]  med_r0_m, med_r1_m, med_r2_m;
     reg [6:0]  med_prev_valid;
     reg [6:0]  d_out_r;
 
@@ -492,14 +494,18 @@ module stereo_depth_eng #(
     wire [7:0] ldlh_prev_q = sgm_bank ? ldlh_1_q : ldlh_0_q;
 
     // 5x5 盒式代价组合
-    wire [6:0] s1_col_sum = {2'b00, s1_h0} + {2'b00, s1_h1} + {2'b00, s1_h2} +
-                            {2'b00, s1_h3} + {2'b00, s1_h4};
-    wire [6:0] h_c0 = (mx == 9'd0) ? s1_col_sum : s1_hist[6:0];
-    wire [6:0] h_c1 = (mx == 9'd0) ? s1_col_sum : s1_hist[13:7];
-    wire [6:0] h_c2 = (mx == 9'd0) ? s1_col_sum : s1_hist[20:14];
-    wire [6:0] h_c3 = (mx == 9'd0) ? s1_col_sum : s1_hist[27:21];
-    wire [8:0] s1_box_sum = {2'b00, s1_col_sum} + {2'b00, h_c0} + {2'b00, h_c1} +
-                            {2'b00, h_c2} + {2'b00, h_c3};
+    wire [5:0] s1_h01     = {1'b0, s1_h0} + {1'b0, s1_h1};
+    wire [5:0] s1_h23     = {1'b0, s1_h2} + {1'b0, s1_h3};
+    wire [6:0] s1_col_sum = ({1'b0, s1_h01} + {1'b0, s1_h23}) + {2'b00, s1_h4};
+    wire [6:0] h_c0       = (mx == 9'd0) ? s1_col_sum : s1_hist[6:0];
+    wire [6:0] h_c1       = (mx == 9'd0) ? s1_col_sum : s1_hist[13:7];
+    wire [6:0] h_c2       = (mx == 9'd0) ? s1_col_sum : s1_hist[20:14];
+    wire [7:0] h_hist_01  = {1'b0, s1_hist[6:0]}   + {1'b0, s1_hist[13:7]};
+    wire [7:0] h_hist_23  = {1'b0, s1_hist[20:14]} + {1'b0, s1_hist[27:21]};
+    wire [8:0] h_hist_sum = {1'b0, h_hist_01}      + {1'b0, h_hist_23};
+    wire [8:0] s1_box_sum = (mx == 9'd0)
+                            ? ({s1_col_sum, 2'b00} + {2'b00, s1_col_sum})
+                            : ({2'b00, s1_col_sum} + h_hist_sum);
 
     // Stage 2 -> Stage 3: 4 路径 SGM 递归更新
     wire [8:0] s2_m_h  = min2_9(s2_hm1,  s2_hm2);
@@ -529,7 +535,7 @@ module stereo_depth_eng #(
     wire [6:0] m_row0 = med3_7(med_r0_0, med_r0_1, dl0_q);
     wire [6:0] m_row1 = med3_7(med_r1_0, med_r1_1, dl1_q);
     wire [6:0] m_row2 = med3_7(med_r2_0, med_r2_1, dl2_q);
-    wire [6:0] m_3x3  = med3_7(m_row0, m_row1, m_row2);
+    wire [6:0] m_3x3  = med3_7(med_r0_m, med_r1_m, med_r2_m);
     wire [6:0] d_out_final = (m_3x3 != 7'd0) ? m_3x3 : med_prev_valid;
 
     // 16 像素解包辅助
@@ -1071,9 +1077,10 @@ module stereo_depth_eng #(
                 end
 
                 S_WR_MED: begin
-                    d_out_r <= d_out_final;
-                    if (m_3x3 != 7'd0)
-                        med_prev_valid <= m_3x3;
+                    // Stage 1: 3 行各自 3 点中值打拍，切断 BSRAM -> 级联中值关键路径
+                    med_r0_m <= m_row0;
+                    med_r1_m <= m_row1;
+                    med_r2_m <= m_row2;
 
                     med_r0_0 <= med_r0_1; med_r0_1 <= dl0_q;
                     med_r1_0 <= med_r1_1; med_r1_1 <= dl1_q;
@@ -1084,6 +1091,14 @@ module stereo_depth_eng #(
                     else
                         dl_rd_addr <= IMG_W_H[7:0] - 8'd1;
 
+                    st <= S_WR_MED2;
+                end
+
+                S_WR_MED2: begin
+                    // Stage 2: 3 个行中值再取列中值
+                    d_out_r <= d_out_final;
+                    if (m_3x3 != 7'd0)
+                        med_prev_valid <= m_3x3;
                     st <= S_WR_RGB;
                 end
 

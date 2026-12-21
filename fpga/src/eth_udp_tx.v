@@ -41,9 +41,9 @@ module eth_udp_tx #(
     localparam [63:0]  IP_HEAD_CODE = 64'h55_55_55_55_55_55_55_d5;
     localparam [111:0] MAC_DATA     = {DES_MAC, BOARD_MAC, 16'h0800};
 
-    localparam [3:0] S_IDLE=4'd0, S_CHK1=4'd1, S_CHK2=4'd2, S_CHK3=4'd3, S_CHK4=4'd4,
-                     S_CHK5=4'd5, S_HEAD=4'd6, S_MAC=4'd7, S_IPHDR=4'd8, S_DATA=4'd9,
-                     S_FCS=4'd10, S_DELAY=4'd11, S_IGAP=4'd12;
+    localparam [3:0] S_IDLE=4'd0, S_CHK1=4'd1, S_CHK1B=4'd2, S_CHK2=4'd3, S_CHK3=4'd4, S_CHK4=4'd5,
+                     S_CHK5=4'd6, S_HEAD=4'd7, S_MAC=4'd8, S_IPHDR=4'd9, S_DATA=4'd10,
+                     S_FCS=4'd11, S_DELAY=4'd12, S_IGAP=4'd13;
 
     reg [3:0]  st;
     reg [15:0] cnt;
@@ -51,7 +51,7 @@ module eth_udp_tx #(
     reg [15:0] igap_cnt;
     reg        is_img;
     reg [31:0] hdr0, hdr1, hdr2, hdr3, hdr4, hdr5, hdr6;
-    reg [31:0] sum_a, sum_b, sum;
+    reg [31:0] sum_a, sum_b, sum_c, sum_d, sum;
     reg [31:0] seq_lat, status_lat, counter_lat;
     reg [15:0] fid_lat, rowy_lat;
     reg [7:0]  sid_lat, flg_lat;
@@ -134,7 +134,7 @@ module eth_udp_tx #(
             gmii_txd <= 8'd0; gmii_txen <= 1'b0; pkt_cnt <= 32'd0;
             hdr0 <= 32'd0; hdr1 <= 32'd0; hdr2 <= 32'd0; hdr3 <= BOARD_IP;
             hdr4 <= DES_IP; hdr5 <= {BOARD_PORT, DES_PORT}; hdr6 <= 32'd0;
-            sum_a <= 32'd0; sum_b <= 32'd0; sum <= 32'd0;
+            sum_a <= 32'd0; sum_b <= 32'd0; sum_c <= 32'd0; sum_d <= 32'd0; sum <= 32'd0;
             seq_lat <= 32'd0; status_lat <= 32'd0; counter_lat <= 32'd0;
             fid_lat <= 16'd0; rowy_lat <= 16'd0; sid_lat <= 8'd0; flg_lat <= 8'd0;
             ip_id <= 16'd0; crc_en_r <= 1'b0; crc_rst_r <= 1'b1;
@@ -183,19 +183,26 @@ module eth_udp_tx #(
                 end
             end
             S_CHK1: begin
-                sum_a <= {16'd0, hdr0[15:0]} + {16'd0, hdr0[31:16]}
-                       + {16'd0, hdr1[15:0]} + {16'd0, hdr1[31:16]}
-                       + {16'd0, hdr2[31:16]};
-                sum_b <= {16'd0, hdr3[15:0]} + {16'd0, hdr3[31:16]}
-                       + {16'd0, hdr4[15:0]} + {16'd0, hdr4[31:16]};
-                st <= S_CHK2;
+                // 拆为 2 输入加法流水，消除 125MHz 10 级逻辑违例
+                sum_a <= {16'd0, hdr0[15:0]} + {16'd0, hdr0[31:16]};
+                sum_b <= {16'd0, hdr1[15:0]} + {16'd0, hdr1[31:16]};
+                sum_c <= {16'd0, hdr2[31:16]} + {16'd0, hdr3[15:0]};
+                sum_d <= {16'd0, hdr3[31:16]} + {16'd0, hdr4[15:0]};
+                st    <= S_CHK1B;
+            end
+            S_CHK1B: begin
+                sum_a <= sum_a + sum_b;
+                sum_b <= sum_c + sum_d;
+                sum_c <= {16'd0, hdr4[31:16]};
+                st    <= S_CHK2;
             end
             S_CHK2: begin
-                sum <= sum_a + sum_b;
-                st  <= S_CHK3;
+                sum_a <= sum_a + sum_b;
+                sum   <= sum_c;
+                st    <= S_CHK3;
             end
             S_CHK3: begin
-                sum <= {16'd0, sum[15:0]} + {16'd0, sum[31:16]};
+                sum <= sum_a + sum;
                 st  <= S_CHK4;
             end
             S_CHK4: begin
@@ -203,7 +210,7 @@ module eth_udp_tx #(
                 st  <= S_CHK5;
             end
             S_CHK5: begin
-                hdr2[15:0] <= ~sum[15:0];
+                hdr2[15:0] <= ~(sum[15:0] + sum[31:16]);
                 cnt        <= 16'd0;
                 st         <= S_HEAD;
             end

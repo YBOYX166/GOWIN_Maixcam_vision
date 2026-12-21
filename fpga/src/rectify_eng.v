@@ -13,15 +13,6 @@
 `timescale 1ns / 1ps
 
 module rectify_eng #(
-    parameter signed [27:0] H00 = 28'sd4096,
-    parameter signed [27:0] H01 = 28'sd0,
-    parameter signed [27:0] H02 = 28'sd0,
-    parameter signed [27:0] H10 = 28'sd0,
-    parameter signed [27:0] H11 = 28'sd4096,
-    parameter signed [27:0] H12 = 28'sd0,
-    parameter signed [27:0] H20 = 28'sd0,
-    parameter signed [27:0] H21 = 28'sd0,
-    parameter signed [27:0] H22 = 28'sd4096,
     parameter [9:0]  IMG_W      = 10'd400,
     parameter [9:0]  IMG_H      = 10'd480,
     parameter [9:0]  LINE_BEATS = 10'd25
@@ -31,6 +22,9 @@ module rectify_eng #(
     input  wire               start,
     input  wire [28:0]        src_base,   // 源帧拍地址
     input  wire [28:0]        dst_base,   // 目标帧拍地址
+    input  wire signed [27:0] h00, h01, h02,
+    input  wire signed [27:0] h10, h11, h12,
+    input  wire signed [27:0] h20, h21, h22,
     input  wire signed [19:0] dy_q12,     // 动态垂直偏移（Q12，即 4096 = 1 像素）
     input  wire signed [15:0] droll_q12,  // 动态滚转斜率增量（Q12 / 像素）
 
@@ -140,24 +134,24 @@ module rectify_eng #(
                     end
                 end
 
-                // Stage 1: 单级乘法打拍
+                // Stage 1: 单级 18x12 乘法打拍（每个乘法仅占 1 块 MULT18X18 DSP，100MHz 零违例）
                 S_MUL: begin
-                    p_u0 <= H00 * x_s;
-                    p_u1 <= H01 * y_s;
-                    p_v0 <= H10 * x_s;
-                    p_v1 <= H11 * y_s;
+                    p_u0 <= $signed(h00[17:0]) * x_s;
+                    p_u1 <= $signed(h01[17:0]) * y_s;
+                    p_v0 <= $signed(h10[17:0]) * x_s;
+                    p_v1 <= $signed(h11[17:0]) * y_s;
                     p_ur <= -$signed(droll_q12) * y_rel;
                     p_vr <=  $signed(droll_q12) * x_rel;
-                    p_d0 <= H20 * x_s;
-                    p_d1 <= H21 * y_s;
+                    p_d0 <= $signed(h20[17:0]) * x_s;
+                    p_d1 <= $signed(h21[17:0]) * y_s;
                     st   <= S_SUM;
                 end
 
                 // Stage 2: 累加打拍
                 S_SUM: begin
-                    numu_r <= p_u0 + p_u1 + H02 + p_ur;
-                    numv_r <= p_v0 + p_v1 + H12 + $signed(dy_q12) + p_vr;
-                    den_r  <= p_d0 + p_d1 + H22;
+                    numu_r <= p_u0 + p_u1 + $signed(h02) + p_ur;
+                    numv_r <= p_v0 + p_v1 + $signed(h12) + $signed(dy_q12) + p_vr;
+                    den_r  <= p_d0 + p_d1 + $signed(h22);
                     st     <= S_ABS;
                 end
 
