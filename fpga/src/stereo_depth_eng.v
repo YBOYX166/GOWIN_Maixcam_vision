@@ -23,10 +23,10 @@ module stereo_depth_eng #(
     parameter [9:0] IMG_H      = 10'd480,
     parameter [9:0] LINE_BEATS = 10'd25,
     parameter [6:0] MAX_DISP_H = 7'd111,   // 半分辨最大视差 = 111 -> 全分辨 222 px
-    parameter [8:0] BOX_MAX    = 9'd56,    // 144-bit 3x3 盒式聚合汉明距上限 (39%，边缘更锐利、颗粒度减半)
-    parameter [9:0] UNIQ_MIN   = 10'd14,   // 4 路径总代价次优-最优唯一性裕度 (抑制平坦区条纹)
-    parameter [7:0] SGM_P1     = 8'd7,     // 斜面视差 ±1 平滑惩罚 (0..72 尺度)
-    parameter [7:0] SGM_P2     = 8'd28     // 深度跳变边缘惩罚 (0..72 尺度，保证 L_r <= 100 < 255)
+    parameter [8:0] BOX_MAX    = 9'd42,    // 144-bit 3x3 盒式聚合汉明距上限 (39%，边缘更锐利、颗粒度减半)
+    parameter [9:0] UNIQ_MIN   = 10'd24,   // 4 路径总代价次优-最优唯一性裕度 (抑制平坦区条纹)
+    parameter [7:0] SGM_P1     = 8'd10,     // 斜面视差 ±1 平滑惩罚 (0..72 尺度)
+    parameter [7:0] SGM_P2     = 8'd42     // 深度跳变边缘惩罚 (0..72 尺度，保证 L_r <= 100 < 255)
 )(
     input  wire         clk,
     input  wire         rst_n,
@@ -1325,7 +1325,10 @@ module stereo_depth_eng #(
 
                 S_WR_JB2: begin
                     // Stage 4: 有效性/小空洞补全门控 (大死区保持纯黑，绝不造假深度)
-                    if ((jb_den == 8'd0) || ((jb_med_r == 7'd0) && (jb_den < 8'd18))) begin
+                    if ((jb_den == 8'd0) ||
+                        ((jb_med_r == 7'd0) && (jb_den < 8'd24)) ||
+                        ((jb_med_r != 7'd0) && (jb_den < 8'd24) &&
+                         (((jb_d11 >= jb_med_r) ? (jb_d11 - jb_med_r) : (jb_med_r - jb_d11)) > 7'd6))) begin
                         d_out_r <= 7'd0;
                         st      <= S_WR_RGB;
                     end else begin
