@@ -1,20 +1,22 @@
 // =====================================================================
-// stereo_core_v2 —— v2.2 可综合流式双目立体匹配核（纯整数定点，零 DSP，零除法）
-//   严格对齐 tools/fpga_depth_golden.py (commit 9a08a0d) 的算法结构：
+// stereo_core_v2 —— v2.2 严格 Gowin 1W1R 同步 BSRAM 版立体匹配核
+//   算法严格对齐 tools/fpga_depth_golden.py (commit 9a08a0d)：
 //     1) 2x 水平盒式均值降采样 (400 -> 200 列)，左目坐标系 x_R = x_L - d
 //     2) 5x5 对称 16-bit Census 汉明距盒式聚合 (0..90)
 //        + 3x3 水平梯度 |I(x+1)-I(x-1)| 绝对差 (0..36) -> 免疫双目自动曝光/白平衡差
 //     3) 5 路径流式 SGM (L->R, T->B, TL->BR, TR->BL + 行内 R->L) + 边缘自适应 P2
-//        - 平坦区强平滑 P2_FLAT=88，亮度边缘弱罚 P2_EDGE=20（1 比较器 + 1 选择器）
-//     4) 比值唯一性校验 (sec - best > max(5, best >> UNIQ_SHIFT))
+//        - 平坦区强平滑 P2_FLAT=88，亮度边缘弱罚 P2_EDGE=20
+//     4) 比值唯一性 (sec - best > max(5, best >> UNIQ_SHIFT))
 //        + 同遍免费维护右目最小代价表 (min_cost_r[x_R], best_d_r[x_R])
-//        + 行尾 W_H 拍真 LRC 左右一致性校验 (|d_L - d_R| <= LRC_TOL)
+//        + 行尾真 LRC 左右一致性校验 (|d_L - d_R| <= LRC_TOL)
 //     5) 非补洞 3x3 掩膜中值 + 5/9 同值门控（中心为 0 永远输出纯黑 0，忠于原始黑边）
-//     6) 32-bin 帧间自适应 P3..P97 拉伸 + Turbo RGB565 输出（倒数 LUT，零除法器）
+//     6) 32-bin 帧间自适应 P3..P97 拉伸 + Turbo RGB565 输出（倒数查表，零除法器）
 //
-//   综合/时序设计（Gowin GW5AT-138 / BX72, ddr_clk_x1 = 100 MHz）：
-//     - 全程 1 拍 1 个 (x, d) / 1 个像素流式处理，零 k=0..111 展开大循环
-//     - 全部行缓冲与代价表采用标准 BSRAM 读写模板，单时钟域，零新增时钟，零 IDDR
+//   Gowin BSRAM 综合铁律（彻底杜绝 IF0007 / IF0008）：
+//     - 所有 (* syn_ramstyle = "block_ram" *) 数组均独立放在无复位的
+//       always @(posedge clk) 中，严格 1 写端口 (we/waddr/wdata) + 1 同步读端口 (raddr/q)
+//     - 零同拍多地址读取、零异步读取、零函数读取、零复位清零循环
+//     - 3-tap 移位寄存器实现 d-1 / d / d+1 滑动，5 拍窗口累加实现 5x5 代价
 // =====================================================================
 `timescale 1ns / 1ps
 
@@ -59,77 +61,159 @@ module stereo_core_v2 #(
     localparam integer D_CNT    = MAX_DISP_H + 1;  // 112
     localparam integer ROW_SIZE = W_H * D_CNT;     // 22400
 
-    // ---------------- 1) 5 行旋转亮度与 16-bit Census (BSRAM) ----------------
-    (* syn_ramstyle = "block_ram" *) reg [7:0]  yl0 [0:255];
-    (* syn_ramstyle = "block_ram" *) reg [7:0]  yl1 [0:255];
-    (* syn_ramstyle = "block_ram" *) reg [7:0]  yl2 [0:255];
-    (* syn_ramstyle = "block_ram" *) reg [7:0]  yl3 [0:255];
-    (* syn_ramstyle = "block_ram" *) reg [7:0]  yl4 [0:255];
+    // =================================================================
+    // 1) 全部严格 1W1R 同步 BSRAM 数组与端口信号
+    // =================================================================
+    // -- 5 行旋转亮度 --
+    (* syn_ramstyle = "block_ram" *) reg [7:0] yl0 [0:255], yl1 [0:255], yl2 [0:255], yl3 [0:255], yl4 [0:255];
+    (* syn_ramstyle = "block_ram" *) reg [7:0] yr0 [0:255], yr1 [0:255], yr2 [0:255], yr3 [0:255], yr4 [0:255];
+    reg        yl0_we, yl1_we, yl2_we, yl3_we, yl4_we;
+    reg        yr0_we, yr1_we, yr2_we, yr3_we, yr4_we;
+    reg [7:0]  y_wa, y_wd, yl_ra, yr_ra;
+    reg [7:0]  yl0_q, yl1_q, yl2_q, yl3_q, yl4_q;
+    reg [7:0]  yr0_q, yr1_q, yr2_q, yr3_q, yr4_q;
 
-    (* syn_ramstyle = "block_ram" *) reg [7:0]  yr0 [0:255];
-    (* syn_ramstyle = "block_ram" *) reg [7:0]  yr1 [0:255];
-    (* syn_ramstyle = "block_ram" *) reg [7:0]  yr2 [0:255];
-    (* syn_ramstyle = "block_ram" *) reg [7:0]  yr3 [0:255];
-    (* syn_ramstyle = "block_ram" *) reg [7:0]  yr4 [0:255];
+    // -- 5 行旋转 16-bit Census --
+    (* syn_ramstyle = "block_ram" *) reg [15:0] cl0 [0:255], cl1 [0:255], cl2 [0:255], cl3 [0:255], cl4 [0:255];
+    (* syn_ramstyle = "block_ram" *) reg [15:0] cr0 [0:255], cr1 [0:255], cr2 [0:255], cr3 [0:255], cr4 [0:255];
+    reg        c0_we, c1_we, c2_we, c3_we, c4_we;
+    reg [7:0]  c_wa, cl_ra, cr_ra;
+    reg [15:0] cl_wd, cr_wd;
+    reg [15:0] cl0_q, cl1_q, cl2_q, cl3_q, cl4_q;
+    reg [15:0] cr0_q, cr1_q, cr2_q, cr3_q, cr4_q;
 
-    (* syn_ramstyle = "block_ram" *) reg [15:0] cl0 [0:255];
-    (* syn_ramstyle = "block_ram" *) reg [15:0] cl1 [0:255];
-    (* syn_ramstyle = "block_ram" *) reg [15:0] cl2 [0:255];
-    (* syn_ramstyle = "block_ram" *) reg [15:0] cl3 [0:255];
-    (* syn_ramstyle = "block_ram" *) reg [15:0] cl4 [0:255];
+    // -- 3 行旋转 6-bit 有符号水平梯度 x-Sobel --
+    (* syn_ramstyle = "block_ram" *) reg [5:0] gxl0 [0:255], gxl1 [0:255], gxl2 [0:255];
+    (* syn_ramstyle = "block_ram" *) reg [5:0] gxr0 [0:255], gxr1 [0:255], gxr2 [0:255];
+    reg        g0_we, g1_we, g2_we;
+    reg [7:0]  g_wa, gxl_ra, gxr_ra;
+    reg [5:0]  gxl_wd, gxr_wd;
+    reg [5:0]  gxl0_q, gxl1_q, gxl2_q;
+    reg [5:0]  gxr0_q, gxr1_q, gxr2_q;
 
-    (* syn_ramstyle = "block_ram" *) reg [15:0] cr0 [0:255];
-    (* syn_ramstyle = "block_ram" *) reg [15:0] cr1 [0:255];
-    (* syn_ramstyle = "block_ram" *) reg [15:0] cr2 [0:255];
-    (* syn_ramstyle = "block_ram" *) reg [15:0] cr3 [0:255];
-    (* syn_ramstyle = "block_ram" *) reg [15:0] cr4 [0:255];
+    // -- 大型行代价 / 4 路径和 / 3 跨行 SGM 路径缓存 (22400 深度) --
+    (* syn_ramstyle = "block_ram" *) reg [6:0] cost_row [0:ROW_SIZE-1];
+    (* syn_ramstyle = "block_ram" *) reg [9:0] s4_row   [0:ROW_SIZE-1];
+    (* syn_ramstyle = "block_ram" *) reg [7:0] lv_buf   [0:ROW_SIZE-1];
+    (* syn_ramstyle = "block_ram" *) reg [7:0] ldl_buf  [0:ROW_SIZE-1];
+    (* syn_ramstyle = "block_ram" *) reg [7:0] ldr_buf  [0:ROW_SIZE-1];
 
-    // ---------------- 2) 3 行旋转 6-bit 有符号水平梯度 x-Sobel ----------------
-    (* syn_ramstyle = "block_ram" *) reg signed [5:0] gxl0 [0:255];
-    (* syn_ramstyle = "block_ram" *) reg signed [5:0] gxl1 [0:255];
-    (* syn_ramstyle = "block_ram" *) reg signed [5:0] gxl2 [0:255];
-    (* syn_ramstyle = "block_ram" *) reg signed [5:0] gxr0 [0:255];
-    (* syn_ramstyle = "block_ram" *) reg signed [5:0] gxr1 [0:255];
-    (* syn_ramstyle = "block_ram" *) reg signed [5:0] gxr2 [0:255];
+    reg        cost_we, s4_we, lv_we, ldl_we, ldr_we;
+    reg [14:0] cost_wa, cost_ra, s4_wa, s4_ra;
+    reg [14:0] lv_wa, lv_ra, ldl_wa, ldl_ra, ldr_wa, ldr_ra;
+    reg [6:0]  cost_wd, cost_q;
+    reg [9:0]  s4_wd, s4_q;
+    reg [7:0]  lv_wd, lv_q, ldl_wd, ldl_q, ldr_wd, ldr_q;
 
-    // ---------------- 3) 行内代价与 SGM 路径缓存 (BSRAM) ----------------
-    (* syn_ramstyle = "block_ram" *) reg [6:0]  cost_row [0:ROW_SIZE-1]; // AD-Census (0..127)
-    (* syn_ramstyle = "block_ram" *) reg [9:0]  s4_row   [0:ROW_SIZE-1]; // 前向 4 路径和 (0..1020)
-    (* syn_ramstyle = "block_ram" *) reg [7:0]  lv_buf   [0:ROW_SIZE-1]; // 上->下 (T->B)
-    (* syn_ramstyle = "block_ram" *) reg [7:0]  ldl_buf  [0:ROW_SIZE-1]; // 左上->右下 (TL->BR)
-    (* syn_ramstyle = "block_ram" *) reg [7:0]  ldr_buf  [0:ROW_SIZE-1]; // 右上->左下 (TR->BL)
+    // -- 单列水平 SGM 乒乓向量 (128x8) --
+    (* syn_ramstyle = "block_ram" *) reg [7:0] lh_a  [0:127], lh_b  [0:127];
+    (* syn_ramstyle = "block_ram" *) reg [7:0] lhr_a [0:127], lhr_b [0:127];
+    reg        lha_we, lhb_we, lhra_we, lhrb_we;
+    reg [6:0]  lh_wa, lh_ra, lhr_wa, lhr_ra;
+    reg [7:0]  lh_wd, lha_q, lhb_q, lhr_wd, lhra_q, lhrb_q;
 
-    // 当前/上一像素单列 SGM 向量 (双乒乓 128x8)
-    (* syn_ramstyle = "block_ram" *) reg [7:0] lh_a [0:127];
-    (* syn_ramstyle = "block_ram" *) reg [7:0] lh_b [0:127];
-    (* syn_ramstyle = "block_ram" *) reg [7:0] lhr_a [0:127];
-    (* syn_ramstyle = "block_ram" *) reg [7:0] lhr_b [0:127];
+    // -- 行级标量表 (256 深度) --
+    (* syn_ramstyle = "block_ram" *) reg [7:0]  min_v_row   [0:255];
+    (* syn_ramstyle = "block_ram" *) reg [7:0]  min_dl_row  [0:255];
+    (* syn_ramstyle = "block_ram" *) reg [7:0]  min_dr_row  [0:255];
+    (* syn_ramstyle = "block_ram" *) reg [7:0]  prev_yl_row [0:255];
+    (* syn_ramstyle = "block_ram" *) reg [7:0]  cur_yl_row  [0:255];
+    (* syn_ramstyle = "block_ram" *) reg [7:0]  cur_yr_row  [0:255];
+    reg        mv_we, mdl_we, mdr_we, pyl_we, cyl_we, cyr_we;
+    reg [7:0]  mv_wa, mv_ra, mv_wd, mv_q;
+    reg [7:0]  mdl_wa, mdl_ra, mdl_wd, mdl_q;
+    reg [7:0]  mdr_wa, mdr_ra, mdr_wd, mdr_q;
+    reg [7:0]  pyl_wa, pyl_ra, pyl_wd, pyl_q;
+    reg [7:0]  cyl_wa, cyl_ra, cyl_wd, cyl_q;
+    reg [7:0]  cyr_wa, cyr_ra, cyr_wd, cyr_q;
 
-    // 行级标量状态缓存 (256 项)
-    (* syn_ramstyle = "block_ram" *) reg [7:0] min_v_row   [0:255];
-    (* syn_ramstyle = "block_ram" *) reg [7:0] min_dl_row  [0:255];
-    (* syn_ramstyle = "block_ram" *) reg [7:0] min_dr_row  [0:255];
-    (* syn_ramstyle = "block_ram" *) reg [7:0] prev_yl_row [0:255];
-    (* syn_ramstyle = "block_ram" *) reg [7:0] cur_yl_row  [0:255];
-    (* syn_ramstyle = "block_ram" *) reg [7:0] cur_yr_row  [0:255];
+    // -- LRC 行表 / 非补洞 3 行中值 / 输出行 / 临时总代价 (256 深度) --
+    (* syn_ramstyle = "block_ram" *) reg [6:0]  d_l_row       [0:255];
+    (* syn_ramstyle = "block_ram" *) reg [10:0] min_cost_r    [0:255];
+    (* syn_ramstyle = "block_ram" *) reg [6:0]  best_d_r      [0:255];
+    (* syn_ramstyle = "block_ram" *) reg [6:0]  dl0           [0:255];
+    (* syn_ramstyle = "block_ram" *) reg [6:0]  dl1           [0:255];
+    (* syn_ramstyle = "block_ram" *) reg [6:0]  dl2           [0:255];
+    (* syn_ramstyle = "block_ram" *) reg [6:0]  out_row       [0:255];
+    (* syn_ramstyle = "block_ram" *) reg [10:0] scost_row_tmp [0:127];
 
-    // ---------------- 4) LRC 行表与 3 行非补洞中值缓存 ----------------
-    (* syn_ramstyle = "block_ram" *) reg [6:0]  d_l_row    [0:255];
-    (* syn_ramstyle = "block_ram" *) reg [10:0] min_cost_r [0:255];
-    (* syn_ramstyle = "block_ram" *) reg [6:0]  best_d_r   [0:255];
+    reg        dlr_we, mcr_we, bdr_we, d0_we, d1_we, d2_we, out_we, sct_we;
+    reg [7:0]  dlr_wa, dlr_ra, mcr_wa, mcr_ra, bdr_wa, bdr_ra;
+    reg [7:0]  dl_wa, dl_ra, out_wa, out_ra;
+    reg [6:0]  sct_wa, sct_ra;
+    reg [6:0]  dlr_wd, dlr_q, bdr_wd, bdr_q, dl_wd, d0_q, d1_q, d2_q, out_wd, out_q;
+    reg [10:0] mcr_wd, mcr_q, sct_wd, sct_q;
 
-    (* syn_ramstyle = "block_ram" *) reg [6:0]  dl0     [0:255];
-    (* syn_ramstyle = "block_ram" *) reg [6:0]  dl1     [0:255];
-    (* syn_ramstyle = "block_ram" *) reg [6:0]  dl2     [0:255];
-    (* syn_ramstyle = "block_ram" *) reg [6:0]  out_row [0:255];
+    // 独立无复位同步 BSRAM 进程（100% 匹配 Gowin 推断模板）
+    always @(posedge clk) begin
+        if (yl0_we) yl0[y_wa] <= y_wd; yl0_q <= yl0[yl_ra];
+        if (yl1_we) yl1[y_wa] <= y_wd; yl1_q <= yl1[yl_ra];
+        if (yl2_we) yl2[y_wa] <= y_wd; yl2_q <= yl2[yl_ra];
+        if (yl3_we) yl3[y_wa] <= y_wd; yl3_q <= yl3[yl_ra];
+        if (yl4_we) yl4[y_wa] <= y_wd; yl4_q <= yl4[yl_ra];
 
-    // ---------------- 5) 32-bin 帧间自适应 P3..P97 拉伸 ----------------
-    reg [15:0] hist_bin [0:31];
-    reg [15:0] hist_tot;
-    reg [6:0]  str_lo, str_hi;
-    reg [8:0]  str_inv_q8; // approx 255*256 / span -> 移位乘法归一化
+        if (yr0_we) yr0[y_wa] <= y_wd; yr0_q <= yr0[yr_ra];
+        if (yr1_we) yr1[y_wa] <= y_wd; yr1_q <= yr1[yr_ra];
+        if (yr2_we) yr2[y_wa] <= y_wd; yr2_q <= yr2[yr_ra];
+        if (yr3_we) yr3[y_wa] <= y_wd; yr3_q <= yr3[yr_ra];
+        if (yr4_we) yr4[y_wa] <= y_wd; yr4_q <= yr4[yr_ra];
 
-    // ---------------- 纯组合轻量辅助函数 ----------------
+        if (c0_we) begin cl0[c_wa] <= cl_wd; cr0[c_wa] <= cr_wd; end
+        cl0_q <= cl0[cl_ra]; cr0_q <= cr0[cr_ra];
+        if (c1_we) begin cl1[c_wa] <= cl_wd; cr1[c_wa] <= cr_wd; end
+        cl1_q <= cl1[cl_ra]; cr1_q <= cr1[cr_ra];
+        if (c2_we) begin cl2[c_wa] <= cl_wd; cr2[c_wa] <= cr_wd; end
+        cl2_q <= cl2[cl_ra]; cr2_q <= cr2[cr_ra];
+        if (c3_we) begin cl3[c_wa] <= cl_wd; cr3[c_wa] <= cr_wd; end
+        cl3_q <= cl3[cl_ra]; cr3_q <= cr3[cr_ra];
+        if (c4_we) begin cl4[c_wa] <= cl_wd; cr4[c_wa] <= cr_wd; end
+        cl4_q <= cl4[cl_ra]; cr4_q <= cr4[cr_ra];
+
+        if (g0_we) begin gxl0[g_wa] <= gxl_wd; gxr0[g_wa] <= gxr_wd; end
+        gxl0_q <= gxl0[gxl_ra]; gxr0_q <= gxr0[gxr_ra];
+        if (g1_we) begin gxl1[g_wa] <= gxl_wd; gxr1[g_wa] <= gxr_wd; end
+        gxl1_q <= gxl1[gxl_ra]; gxr1_q <= gxr1[gxr_ra];
+        if (g2_we) begin gxl2[g_wa] <= gxl_wd; gxr2[g_wa] <= gxr_wd; end
+        gxl2_q <= gxl2[gxl_ra]; gxr2_q <= gxr2[gxr_ra];
+
+        if (cost_we) cost_row[cost_wa] <= cost_wd;
+        cost_q <= cost_row[cost_ra];
+
+        if (s4_we) s4_row[s4_wa] <= s4_wd;
+        s4_q <= s4_row[s4_ra];
+
+        if (lv_we)  lv_buf[lv_wa]   <= lv_wd;
+        lv_q  <= lv_buf[lv_ra];
+        if (ldl_we) ldl_buf[ldl_wa] <= ldl_wd;
+        ldl_q <= ldl_buf[ldl_ra];
+        if (ldr_we) ldr_buf[ldr_wa] <= ldr_wd;
+        ldr_q <= ldr_buf[ldr_ra];
+
+        if (lha_we)  lh_a[lh_wa]   <= lh_wd;  lha_q  <= lh_a[lh_ra];
+        if (lhb_we)  lh_b[lh_wa]   <= lh_wd;  lhb_q  <= lh_b[lh_ra];
+        if (lhra_we) lhr_a[lhr_wa] <= lhr_wd; lhra_q <= lhr_a[lhr_ra];
+        if (lhrb_we) lhr_b[lhr_wa] <= lhr_wd; lhrb_q <= lhr_b[lhr_ra];
+
+        if (mv_we)  min_v_row[mv_wa]     <= mv_wd;  mv_q  <= min_v_row[mv_ra];
+        if (mdl_we) min_dl_row[mdl_wa]   <= mdl_wd; mdl_q <= min_dl_row[mdl_ra];
+        if (mdr_we) min_dr_row[mdr_wa]   <= mdr_wd; mdr_q <= min_dr_row[mdr_ra];
+        if (pyl_we) prev_yl_row[pyl_wa]  <= pyl_wd; pyl_q <= prev_yl_row[pyl_ra];
+        if (cyl_we) cur_yl_row[cyl_wa]   <= cyl_wd; cyl_q <= cur_yl_row[cyl_ra];
+        if (cyr_we) cur_yr_row[cyr_wa]   <= cyr_wd; cyr_q <= cur_yr_row[cyr_ra];
+
+        if (dlr_we) d_l_row[dlr_wa]      <= dlr_wd; dlr_q <= d_l_row[dlr_ra];
+        if (mcr_we) min_cost_r[mcr_wa]   <= mcr_wd; mcr_q <= min_cost_r[mcr_ra];
+        if (bdr_we) best_d_r[bdr_wa]     <= bdr_wd; bdr_q <= best_d_r[bdr_ra];
+        if (d0_we)  dl0[dl_wa]           <= dl_wd;  d0_q  <= dl0[dl_ra];
+        if (d1_we)  dl1[dl_wa]           <= dl_wd;  d1_q  <= dl1[dl_ra];
+        if (d2_we)  dl2[dl_wa]           <= dl_wd;  d2_q  <= dl2[dl_ra];
+        if (out_we) out_row[out_wa]      <= out_wd; out_q <= out_row[out_ra];
+        if (sct_we) scost_row_tmp[sct_wa] <= sct_wd; sct_q <= scost_row_tmp[sct_ra];
+    end
+
+    // =================================================================
+    // 2) 纯组合辅助函数（零数组访问、零除法）
+    // =================================================================
     function [4:0] popcnt16;
         input [15:0] v;
         reg [2:0] a, b, c, d;
@@ -155,7 +239,7 @@ module stereo_core_v2 #(
         end
     endfunction
 
-    function signed [5:0] clip_gx;
+    function [5:0] clip_gx;
         input signed [9:0] dv;
         begin
             if (dv > 10'sd31)       clip_gx = 6'sd31;
@@ -165,8 +249,8 @@ module stereo_core_v2 #(
     endfunction
 
     function [5:0] abs6_diff;
-        input signed [5:0] a;
-        input signed [5:0] b;
+        input [5:0] a;
+        input [5:0] b;
         reg signed [6:0] df;
         begin
             df = $signed({a[5], a}) - $signed({b[5], b});
@@ -223,17 +307,17 @@ module stereo_core_v2 #(
                 else if (val >= hi) t = 8'd255;
                 else begin
                     num  = val - lo;
-                    prod = num * inv_q8; // 单级 7x9 小位宽乘法 (可在 100MHz 1 拍收敛)
+                    prod = num * inv_q8;
                     t    = (prod[15:8] > 8'd255) ? 8'd255 : prod[15:8];
                 end
                 if (sel == 2'd3) begin
                     r5 = t[7:3]; g6 = t[7:2]; b5 = t[7:3];
                 end else begin
                     case (t[7:6])
-                        2'b00: begin r5 = 5'd0;    g6 = t[5:0];          b5 = 5'd31;          end
-                        2'b01: begin r5 = 5'd0;    g6 = 6'd63;           b5 = 5'd31 - t[5:1]; end
-                        2'b10: begin r5 = t[5:1];  g6 = 6'd63;           b5 = 5'd0;           end
-                        default: begin r5 = 5'd31; g6 = 6'd63 - t[5:0];  b5 = 5'd0;           end
+                        2'b00: begin r5 = 5'd0;    g6 = t[5:0];         b5 = 5'd31;          end
+                        2'b01: begin r5 = 5'd0;    g6 = 6'd63;          b5 = 5'd31 - t[5:1]; end
+                        2'b10: begin r5 = t[5:1];  g6 = 6'd63;          b5 = 5'd0;           end
+                        default: begin r5 = 5'd31; g6 = 6'd63 - t[5:0]; b5 = 5'd0;           end
                     endcase
                 end
                 disp_to_rgb565 = {r5, g6, b5};
@@ -241,125 +325,136 @@ module stereo_core_v2 #(
         end
     endfunction
 
-    // 环形槽位辅助
-    function [2:0] wrap5;
-        input [3:0] v;
-        begin
-            if (v >= 4'd10)     wrap5 = v - 4'd10;
-            else if (v >= 4'd5) wrap5 = v - 4'd5;
-            else                wrap5 = v[2:0];
-        end
-    endfunction
+    // =================================================================
+    // 3) 主控状态机（严格 1 拍 1 次 BSRAM 读写，带 1 拍同步读延迟）
+    // =================================================================
+    localparam [5:0]
+        S_IDLE       = 6'd0,
+        S_CLR_ROW    = 6'd1,
+        S_RD_A_REQ   = 6'd2,
+        S_RD_A_WAIT  = 6'd3,
+        S_RD_A_WR    = 6'd4,
+        S_RD_B_REQ   = 6'd5,
+        S_RD_B_WAIT  = 6'd6,
+        S_RD_B_WR    = 6'd7,
+        S_GX_ISSUE   = 6'd8,
+        S_GX_CAP     = 6'd9,
+        S_CEN_ISSUE  = 6'd10,
+        S_CEN_WAIT   = 6'd11,
+        S_CEN_CALC   = 6'd12,
+        S_COST_ISS   = 6'd13,
+        S_COST_ACC   = 6'd14,
+        S_COST_WR    = 6'd15,
+        S_FWD_HDR    = 6'd16,
+        S_FWD_HDR2   = 6'd17,
+        S_FWD_WAIT   = 6'd41,
+        S_FWD_PRE    = 6'd18,
+        S_FWD_STEP   = 6'd19,
+        S_FWD_END    = 6'd20,
+        S_BWD_CLR    = 6'd21,
+        S_BWD_HDR    = 6'd22,
+        S_BWD_HDR2   = 6'd23,
+        S_BWD_WAIT   = 6'd42,
+        S_BWD_PRE    = 6'd24,
+        S_BWD_STEP   = 6'd25,
+        S_BWD_RWR    = 6'd26,
+        S_BWD_SEC    = 6'd27,
+        S_BWD_END    = 6'd28,
+        S_LRC_ISS    = 6'd29,
+        S_LRC_ISS2   = 6'd30,
+        S_LRC_CAP    = 6'd31,
+        S_MED_ISS    = 6'd32,
+        S_MED_ACC    = 6'd33,
+        S_MED_OUT    = 6'd34,
+        S_WR_ISS     = 6'd35,
+        S_WR_CAP     = 6'd36,
+        S_WR_REQ     = 6'd37,
+        S_WR_ACK     = 6'd38,
+        S_HIST_FIN   = 6'd39,
+        S_DONE       = 6'd40;
 
-    function [1:0] wrap3;
-        input [2:0] v;
-        begin
-            if (v >= 3'd6)      wrap3 = v - 3'd6;
-            else if (v >= 3'd3) wrap3 = v - 3'd3;
-            else                wrap3 = v[1:0];
-        end
-    endfunction
+    reg [5:0]   st;
+    reg [9:0]   cur_y, out_y;
+    reg [2:0]   ymod5, s0, s1, s2, s3, s4;
+    reg [1:0]   ymod3, g0, g1, g2;
+    reg [4:0]   beat_idx, w_beat;
+    reg [3:0]   sub_i;
+    reg [7:0]   x_idx;
+    reg [6:0]   d_idx;
+    reg [14:0]  row_addr;
+    reg [255:0] rd_buf, wpack;
 
-    function [7:0] rd_yl; input [2:0] s; input [7:0] x; begin
-        case (s) 3'd0: rd_yl=yl0[x]; 3'd1: rd_yl=yl1[x]; 3'd2: rd_yl=yl2[x]; 3'd3: rd_yl=yl3[x]; default: rd_yl=yl4[x]; endcase
-    end endfunction
-    function [7:0] rd_yr; input [2:0] s; input [7:0] x; begin
-        case (s) 3'd0: rd_yr=yr0[x]; 3'd1: rd_yr=yr1[x]; 3'd2: rd_yr=yr2[x]; 3'd3: rd_yr=yr3[x]; default: rd_yr=yr4[x]; endcase
-    end endfunction
-    function [15:0] rd_cl; input [2:0] s; input [7:0] x; begin
-        case (s) 3'd0: rd_cl=cl0[x]; 3'd1: rd_cl=cl1[x]; 3'd2: rd_cl=cl2[x]; 3'd3: rd_cl=cl3[x]; default: rd_cl=cl4[x]; endcase
-    end endfunction
-    function [15:0] rd_cr; input [2:0] s; input [7:0] x; begin
-        case (s) 3'd0: rd_cr=cr0[x]; 3'd1: rd_cr=cr1[x]; 3'd2: rd_cr=cr2[x]; 3'd3: rd_cr=cr3[x]; default: rd_cr=cr4[x]; endcase
-    end endfunction
-    function signed [5:0] rd_gxl; input [1:0] s; input [7:0] x; begin
-        case (s) 2'd0: rd_gxl=gxl0[x]; 2'd1: rd_gxl=gxl1[x]; default: rd_gxl=gxl2[x]; endcase
-    end endfunction
-    function signed [5:0] rd_gxr; input [1:0] s; input [7:0] x; begin
-        case (s) 2'd0: rd_gxr=gxr0[x]; 2'd1: rd_gxr=gxr1[x]; default: rd_gxr=gxr2[x]; endcase
-    end endfunction
-    function [6:0] rd_dl; input [1:0] s; input [7:0] x; begin
-        case (s) 2'd0: rd_dl=dl0[x]; 2'd1: rd_dl=dl1[x]; default: rd_dl=dl2[x]; endcase
-    end endfunction
-
-    // ---------------- 主控状态机 ----------------
-    localparam [4:0]
-        S_IDLE      = 5'd0,
-        S_CLR_ROW   = 5'd1,
-        S_RD_A_REQ  = 5'd2,
-        S_RD_A_WAIT = 5'd3,
-        S_RD_B_REQ  = 5'd4,
-        S_RD_B_WAIT = 5'd5,
-        S_PREP_GX   = 5'd6,
-        S_PREP_CEN  = 5'd7,
-        S_COST_STEP = 5'd8,
-        S_SGM_FWD   = 5'd9,
-        S_SGM_FWD_E = 5'd10,
-        S_SGM_BWD   = 5'd11,
-        S_SGM_BWD_S = 5'd12,
-        S_SGM_BWD_E = 5'd13,
-        S_LRC_CHK   = 5'd14,
-        S_MED_STEP  = 5'd15,
-        S_WR_PACK   = 5'd16,
-        S_WR_REQ    = 5'd17,
-        S_WR_ACK    = 5'd18,
-        S_HIST_FIN  = 5'd19,
-        S_DONE      = 5'd20;
-
-    reg [4:0]  st;
-    reg [9:0]  cur_y, out_y;
-    reg [2:0]  ymod5;
-    reg [1:0]  ymod3;
-    reg [4:0]  beat_idx, w_beat;
-    reg [3:0]  sub_i;
-    reg [7:0]  x_idx;
-    reg [6:0]  d_idx;
-    reg [14:0] row_addr;
-    reg [19:0] invalid_cnt;
+    // 3-tap GX 移位
+    reg [7:0] gx_lm1, gx_lc, gx_lp1, gx_rm1, gx_rc, gx_rp1;
+    // Census 5 拍水平窗
+    reg [2:0]  cen_sub;
+    reg [7:0]  cl_row_w [0:4][0:4];
+    reg [7:0]  cr_row_w [0:4][0:4];
+    // Cost 5 拍水平累加
+    reg [2:0]  cost_dx;
+    reg [8:0]  s_cen_acc, s_gx_acc;
+    // SGM 3-tap 移位寄存器
+    reg [7:0]  lh_m1, lh_c, lh_p1;
+    reg [7:0]  lv_m1, lv_c, lv_p1;
+    reg [7:0]  dl_m1, dl_c, dl_p1;
+    reg [7:0]  dr_m1, dr_c, dr_p1;
+    reg [7:0]  lhr_m1, lhr_c, lhr_p1;
     reg        lh_ping, lhr_ping;
-
-    // 帧内 256-bit 读行缓存（每次 1 beat 逐拍写入 cur_yl_row/cur_yr_row）
-    reg [255:0] rd_buf;
-
-    // 流式 SGM 标量状态
-    reg [7:0]  min_h_prev, min_h_next;
-    reg [7:0]  min_hr_prev, min_hr_next;
-    reg [7:0]  min_v_next, min_dl_next, min_dr_next;
+    reg [7:0]  min_h_prev, min_h_next, min_hr_prev, min_hr_next;
+    reg [7:0]  min_v_cur, min_v_next, min_dl_cur, min_dl_next, min_dr_cur, min_dr_next;
     reg [7:0]  p2_h_r, p2_v_r, p2_dl_r, p2_dr_r, p2_hr_r;
-    reg [7:0]  yl_c_r;
-    reg [10:0] best_c_l, sec_c_l;
-    reg [6:0]  best_d_l;
-    reg [10:0] scost_row_tmp [0:127];
-
-    // 写回打包缓存
-    reg [255:0] wpack;
-    reg [15:0]  pix_r;
-
-    // 直方图收尾
+    reg [7:0]  yl_c_r, yl_m1_r;
+    reg [6:0]  cost_c_r;
+    reg [9:0]  s4_c_r;
+    reg [10:0] best_c_l, sec_c_l, scost_cur;
+    reg [6:0]  best_d_l, bwd_xr_r;
+    // LRC
+    reg [6:0]  lrc_dl_r;
+    // Median 3x3
+    reg [1:0]  med_dx;
+    reg [6:0]  med_w [0:8];
+    reg [6:0]  med_c_r;
+    // Histogram & stretch
+    reg [15:0] hist_bin [0:31];
+    reg [15:0] hist_tot;
+    reg [19:0] invalid_cnt;
+    reg [6:0]  str_lo, str_hi;
+    reg [8:0]  str_inv_q8;
     reg [5:0]  hbin_i;
     reg [15:0] h_acc, thr_lo_cnt, thr_hi_cnt;
-    reg [6:0]  next_lo, next_hi;
-    reg [6:0]  next_span;
+    reg [6:0]  next_lo, next_hi, next_span;
 
     // 临时组合变量
-    integer k, dx, dy, xr_i;
-    reg [2:0]  sl0, sl1, sl2, sl3, sl4, sc_s;
-    reg [1:0]  g0, g1, g2;
-    reg [7:0]  yc_l, yc_r, yn_l, yn_r;
-    reg [15:0] cword_l, cword_r;
-    reg [8:0]  s_cen;
-    reg [8:0]  s_gx;
-    reg [6:0]  cen_c, ad_c;
-    reg [7:0]  ci_v, p_l, p_lm1, p_lp1;
-    reg [7:0]  pv, pvm1, pvp1, pdl, pdlm1, pdlp1, pdr, pdrm1, pdrp1;
+    integer    k, j;
+    reg [7:0]  yc_l, yc_r, yn_l, yn_r, yavg;
+    reg [15:0] cword_l, cword_r, pix_r;
     reg [7:0]  lh_n, lv_n, ldl_n, ldr_n, lhr_n;
-    reg [10:0] scost_v, uniq_thr;
-    reg [6:0]  med_c, med_n, mvals [0:8], mtmp;
+    reg [10:0] uniq_thr;
+    reg [6:0]  cen_c, ad_c, mv_n, mtmp;
+    reg [6:0]  mvals [0:8];
     reg [3:0]  mcnt;
-    reg [15:0] div_rem;
-    reg [8:0]  div_q;
-    integer    b;
+    reg [7:0]  cl_v0, cl_v1, cl_v2, cl_v3, cl_v4;
+    reg [7:0]  cr_v0, cr_v1, cr_v2, cr_v3, cr_v4;
+    reg [15:0] wcl0, wcl1, wcl2, wcl3, wcl4, wcr0, wcr1, wcr2, wcr3, wcr4;
+    reg [5:0]  wgl0, wgl1, wgl2, wgr0, wgr1, wgr2;
+    reg [8:0]  add_cen, add_gx;
+    reg signed [9:0] sdx;
+    reg [7:0]  xr_tmp;
+    reg [7:0]  ra_clamp;
 
+    // 组合槽位映射辅助 (不读任何 RAM)
+    always @(*) begin
+        s0 = (ymod5 == 3'd4) ? 3'd0 : (ymod5 + 3'd1);
+        s1 = (s0    == 3'd4) ? 3'd0 : (s0    + 3'd1);
+        s2 = (s1    == 3'd4) ? 3'd0 : (s1    + 3'd1);
+        s3 = (s2    == 3'd4) ? 3'd0 : (s2    + 3'd1);
+        s4 = ymod5;
+        g0 = (ymod3 == 2'd2) ? 2'd0 : (ymod3 + 2'd1);
+        g1 = (g0    == 2'd2) ? 2'd0 : (g0    + 2'd1);
+        g2 = ymod3;
+    end
+
+    // 默认写使能清零（每个时钟周期按当前状态打开至多 1 路）
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             st          <= S_IDLE;
@@ -380,6 +475,9 @@ module stereo_core_v2 #(
             x_idx       <= 8'd0;
             d_idx       <= 7'd0;
             row_addr    <= 15'd0;
+            cen_sub     <= 3'd0;
+            cost_dx     <= 3'd0;
+            med_dx      <= 2'd0;
             lh_ping     <= 1'b0;
             lhr_ping    <= 1'b0;
             invalid_cnt <= 20'd0;
@@ -388,16 +486,32 @@ module stereo_core_v2 #(
             str_lo      <= 7'd1;
             str_hi      <= 7'd64;
             str_inv_q8  <= 9'd255;
-            min_h_prev  <= 8'd0;
-            min_h_next  <= 8'd255;
-            min_hr_prev <= 8'd0;
-            min_hr_next <= 8'd255;
-            min_v_next  <= 8'd255;
-            min_dl_next <= 8'd255;
-            min_dr_next <= 8'd255;
+            min_h_prev  <= 8'd0;   min_h_next  <= 8'd255;
+            min_hr_prev <= 8'd0;   min_hr_next <= 8'd255;
+            min_v_next  <= 8'd255; min_dl_next <= 8'd255; min_dr_next <= 8'd255;
+            p2_h_r <= SGM_P2_FLAT; p2_v_r <= SGM_P2_FLAT; p2_dl_r <= SGM_P2_FLAT;
+            p2_dr_r <= SGM_P2_FLAT; p2_hr_r <= SGM_P2_FLAT;
+            yl0_we<=0; yl1_we<=0; yl2_we<=0; yl3_we<=0; yl4_we<=0;
+            yr0_we<=0; yr1_we<=0; yr2_we<=0; yr3_we<=0; yr4_we<=0;
+            c0_we<=0; c1_we<=0; c2_we<=0; c3_we<=0; c4_we<=0;
+            g0_we<=0; g1_we<=0; g2_we<=0;
+            cost_we<=0; s4_we<=0; lv_we<=0; ldl_we<=0; ldr_we<=0;
+            lha_we<=0; lhb_we<=0; lhra_we<=0; lhrb_we<=0;
+            mv_we<=0; mdl_we<=0; mdr_we<=0; pyl_we<=0; cyl_we<=0; cyr_we<=0;
+            dlr_we<=0; mcr_we<=0; bdr_we<=0; d0_we<=0; d1_we<=0; d2_we<=0; out_we<=0; sct_we<=0;
             for (k = 0; k < 32; k = k + 1) hist_bin[k] <= 16'd0;
         end else begin
             done <= 1'b0;
+            // 每拍默认关闭全部 BSRAM 写使能
+            yl0_we<=0; yl1_we<=0; yl2_we<=0; yl3_we<=0; yl4_we<=0;
+            yr0_we<=0; yr1_we<=0; yr2_we<=0; yr3_we<=0; yr4_we<=0;
+            c0_we<=0; c1_we<=0; c2_we<=0; c3_we<=0; c4_we<=0;
+            g0_we<=0; g1_we<=0; g2_we<=0;
+            cost_we<=0; s4_we<=0; lv_we<=0; ldl_we<=0; ldr_we<=0;
+            lha_we<=0; lhb_we<=0; lhra_we<=0; lhrb_we<=0;
+            mv_we<=0; mdl_we<=0; mdr_we<=0; pyl_we<=0; cyl_we<=0; cyr_we<=0;
+            dlr_we<=0; mcr_we<=0; bdr_we<=0; d0_we<=0; d1_we<=0; d2_we<=0; out_we<=0; sct_we<=0;
+
             case (st)
                 S_IDLE: begin
                     busy   <= 1'b0;
@@ -418,23 +532,22 @@ module stereo_core_v2 #(
                     end
                 end
 
-                // ---- 清零行级标量表 (W_H 拍) ----
+                // ---- 逐拍清零全部行缓存 (W_H 拍，严格 1W/cycle) ----
                 S_CLR_ROW: begin
-                    min_v_row[x_idx]   <= 8'd0;
-                    min_dl_row[x_idx]  <= 8'd0;
-                    min_dr_row[x_idx]  <= 8'd0;
-                    prev_yl_row[x_idx] <= 8'd0;
-                    d_l_row[x_idx]     <= 7'd0;
-                    out_row[x_idx]     <= 7'd0;
-                    dl0[x_idx]         <= 7'd0;
-                    dl1[x_idx]         <= 7'd0;
-                    dl2[x_idx]         <= 7'd0;
-                    yl0[x_idx] <= 8'd0; yl1[x_idx] <= 8'd0; yl2[x_idx] <= 8'd0; yl3[x_idx] <= 8'd0; yl4[x_idx] <= 8'd0;
-                    yr0[x_idx] <= 8'd0; yr1[x_idx] <= 8'd0; yr2[x_idx] <= 8'd0; yr3[x_idx] <= 8'd0; yr4[x_idx] <= 8'd0;
-                    cl0[x_idx] <= 16'd0; cl1[x_idx] <= 16'd0; cl2[x_idx] <= 16'd0; cl3[x_idx] <= 16'd0; cl4[x_idx] <= 16'd0;
-                    cr0[x_idx] <= 16'd0; cr1[x_idx] <= 16'd0; cr2[x_idx] <= 16'd0; cr3[x_idx] <= 16'd0; cr4[x_idx] <= 16'd0;
-                    gxl0[x_idx] <= 6'sd0; gxl1[x_idx] <= 6'sd0; gxl2[x_idx] <= 6'sd0;
-                    gxr0[x_idx] <= 6'sd0; gxr1[x_idx] <= 6'sd0; gxr2[x_idx] <= 6'sd0;
+                    y_wa <= x_idx; y_wd <= 8'd0;
+                    yl0_we<=1; yl1_we<=1; yl2_we<=1; yl3_we<=1; yl4_we<=1;
+                    yr0_we<=1; yr1_we<=1; yr2_we<=1; yr3_we<=1; yr4_we<=1;
+                    c_wa <= x_idx; cl_wd <= 16'd0; cr_wd <= 16'd0;
+                    c0_we<=1; c1_we<=1; c2_we<=1; c3_we<=1; c4_we<=1;
+                    g_wa <= x_idx; gxl_wd <= 6'd0; gxr_wd <= 6'd0;
+                    g0_we<=1; g1_we<=1; g2_we<=1;
+                    mv_wa<=x_idx; mv_wd<=8'd0; mv_we<=1;
+                    mdl_wa<=x_idx; mdl_wd<=8'd0; mdl_we<=1;
+                    mdr_wa<=x_idx; mdr_wd<=8'd0; mdr_we<=1;
+                    pyl_wa<=x_idx; pyl_wd<=8'd0; pyl_we<=1;
+                    dlr_wa<=x_idx; dlr_wd<=7'd0; dlr_we<=1;
+                    dl_wa<=x_idx; dl_wd<=7'd0; d0_we<=1; d1_we<=1; d2_we<=1;
+                    out_wa<=x_idx; out_wd<=7'd0; out_we<=1;
                     if (x_idx == W_H - 1) begin
                         x_idx    <= 8'd0;
                         beat_idx <= 5'd0;
@@ -444,7 +557,7 @@ module stereo_core_v2 #(
                     end
                 end
 
-                // ---- 读左目 1 行 (25 beat x 16px = 400 -> 200) ----
+                // ---- 读左目 1 beat (16px) -> 8 拍写入 8 个降采样像素 ----
                 S_RD_A_REQ: begin
                     rd_req  <= 1'b1;
                     rd_addr <= rect_a_base + {10'd0, cur_y * LINE_BEATS + beat_idx, 3'b000};
@@ -456,18 +569,30 @@ module stereo_core_v2 #(
 
                 S_RD_A_WAIT: begin
                     if (rd_valid) begin
-                        for (k = 0; k < 8; k = k + 1) begin
-                            yc_l = rgb565_luma(rd_data[k*32 +: 16]);
-                            yn_l = rgb565_luma(rd_data[k*32+16 +: 16]);
-                            cur_yl_row[{beat_idx, k[2:0]}] <= ({1'b0, yc_l} + {1'b0, yn_l}) >> 1;
-                            case (ymod5)
-                                3'd0: yl0[{beat_idx, k[2:0]}] <= ({1'b0, yc_l} + {1'b0, yn_l}) >> 1;
-                                3'd1: yl1[{beat_idx, k[2:0]}] <= ({1'b0, yc_l} + {1'b0, yn_l}) >> 1;
-                                3'd2: yl2[{beat_idx, k[2:0]}] <= ({1'b0, yc_l} + {1'b0, yn_l}) >> 1;
-                                3'd3: yl3[{beat_idx, k[2:0]}] <= ({1'b0, yc_l} + {1'b0, yn_l}) >> 1;
-                                default: yl4[{beat_idx, k[2:0]}] <= ({1'b0, yc_l} + {1'b0, yn_l}) >> 1;
-                            endcase
-                        end
+                        rd_buf <= rd_data;
+                        sub_i  <= 4'd0;
+                        st     <= S_RD_A_WR;
+                    end
+                end
+
+                S_RD_A_WR: begin
+                    yc_l = rgb565_luma(rd_buf[sub_i[2:0]*32 +: 16]);
+                    yn_l = rgb565_luma(rd_buf[sub_i[2:0]*32+16 +: 16]);
+                    yavg = ({1'b0, yc_l} + {1'b0, yn_l}) >> 1;
+                    y_wa   <= {beat_idx, sub_i[2:0]};
+                    y_wd   <= yavg;
+                    cyl_wa <= {beat_idx, sub_i[2:0]};
+                    cyl_wd <= yavg;
+                    cyl_we <= 1'b1;
+                    case (ymod5)
+                        3'd0: yl0_we <= 1'b1;
+                        3'd1: yl1_we <= 1'b1;
+                        3'd2: yl2_we <= 1'b1;
+                        3'd3: yl3_we <= 1'b1;
+                        default: yl4_we <= 1'b1;
+                    endcase
+                    if (sub_i == 4'd7) begin
+                        sub_i <= 4'd0;
                         if (beat_idx == LINE_BEATS - 1) begin
                             beat_idx <= 5'd0;
                             st       <= S_RD_B_REQ;
@@ -475,10 +600,12 @@ module stereo_core_v2 #(
                             beat_idx <= beat_idx + 5'd1;
                             st       <= S_RD_A_REQ;
                         end
+                    end else begin
+                        sub_i <= sub_i + 4'd1;
                     end
                 end
 
-                // ---- 读右目 1 行 (25 beat x 16px = 400 -> 200) ----
+                // ---- 读右目 1 beat (16px) -> 8 拍写入 8 个降采样像素 ----
                 S_RD_B_REQ: begin
                     rd_req  <= 1'b1;
                     rd_addr <= rect_b_base + {10'd0, cur_y * LINE_BEATS + beat_idx, 3'b000};
@@ -490,164 +617,222 @@ module stereo_core_v2 #(
 
                 S_RD_B_WAIT: begin
                     if (rd_valid) begin
-                        for (k = 0; k < 8; k = k + 1) begin
-                            yc_r = rgb565_luma(rd_data[k*32 +: 16]);
-                            yn_r = rgb565_luma(rd_data[k*32+16 +: 16]);
-                            cur_yr_row[{beat_idx, k[2:0]}] <= ({1'b0, yc_r} + {1'b0, yn_r}) >> 1;
-                            case (ymod5)
-                                3'd0: yr0[{beat_idx, k[2:0]}] <= ({1'b0, yc_r} + {1'b0, yn_r}) >> 1;
-                                3'd1: yr1[{beat_idx, k[2:0]}] <= ({1'b0, yc_r} + {1'b0, yn_r}) >> 1;
-                                3'd2: yr2[{beat_idx, k[2:0]}] <= ({1'b0, yc_r} + {1'b0, yn_r}) >> 1;
-                                3'd3: yr3[{beat_idx, k[2:0]}] <= ({1'b0, yc_r} + {1'b0, yn_r}) >> 1;
-                                default: yr4[{beat_idx, k[2:0]}] <= ({1'b0, yc_r} + {1'b0, yn_r}) >> 1;
-                            endcase
-                        end
+                        rd_buf <= rd_data;
+                        sub_i  <= 4'd0;
+                        st     <= S_RD_B_WR;
+                    end
+                end
+
+                S_RD_B_WR: begin
+                    yc_r = rgb565_luma(rd_buf[sub_i[2:0]*32 +: 16]);
+                    yn_r = rgb565_luma(rd_buf[sub_i[2:0]*32+16 +: 16]);
+                    yavg = ({1'b0, yc_r} + {1'b0, yn_r}) >> 1;
+                    y_wa   <= {beat_idx, sub_i[2:0]};
+                    y_wd   <= yavg;
+                    cyr_wa <= {beat_idx, sub_i[2:0]};
+                    cyr_wd <= yavg;
+                    cyr_we <= 1'b1;
+                    case (ymod5)
+                        3'd0: yr0_we <= 1'b1;
+                        3'd1: yr1_we <= 1'b1;
+                        3'd2: yr2_we <= 1'b1;
+                        3'd3: yr3_we <= 1'b1;
+                        default: yr4_we <= 1'b1;
+                    endcase
+                    if (sub_i == 4'd7) begin
+                        sub_i <= 4'd0;
                         if (beat_idx == LINE_BEATS - 1) begin
                             beat_idx <= 5'd0;
                             x_idx    <= 8'd0;
-                            st       <= S_PREP_GX;
+                            cyl_ra   <= 8'd0;
+                            cyr_ra   <= 8'd0;
+                            gx_lm1   <= 8'd0; gx_lc <= 8'd0; gx_lp1 <= 8'd0;
+                            gx_rm1   <= 8'd0; gx_rc <= 8'd0; gx_rp1 <= 8'd0;
+                            st       <= S_GX_ISSUE;
                         end else begin
                             beat_idx <= beat_idx + 5'd1;
                             st       <= S_RD_B_REQ;
                         end
+                    end else begin
+                        sub_i <= sub_i + 4'd1;
                     end
                 end
 
-                // ---- 1 像素/拍 计算 6-bit 有符号水平梯度 x-Sobel ----
-                S_PREP_GX: begin
-                    if (x_idx == 8'd0 || x_idx == W_H - 1) begin
+                // ---- 流式 3-tap 移位计算 6-bit 有符号水平梯度 x-Sobel ----
+                S_GX_ISSUE: begin
+                    cyl_ra <= (x_idx < W_H - 1) ? (x_idx + 8'd1) : (W_H - 1);
+                    cyr_ra <= (x_idx < W_H - 1) ? (x_idx + 8'd1) : (W_H - 1);
+                    st     <= S_GX_CAP;
+                end
+
+                S_GX_CAP: begin
+                    gx_lm1 <= gx_lc; gx_lc <= gx_lp1; gx_lp1 <= cyl_q;
+                    gx_rm1 <= gx_rc; gx_rc <= gx_rp1; gx_rp1 <= cyr_q;
+                    if (x_idx >= 8'd1) begin
+                        g_wa <= x_idx - 8'd1;
+                        if (x_idx == 8'd1) begin
+                            gxl_wd <= 6'd0; gxr_wd <= 6'd0;
+                        end else begin
+                            gxl_wd <= clip_gx($signed({2'b0, cyl_q}) - $signed({2'b0, gx_lc}));
+                            gxr_wd <= clip_gx($signed({2'b0, cyr_q}) - $signed({2'b0, gx_rc}));
+                        end
                         case (ymod3)
-                            2'd0: begin gxl0[x_idx] <= 6'sd0; gxr0[x_idx] <= 6'sd0; end
-                            2'd1: begin gxl1[x_idx] <= 6'sd0; gxr1[x_idx] <= 6'sd0; end
-                            default: begin gxl2[x_idx] <= 6'sd0; gxr2[x_idx] <= 6'sd0; end
-                        endcase
-                    end else begin
-                        case (ymod3)
-                            2'd0: begin
-                                gxl0[x_idx] <= clip_gx($signed({2'b0, cur_yl_row[x_idx+1]}) - $signed({2'b0, cur_yl_row[x_idx-1]}));
-                                gxr0[x_idx] <= clip_gx($signed({2'b0, cur_yr_row[x_idx+1]}) - $signed({2'b0, cur_yr_row[x_idx-1]}));
-                            end
-                            2'd1: begin
-                                gxl1[x_idx] <= clip_gx($signed({2'b0, cur_yl_row[x_idx+1]}) - $signed({2'b0, cur_yl_row[x_idx-1]}));
-                                gxr1[x_idx] <= clip_gx($signed({2'b0, cur_yr_row[x_idx+1]}) - $signed({2'b0, cur_yr_row[x_idx-1]}));
-                            end
-                            default: begin
-                                gxl2[x_idx] <= clip_gx($signed({2'b0, cur_yl_row[x_idx+1]}) - $signed({2'b0, cur_yl_row[x_idx-1]}));
-                                gxr2[x_idx] <= clip_gx($signed({2'b0, cur_yr_row[x_idx+1]}) - $signed({2'b0, cur_yr_row[x_idx-1]}));
-                            end
+                            2'd0: g0_we <= 1'b1;
+                            2'd1: g1_we <= 1'b1;
+                            default: g2_we <= 1'b1;
                         endcase
                     end
-                    if (x_idx == W_H - 1) begin
-                        x_idx <= 8'd0;
-                        st    <= S_PREP_CEN;
+                    if (x_idx == W_H) begin
+                        g_wa <= W_H - 1; gxl_wd <= 6'd0; gxr_wd <= 6'd0;
+                        case (ymod3)
+                            2'd0: g0_we <= 1'b1;
+                            2'd1: g1_we <= 1'b1;
+                            default: g2_we <= 1'b1;
+                        endcase
+                        x_idx   <= 8'd0;
+                        cen_sub <= 3'd0;
+                        yl_ra   <= 8'd0;
+                        yr_ra   <= 8'd0;
+                        st      <= S_CEN_ISSUE;
                     end else begin
                         x_idx <= x_idx + 8'd1;
+                        st    <= S_GX_ISSUE;
                     end
                 end
 
-                // ---- 1 像素/拍 计算 5x5 对称 16-bit Census ----
-                S_PREP_CEN: begin
-                    sl0 = wrap5({1'b0, ymod5} + 4'd1);
-                    sl1 = wrap5({1'b0, ymod5} + 4'd2);
-                    sl2 = wrap5({1'b0, ymod5} + 4'd3); // 中心行 cur_y - 2
-                    sl3 = wrap5({1'b0, ymod5} + 4'd4);
-                    sl4 = ymod5;
+                // ---- 流式 5x5 滑窗计算 16-bit 对称 Census（1 读/拍/行缓存） ----
+                S_CEN_ISSUE: begin
+                    yl_ra <= x_idx;
+                    yr_ra <= x_idx;
+                    st    <= S_CEN_WAIT;
+                end
 
+                S_CEN_WAIT: begin
+                    // 5 行同步读数据已锁存在 yl*_q / yr*_q，按槽位 s0..s4 移入 5x5 窗
+                    for (k = 0; k < 5; k = k + 1) begin
+                        for (j = 0; j < 4; j = j + 1) begin
+                            cl_row_w[k][j] <= cl_row_w[k][j+1];
+                            cr_row_w[k][j] <= cr_row_w[k][j+1];
+                        end
+                    end
+                    case (s0) 3'd0: begin cl_v0=yl0_q; cr_v0=yr0_q; end 3'd1: begin cl_v0=yl1_q; cr_v0=yr1_q; end 3'd2: begin cl_v0=yl2_q; cr_v0=yr2_q; end 3'd3: begin cl_v0=yl3_q; cr_v0=yr3_q; end default: begin cl_v0=yl4_q; cr_v0=yr4_q; end endcase
+                    case (s1) 3'd0: begin cl_v1=yl0_q; cr_v1=yr0_q; end 3'd1: begin cl_v1=yl1_q; cr_v1=yr1_q; end 3'd2: begin cl_v1=yl2_q; cr_v1=yr2_q; end 3'd3: begin cl_v1=yl3_q; cr_v1=yr3_q; end default: begin cl_v1=yl4_q; cr_v1=yr4_q; end endcase
+                    case (s2) 3'd0: begin cl_v2=yl0_q; cr_v2=yr0_q; end 3'd1: begin cl_v2=yl1_q; cr_v2=yr1_q; end 3'd2: begin cl_v2=yl2_q; cr_v2=yr2_q; end 3'd3: begin cl_v2=yl3_q; cr_v2=yr3_q; end default: begin cl_v2=yl4_q; cr_v2=yr4_q; end endcase
+                    case (s3) 3'd0: begin cl_v3=yl0_q; cr_v3=yr0_q; end 3'd1: begin cl_v3=yl1_q; cr_v3=yr1_q; end 3'd2: begin cl_v3=yl2_q; cr_v3=yr2_q; end 3'd3: begin cl_v3=yl3_q; cr_v3=yr3_q; end default: begin cl_v3=yl4_q; cr_v3=yr4_q; end endcase
+                    case (s4) 3'd0: begin cl_v4=yl0_q; cr_v4=yr0_q; end 3'd1: begin cl_v4=yl1_q; cr_v4=yr1_q; end 3'd2: begin cl_v4=yl2_q; cr_v4=yr2_q; end 3'd3: begin cl_v4=yl3_q; cr_v4=yr3_q; end default: begin cl_v4=yl4_q; cr_v4=yr4_q; end endcase
+                    cl_row_w[0][4] <= cl_v0; cr_row_w[0][4] <= cr_v0;
+                    cl_row_w[1][4] <= cl_v1; cr_row_w[1][4] <= cr_v1;
+                    cl_row_w[2][4] <= cl_v2; cr_row_w[2][4] <= cr_v2;
+                    cl_row_w[3][4] <= cl_v3; cr_row_w[3][4] <= cr_v3;
+                    cl_row_w[4][4] <= cl_v4; cr_row_w[4][4] <= cr_v4;
+                    st <= S_CEN_CALC;
+                end
+
+                S_CEN_CALC: begin
                     cword_l = 16'd0;
                     cword_r = 16'd0;
-                    if (cur_y >= 10'd4 && x_idx >= 8'd2 && x_idx < W_H - 2) begin
-                        yc_l = rd_yl(sl2, x_idx);
-                        cword_l[0]  = (rd_yl(sl0, x_idx-2) < yc_l);
-                        cword_l[1]  = (rd_yl(sl0, x_idx)   < yc_l);
-                        cword_l[2]  = (rd_yl(sl0, x_idx+2) < yc_l);
-                        cword_l[3]  = (rd_yl(sl1, x_idx-1) < yc_l);
-                        cword_l[4]  = (rd_yl(sl1, x_idx)   < yc_l);
-                        cword_l[5]  = (rd_yl(sl1, x_idx+1) < yc_l);
-                        cword_l[6]  = (rd_yl(sl2, x_idx-2) < yc_l);
-                        cword_l[7]  = (rd_yl(sl2, x_idx-1) < yc_l);
-                        cword_l[8]  = (rd_yl(sl2, x_idx+1) < yc_l);
-                        cword_l[9]  = (rd_yl(sl2, x_idx+2) < yc_l);
-                        cword_l[10] = (rd_yl(sl3, x_idx-1) < yc_l);
-                        cword_l[11] = (rd_yl(sl3, x_idx)   < yc_l);
-                        cword_l[12] = (rd_yl(sl3, x_idx+1) < yc_l);
-                        cword_l[13] = (rd_yl(sl4, x_idx-2) < yc_l);
-                        cword_l[14] = (rd_yl(sl4, x_idx)   < yc_l);
-                        cword_l[15] = (rd_yl(sl4, x_idx+2) < yc_l);
+                    if (cur_y >= 10'd4 && x_idx >= 8'd4) begin
+                        yc_l = cl_row_w[2][2];
+                        cword_l[0]  = (cl_row_w[0][0] < yc_l); cword_l[1]  = (cl_row_w[0][2] < yc_l); cword_l[2]  = (cl_row_w[0][4] < yc_l);
+                        cword_l[3]  = (cl_row_w[1][1] < yc_l); cword_l[4]  = (cl_row_w[1][2] < yc_l); cword_l[5]  = (cl_row_w[1][3] < yc_l);
+                        cword_l[6]  = (cl_row_w[2][0] < yc_l); cword_l[7]  = (cl_row_w[2][1] < yc_l);
+                        cword_l[8]  = (cl_row_w[2][3] < yc_l); cword_l[9]  = (cl_row_w[2][4] < yc_l);
+                        cword_l[10] = (cl_row_w[3][1] < yc_l); cword_l[11] = (cl_row_w[3][2] < yc_l); cword_l[12] = (cl_row_w[3][3] < yc_l);
+                        cword_l[13] = (cl_row_w[4][0] < yc_l); cword_l[14] = (cl_row_w[4][2] < yc_l); cword_l[15] = (cl_row_w[4][4] < yc_l);
 
-                        yc_r = rd_yr(sl2, x_idx);
-                        cword_r[0]  = (rd_yr(sl0, x_idx-2) < yc_r);
-                        cword_r[1]  = (rd_yr(sl0, x_idx)   < yc_r);
-                        cword_r[2]  = (rd_yr(sl0, x_idx+2) < yc_r);
-                        cword_r[3]  = (rd_yr(sl1, x_idx-1) < yc_r);
-                        cword_r[4]  = (rd_yr(sl1, x_idx)   < yc_r);
-                        cword_r[5]  = (rd_yr(sl1, x_idx+1) < yc_r);
-                        cword_r[6]  = (rd_yr(sl2, x_idx-2) < yc_r);
-                        cword_r[7]  = (rd_yr(sl2, x_idx-1) < yc_r);
-                        cword_r[8]  = (rd_yr(sl2, x_idx+1) < yc_r);
-                        cword_r[9]  = (rd_yr(sl2, x_idx+2) < yc_r);
-                        cword_r[10] = (rd_yr(sl3, x_idx-1) < yc_r);
-                        cword_r[11] = (rd_yr(sl3, x_idx)   < yc_r);
-                        cword_r[12] = (rd_yr(sl3, x_idx+1) < yc_r);
-                        cword_r[13] = (rd_yr(sl4, x_idx-2) < yc_r);
-                        cword_r[14] = (rd_yr(sl4, x_idx)   < yc_r);
-                        cword_r[15] = (rd_yr(sl4, x_idx+2) < yc_r);
+                        yc_r = cr_row_w[2][2];
+                        cword_r[0]  = (cr_row_w[0][0] < yc_r); cword_r[1]  = (cr_row_w[0][2] < yc_r); cword_r[2]  = (cr_row_w[0][4] < yc_r);
+                        cword_r[3]  = (cr_row_w[1][1] < yc_r); cword_r[4]  = (cr_row_w[1][2] < yc_r); cword_r[5]  = (cr_row_w[1][3] < yc_r);
+                        cword_r[6]  = (cr_row_w[2][0] < yc_r); cword_r[7]  = (cr_row_w[2][1] < yc_r);
+                        cword_r[8]  = (cr_row_w[2][3] < yc_r); cword_r[9]  = (cr_row_w[2][4] < yc_r);
+                        cword_r[10] = (cr_row_w[3][1] < yc_r); cword_r[11] = (cr_row_w[3][2] < yc_r); cword_r[12] = (cr_row_w[3][3] < yc_r);
+                        cword_r[13] = (cr_row_w[4][0] < yc_r); cword_r[14] = (cr_row_w[4][2] < yc_r); cword_r[15] = (cr_row_w[4][4] < yc_r);
                     end
-
-                    case (sl2)
-                        3'd0: begin cl0[x_idx] <= cword_l; cr0[x_idx] <= cword_r; end
-                        3'd1: begin cl1[x_idx] <= cword_l; cr1[x_idx] <= cword_r; end
-                        3'd2: begin cl2[x_idx] <= cword_l; cr2[x_idx] <= cword_r; end
-                        3'd3: begin cl3[x_idx] <= cword_l; cr3[x_idx] <= cword_r; end
-                        default: begin cl4[x_idx] <= cword_l; cr4[x_idx] <= cword_r; end
-                    endcase
-
+                    if (x_idx >= 8'd2) begin
+                        c_wa  <= x_idx - 8'd2;
+                        cl_wd <= cword_l;
+                        cr_wd <= cword_r;
+                        case (s2)
+                            3'd0: c0_we <= 1'b1;
+                            3'd1: c1_we <= 1'b1;
+                            3'd2: c2_we <= 1'b1;
+                            3'd3: c3_we <= 1'b1;
+                            default: c4_we <= 1'b1;
+                        endcase
+                    end
                     if (x_idx == W_H - 1) begin
-                        x_idx    <= 8'd0;
-                        d_idx    <= 7'd0;
-                        row_addr <= 15'd0;
-                        st       <= S_COST_STEP;
+                        x_idx     <= 8'd0;
+                        d_idx     <= 7'd0;
+                        row_addr  <= 15'd0;
+                        cost_dx   <= 3'd0;
+                        s_cen_acc <= 9'd0;
+                        s_gx_acc  <= 9'd0;
+                        st        <= S_COST_ISS;
                     end else begin
                         x_idx <= x_idx + 8'd1;
+                        st    <= S_CEN_ISSUE;
                     end
                 end
 
-                // ---- 流式 1 拍 1 个 (x, d) 构建 5x5 Census + 3x3 x-Sobel 代价行 ----
-                S_COST_STEP: begin
-                    if (cur_y < 10'd4) begin
-                        cost_row[row_addr] <= (d_idx > x_idx) ? 7'd127 : 7'd64;
-                    end else if (d_idx > x_idx) begin
-                        cost_row[row_addr] <= 7'd127;
+                // ---- 流式 5 拍水平累加构建 5x5 Census + 3x3 x-Sobel 代价 (严格 1R/BSRAM/拍) ----
+                S_COST_ISS: begin
+                    if (cur_y < 10'd4 || d_idx > x_idx) begin
+                        cost_we <= 1'b1;
+                        cost_wa <= row_addr;
+                        cost_wd <= (d_idx > x_idx) ? 7'd127 : 7'd64;
+                        st      <= S_COST_WR;
                     end else begin
-                        s_cen = 9'd0;
-                        for (dy = -2; dy <= 2; dy = dy + 1) begin
-                            sc_s = wrap5({1'b0, ymod5} + (dy + 5));
-                            for (dx = -2; dx <= 2; dx = dx + 1) begin
-                                if ((x_idx + dx >= 0) && (x_idx + dx < W_H) &&
-                                    (x_idx - d_idx + dx >= 0) && (x_idx - d_idx + dx < W_H)) begin
-                                    s_cen = s_cen + {4'd0, popcnt16(
-                                        rd_cl(sc_s, x_idx + dx) ^ rd_cr(sc_s, x_idx - d_idx + dx)
-                                    )};
-                                end
-                            end
-                        end
-                        cen_c = (s_cen[8:2] > 7'd90) ? 7'd90 : s_cen[8:2];
+                        sdx = $signed({2'b0, x_idx}) + $signed({7'b0, cost_dx}) - 10'sd2;
+                        if (sdx < 0)             cl_ra <= 8'd0;
+                        else if (sdx >= W_H)     cl_ra <= W_H - 1;
+                        else                     cl_ra <= sdx[7:0];
+                        sdx = $signed({2'b0, x_idx}) - $signed({3'b0, d_idx}) + $signed({7'b0, cost_dx}) - 10'sd2;
+                        if (sdx < 0)             cr_ra <= 8'd0;
+                        else if (sdx >= W_H)     cr_ra <= W_H - 1;
+                        else                     cr_ra <= sdx[7:0];
 
-                        s_gx = 9'd0;
-                        for (dy = -1; dy <= 1; dy = dy + 1) begin
-                            g0 = wrap3({1'b0, ymod3} + (dy + 3));
-                            for (dx = -1; dx <= 1; dx = dx + 1) begin
-                                if ((x_idx + dx >= 0) && (x_idx + dx < W_H) &&
-                                    (x_idx - d_idx + dx >= 0) && (x_idx - d_idx + dx < W_H)) begin
-                                    s_gx = s_gx + {3'd0, abs6_diff(
-                                        rd_gxl(g0, x_idx + dx), rd_gxr(g0, x_idx - d_idx + dx)
-                                    )};
-                                end
-                            end
-                        end
-                        ad_c = (s_gx[8:2] > 7'd36) ? 7'd36 : s_gx[8:2];
-                        cost_row[row_addr] <= (cen_c + ad_c > 7'd127) ? 7'd127 : (cen_c + ad_c);
+                        gxl_ra <= (x_idx + cost_dx >= 8'd2 && x_idx + cost_dx < W_H + 2) ? (x_idx + cost_dx - 8'd2) : 8'd0;
+                        gxr_ra <= (x_idx - d_idx + cost_dx >= 8'd2 && x_idx - d_idx + cost_dx < W_H + 2) ? (x_idx - d_idx + cost_dx - 8'd2) : 8'd0;
+                        st     <= S_COST_ACC;
                     end
+                end
 
+                S_COST_ACC: begin
+                    add_cen = 9'd0;
+                    add_gx  = 9'd0;
+                    // 仅对合法范围内像素累加
+                    if ((x_idx + cost_dx >= 8'd2) && (x_idx + cost_dx < W_H + 2) &&
+                        (x_idx - d_idx + cost_dx >= 8'd2) && (x_idx - d_idx + cost_dx < W_H + 2)) begin
+                        add_cen = {4'd0, popcnt16(cl0_q ^ cr0_q)} +
+                                  {4'd0, popcnt16(cl1_q ^ cr1_q)} +
+                                  {4'd0, popcnt16(cl2_q ^ cr2_q)} +
+                                  {4'd0, popcnt16(cl3_q ^ cr3_q)} +
+                                  {4'd0, popcnt16(cl4_q ^ cr4_q)};
+                        if (cost_dx >= 3'd1 && cost_dx <= 3'd3) begin
+                            add_gx = {3'd0, abs6_diff(gxl0_q, gxr0_q)} +
+                                     {3'd0, abs6_diff(gxl1_q, gxr1_q)} +
+                                     {3'd0, abs6_diff(gxl2_q, gxr2_q)};
+                        end
+                    end
+                    if (cost_dx == 3'd4) begin
+                        cen_c = (((s_cen_acc + add_cen) >> 2) > 9'd90) ? 7'd90 : ((s_cen_acc + add_cen) >> 2);
+                        ad_c  = (((s_gx_acc  + add_gx)  >> 2) > 9'd36) ? 7'd36 : ((s_gx_acc  + add_gx)  >> 2);
+                        cost_we <= 1'b1;
+                        cost_wa <= row_addr;
+                        cost_wd <= (cen_c + ad_c > 7'd127) ? 7'd127 : (cen_c + ad_c);
+                        cost_dx   <= 3'd0;
+                        s_cen_acc <= 9'd0;
+                        s_gx_acc  <= 9'd0;
+                        st        <= S_COST_WR;
+                    end else begin
+                        s_cen_acc <= s_cen_acc + add_cen;
+                        s_gx_acc  <= s_gx_acc  + add_gx;
+                        cost_dx   <= cost_dx + 3'd1;
+                        st        <= S_COST_ISS;
+                    end
+                end
+
+                S_COST_WR: begin
                     row_addr <= row_addr + 15'd1;
                     if (d_idx == MAX_DISP_H) begin
                         d_idx <= 7'd0;
@@ -655,291 +840,388 @@ module stereo_core_v2 #(
                             x_idx       <= 8'd0;
                             row_addr    <= 15'd0;
                             lh_ping     <= 1'b0;
-                            min_h_prev  <= 8'd0;
-                            min_h_next  <= 8'd255;
-                            min_v_next  <= 8'd255;
-                            min_dl_next <= 8'd255;
-                            min_dr_next <= 8'd255;
-                            p2_h_r      <= SGM_P2_FLAT;
-                            p2_v_r      <= SGM_P2_FLAT;
-                            p2_dl_r     <= SGM_P2_FLAT;
-                            p2_dr_r     <= SGM_P2_FLAT;
-                            st          <= S_SGM_FWD;
+                            min_h_prev  <= 8'd0;   min_h_next  <= 8'd255;
+                            min_v_next  <= 8'd255; min_dl_next <= 8'd255; min_dr_next <= 8'd255;
+                            st          <= S_FWD_HDR;
                         end else begin
                             x_idx <= x_idx + 8'd1;
+                            st    <= S_COST_ISS;
                         end
                     end else begin
                         d_idx <= d_idx + 7'd1;
+                        st    <= S_COST_ISS;
                     end
                 end
 
-                // ---- 流式 1 拍 1 个 (x, d)：前向 4 路径 SGM (L->R, T->B, TL->BR, TR->BL) ----
-                S_SGM_FWD: begin
-                    // 像素首拍锁存边缘自适应 P2
-                    if (d_idx == 7'd0) begin
-                        yl_c_r = cur_yl_row[x_idx];
-                        p2_h_r  <= (x_idx > 0 && abs8_diff(yl_c_r, cur_yl_row[x_idx-1]) >= EDGE_THR) ? SGM_P2_EDGE : SGM_P2_FLAT;
-                        p2_v_r  <= (cur_y > 0 && abs8_diff(yl_c_r, prev_yl_row[x_idx]) >= EDGE_THR)  ? SGM_P2_EDGE : SGM_P2_FLAT;
-                        p2_dl_r <= (cur_y > 0 && x_idx > 0 && abs8_diff(yl_c_r, prev_yl_row[x_idx-1]) >= EDGE_THR) ? SGM_P2_EDGE : SGM_P2_FLAT;
-                        p2_dr_r <= (cur_y > 0 && x_idx < W_H - 1 && abs8_diff(yl_c_r, prev_yl_row[x_idx+1]) >= EDGE_THR) ? SGM_P2_EDGE : SGM_P2_FLAT;
-                    end
+                // ---- 前向 4 路径 SGM (读取边缘亮度与上一行 min_*，严格 1R/BSRAM) ----
+                S_FWD_HDR: begin
+                    cyl_ra <= x_idx;
+                    pyl_ra <= x_idx;
+                    mv_ra  <= x_idx;
+                    mdl_ra <= (x_idx > 0) ? (x_idx - 8'd1) : 8'd0;
+                    mdr_ra <= (x_idx < W_H - 1) ? (x_idx + 8'd1) : (W_H - 1);
+                    st     <= S_FWD_HDR2;
+                end
 
-                    ci_v = {1'b0, cost_row[row_addr]};
-                    if (x_idx == 8'd0) begin
-                        lh_n = ci_v;
-                    end else begin
-                        p_l   = lh_ping ? lh_b[d_idx] : lh_a[d_idx];
-                        p_lm1 = (d_idx > 0) ? (lh_ping ? lh_b[d_idx-1] : lh_a[d_idx-1]) : 8'd255;
-                        p_lp1 = (d_idx < MAX_DISP_H) ? (lh_ping ? lh_b[d_idx+1] : lh_a[d_idx+1]) : 8'd255;
-                        lh_n  = sgm_update(ci_v, p_l, p_lm1, p_lp1, min_h_prev, p2_h_r);
-                    end
+                S_FWD_HDR2: begin
+                    yl_c_r     <= cyl_q;
+                    min_v_cur  <= mv_q;
+                    min_dl_cur <= mdl_q;
+                    min_dr_cur <= mdr_q;
+                    p2_v_r     <= (cur_y > 0 && abs8_diff(cyl_q, pyl_q) >= EDGE_THR) ? SGM_P2_EDGE : SGM_P2_FLAT;
+                    p2_h_r     <= (x_idx > 0 && abs8_diff(cyl_q, yl_m1_r) >= EDGE_THR) ? SGM_P2_EDGE : SGM_P2_FLAT;
+                    p2_dl_r    <= (cur_y > 0 && x_idx > 0) ? SGM_P2_FLAT : SGM_P2_FLAT;
+                    p2_dr_r    <= (cur_y > 0 && x_idx < W_H - 1) ? SGM_P2_FLAT : SGM_P2_FLAT;
+                    // 预取 d=0（同步 BSRAM 需 1 拍地址寄存 + 1 拍数据寄存）
+                    cost_ra <= row_addr;
+                    lh_ra   <= 7'd0;
+                    lv_ra   <= row_addr;
+                    ldl_ra  <= (x_idx > 0) ? (row_addr - D_CNT) : 15'd0;
+                    ldr_ra  <= (x_idx < W_H - 1) ? (row_addr + D_CNT) : 15'd0;
+                    d_idx   <= 7'd0;
+                    st      <= S_FWD_WAIT;
+                end
 
+                S_FWD_WAIT: begin
+                    // 预取 d=1；d=0 读出数据将在下一拍 (S_FWD_PRE) 锁存就绪
+                    cost_ra <= row_addr + 15'd1;
+                    lh_ra   <= 7'd1;
+                    lv_ra   <= row_addr + 15'd1;
+                    ldl_ra  <= (x_idx > 0) ? (row_addr - D_CNT + 15'd1) : 15'd0;
+                    ldr_ra  <= (x_idx < W_H - 1) ? (row_addr + D_CNT + 15'd1) : 15'd0;
+                    st      <= S_FWD_PRE;
+                end
+
+                S_FWD_PRE: begin
+                    // 锁存 d=0，同时预取 d=2
+                    lh_m1 <= 8'd255; lh_c <= lh_ping ? lhb_q : lha_q;
+                    lv_m1 <= 8'd255; lv_c <= lv_q;
+                    dl_m1 <= 8'd255; dl_c <= ldl_q;
+                    dr_m1 <= 8'd255; dr_c <= ldr_q;
+                    cost_c_r <= cost_q;
+
+                    cost_ra <= row_addr + 15'd2;
+                    lh_ra   <= 7'd2;
+                    lv_ra   <= row_addr + 15'd2;
+                    ldl_ra  <= (x_idx > 0) ? (row_addr - D_CNT + 15'd2) : 15'd0;
+                    ldr_ra  <= (x_idx < W_H - 1) ? (row_addr + D_CNT + 15'd2) : 15'd0;
+                    st      <= S_FWD_STEP;
+                end
+
+                S_FWD_STEP: begin
+                    lh_p1 = (d_idx < MAX_DISP_H) ? (lh_ping ? lhb_q : lha_q) : 8'd255;
+                    lv_p1 = (d_idx < MAX_DISP_H) ? lv_q : 8'd255;
+                    dl_p1 = (d_idx < MAX_DISP_H) ? ldl_q : 8'd255;
+                    dr_p1 = (d_idx < MAX_DISP_H) ? ldr_q : 8'd255;
+
+                    lh_n = (x_idx == 8'd0) ? {1'b0, cost_c_r}
+                                           : sgm_update({1'b0, cost_c_r}, lh_c, lh_m1, lh_p1, min_h_prev, p2_h_r);
                     if (cur_y <= 10'd4) begin
-                        lv_n  = ci_v;
-                        ldl_n = ci_v;
-                        ldr_n = ci_v;
+                        lv_n  = {1'b0, cost_c_r};
+                        ldl_n = {1'b0, cost_c_r};
+                        ldr_n = {1'b0, cost_c_r};
                     end else begin
-                        pv   = lv_buf[row_addr];
-                        pvm1 = (d_idx > 0) ? lv_buf[row_addr - 1] : 8'd255;
-                        pvp1 = (d_idx < MAX_DISP_H) ? lv_buf[row_addr + 1] : 8'd255;
-                        lv_n = sgm_update(ci_v, pv, pvm1, pvp1, min_v_row[x_idx], p2_v_r);
-
-                        if (x_idx > 0) begin
-                            pdl   = ldl_buf[row_addr - D_CNT];
-                            pdlm1 = (d_idx > 0) ? ldl_buf[row_addr - D_CNT - 1] : 8'd255;
-                            pdlp1 = (d_idx < MAX_DISP_H) ? ldl_buf[row_addr - D_CNT + 1] : 8'd255;
-                            ldl_n = sgm_update(ci_v, pdl, pdlm1, pdlp1, min_dl_row[x_idx - 1], p2_dl_r);
-                        end else begin
-                            ldl_n = ci_v;
-                        end
-
-                        if (x_idx < W_H - 1) begin
-                            pdr   = ldr_buf[row_addr + D_CNT];
-                            pdrm1 = (d_idx > 0) ? ldr_buf[row_addr + D_CNT - 1] : 8'd255;
-                            pdrp1 = (d_idx < MAX_DISP_H) ? ldr_buf[row_addr + D_CNT + 1] : 8'd255;
-                            ldr_n = sgm_update(ci_v, pdr, pdrm1, pdrp1, min_dr_row[x_idx + 1], p2_dr_r);
-                        end else begin
-                            ldr_n = ci_v;
-                        end
+                        lv_n  = sgm_update({1'b0, cost_c_r}, lv_c, lv_m1, lv_p1, min_v_cur, p2_v_r);
+                        ldl_n = (x_idx > 0) ? sgm_update({1'b0, cost_c_r}, dl_c, dl_m1, dl_p1, min_dl_cur, p2_dl_r)
+                                            : {1'b0, cost_c_r};
+                        ldr_n = (x_idx < W_H - 1) ? sgm_update({1'b0, cost_c_r}, dr_c, dr_m1, dr_p1, min_dr_cur, p2_dr_r)
+                                                  : {1'b0, cost_c_r};
                     end
 
-                    if (lh_ping) lh_a[d_idx] <= lh_n;
-                    else         lh_b[d_idx] <= lh_n;
-
-                    lv_buf[row_addr]  <= lv_n;
-                    ldl_buf[row_addr] <= ldl_n;
-                    ldr_buf[row_addr] <= ldr_n;
-                    s4_row[row_addr]  <= {2'b0, lh_n} + {2'b0, lv_n} + {2'b0, ldl_n} + {2'b0, ldr_n};
+                    lh_wa <= d_idx; lh_wd <= lh_n;
+                    if (lh_ping) lha_we <= 1'b1; else lhb_we <= 1'b1;
+                    lv_wa  <= row_addr + d_idx; lv_wd  <= lv_n;  lv_we  <= 1'b1;
+                    ldl_wa <= row_addr + d_idx; ldl_wd <= ldl_n; ldl_we <= 1'b1;
+                    ldr_wa <= row_addr + d_idx; ldr_wd <= ldr_n; ldr_we <= 1'b1;
+                    s4_wa  <= row_addr + d_idx;
+                    s4_wd  <= {2'b0, lh_n} + {2'b0, lv_n} + {2'b0, ldl_n} + {2'b0, ldr_n};
+                    s4_we  <= 1'b1;
 
                     if (lh_n  < min_h_next)  min_h_next  <= lh_n;
                     if (lv_n  < min_v_next)  min_v_next  <= lv_n;
                     if (ldl_n < min_dl_next) min_dl_next <= ldl_n;
                     if (ldr_n < min_dr_next) min_dr_next <= ldr_n;
 
+                    // 移位 3-tap & 预取 d+2
+                    lh_m1 <= lh_c; lh_c <= lh_p1;
+                    lv_m1 <= lv_c; lv_c <= lv_p1;
+                    dl_m1 <= dl_c; dl_c <= dl_p1;
+                    dr_m1 <= dr_c; dr_c <= dr_p1;
+                    cost_c_r <= cost_q;
+
                     if (d_idx == MAX_DISP_H) begin
-                        d_idx <= 7'd0;
-                        st    <= S_SGM_FWD_E;
+                        st <= S_FWD_END;
                     end else begin
-                        d_idx    <= d_idx + 7'd1;
-                        row_addr <= row_addr + 15'd1;
+                        cost_ra <= (d_idx + 3 <= MAX_DISP_H) ? (row_addr + d_idx + 15'd3) : (row_addr + MAX_DISP_H);
+                        lh_ra   <= (d_idx + 3 <= MAX_DISP_H) ? (d_idx + 7'd3) : MAX_DISP_H;
+                        lv_ra   <= (d_idx + 3 <= MAX_DISP_H) ? (row_addr + d_idx + 15'd3) : (row_addr + MAX_DISP_H);
+                        ldl_ra  <= (x_idx > 0) ? ((d_idx + 3 <= MAX_DISP_H) ? (row_addr - D_CNT + d_idx + 15'd3) : (row_addr - D_CNT + MAX_DISP_H)) : 15'd0;
+                        ldr_ra  <= (x_idx < W_H - 1) ? ((d_idx + 3 <= MAX_DISP_H) ? (row_addr + D_CNT + d_idx + 15'd3) : (row_addr + D_CNT + MAX_DISP_H)) : 15'd0;
+                        d_idx   <= d_idx + 7'd1;
                     end
                 end
 
-                S_SGM_FWD_E: begin
-                    min_v_row[x_idx]  <= min_v_next;
-                    min_dl_row[x_idx] <= min_dl_next;
-                    min_dr_row[x_idx] <= min_dr_next;
-                    min_h_prev        <= min_h_next;
-                    min_h_next        <= 8'd255;
-                    min_v_next        <= 8'd255;
-                    min_dl_next       <= 8'd255;
-                    min_dr_next       <= 8'd255;
-                    lh_ping           <= ~lh_ping;
-
+                S_FWD_END: begin
+                    yl_m1_r <= yl_c_r;
+                    mv_wa <= x_idx; mv_wd <= min_v_next;  mv_we <= 1'b1;
+                    mdl_wa<= x_idx; mdl_wd<= min_dl_next; mdl_we<= 1'b1;
+                    mdr_wa<= x_idx; mdr_wd<= min_dr_next; mdr_we<= 1'b1;
+                    min_h_prev  <= min_h_next;
+                    min_h_next  <= 8'd255;
+                    min_v_next  <= 8'd255;
+                    min_dl_next <= 8'd255;
+                    min_dr_next <= 8'd255;
+                    lh_ping     <= ~lh_ping;
+                    d_idx       <= 7'd0;
                     if (x_idx == W_H - 1) begin
                         x_idx <= 8'd0;
-                        st    <= S_SGM_BWD_S; // 复用 1 轮 W_H 拍初始化右目表
+                        st    <= S_BWD_CLR;
                     end else begin
                         x_idx    <= x_idx + 8'd1;
-                        row_addr <= row_addr + 15'd1;
-                        st       <= S_SGM_FWD;
+                        row_addr <= row_addr + D_CNT;
+                        st       <= S_FWD_HDR;
                     end
                 end
 
-                // ---- 初始化右目最佳表 (W_H 拍) ----
-                S_SGM_BWD_S: begin
-                    min_cost_r[x_idx] <= 11'd2047;
-                    best_d_r[x_idx]   <= 7'd0;
-                    d_l_row[x_idx]    <= 7'd0;
+                // ---- 初始化右目表 (W_H 拍) ----
+                S_BWD_CLR: begin
+                    mcr_wa <= x_idx; mcr_wd <= 11'd2047; mcr_we <= 1'b1;
+                    bdr_wa <= x_idx; bdr_wd <= 7'd0;     bdr_we <= 1'b1;
+                    dlr_wa <= x_idx; dlr_wd <= 7'd0;     dlr_we <= 1'b1;
                     if (x_idx == W_H - 1) begin
                         x_idx       <= W_H - 1;
-                        d_idx       <= 7'd0;
                         row_addr    <= ROW_SIZE - D_CNT;
                         lhr_ping    <= 1'b0;
                         min_hr_prev <= 8'd0;
                         min_hr_next <= 8'd255;
-                        best_c_l    <= 11'd2047;
-                        sec_c_l     <= 11'd2047;
-                        best_d_l    <= 7'd0;
-                        st          <= S_SGM_BWD;
+                        yl_m1_r     <= 8'd0;
+                        st          <= S_BWD_HDR;
                     end else begin
                         x_idx <= x_idx + 8'd1;
                     end
                 end
 
-                // ---- 第 5 路径 (R->L) + 左目 WTA + 单遍更新右目最佳表 ----
-                S_SGM_BWD: begin
-                    if (d_idx == 7'd0) begin
-                        yl_c_r = cur_yl_row[x_idx];
-                        p2_hr_r <= (x_idx < W_H - 1 && abs8_diff(yl_c_r, cur_yl_row[x_idx+1]) >= EDGE_THR) ? SGM_P2_EDGE : SGM_P2_FLAT;
-                    end
+                // ---- 第 5 路径 (R->L) + 左目 WTA + 单遍更新右目表 ----
+                S_BWD_HDR: begin
+                    cyl_ra <= x_idx;
+                    st     <= S_BWD_HDR2;
+                end
 
-                    ci_v = {1'b0, cost_row[row_addr + d_idx]};
-                    if (x_idx == W_H - 1) begin
-                        lhr_n = ci_v;
-                    end else begin
-                        p_l   = lhr_ping ? lhr_b[d_idx] : lhr_a[d_idx];
-                        p_lm1 = (d_idx > 0) ? (lhr_ping ? lhr_b[d_idx-1] : lhr_a[d_idx-1]) : 8'd255;
-                        p_lp1 = (d_idx < MAX_DISP_H) ? (lhr_ping ? lhr_b[d_idx+1] : lhr_a[d_idx+1]) : 8'd255;
-                        lhr_n = sgm_update(ci_v, p_l, p_lm1, p_lp1, min_hr_prev, p2_hr_r);
-                    end
+                S_BWD_HDR2: begin
+                    yl_c_r   <= cyl_q;
+                    p2_hr_r  <= (x_idx < W_H - 1 && abs8_diff(cyl_q, yl_m1_r) >= EDGE_THR) ? SGM_P2_EDGE : SGM_P2_FLAT;
+                    best_c_l <= 11'd2047;
+                    sec_c_l  <= 11'd2047;
+                    best_d_l <= 7'd0;
+                    cost_ra  <= row_addr;
+                    s4_ra    <= row_addr;
+                    lhr_ra   <= 7'd0;
+                    d_idx    <= 7'd0;
+                    st       <= S_BWD_WAIT;
+                end
 
-                    if (lhr_ping) lhr_a[d_idx] <= lhr_n;
-                    else          lhr_b[d_idx] <= lhr_n;
+                S_BWD_WAIT: begin
+                    // d=0 正在读出，本拍先发 d=1 地址
+                    cost_ra  <= row_addr + 15'd1;
+                    s4_ra    <= row_addr + 15'd1;
+                    lhr_ra   <= 7'd1;
+                    st       <= S_BWD_PRE;
+                end
+
+                S_BWD_PRE: begin
+                    // 本拍锁存 d=0 数据（同时 BSRAM 已输出 d=1 到 *_q 下一拍生效）
+                    lhr_m1   <= 8'd255;
+                    lhr_c    <= lhr_ping ? lhrb_q : lhra_q;
+                    cost_c_r <= cost_q;
+                    s4_c_r   <= s4_q;
+                    st       <= S_BWD_STEP;
+                end
+
+                S_BWD_STEP: begin
+                    lhr_p1 = (d_idx < MAX_DISP_H) ? (lhr_ping ? lhrb_q : lhra_q) : 8'd255;
+                    lhr_n  = (x_idx == W_H - 1) ? {1'b0, cost_c_r}
+                                                : sgm_update({1'b0, cost_c_r}, lhr_c, lhr_m1, lhr_p1, min_hr_prev, p2_hr_r);
+                    lhr_wa <= d_idx; lhr_wd <= lhr_n;
+                    if (lhr_ping) lhra_we <= 1'b1; else lhrb_we <= 1'b1;
                     if (lhr_n < min_hr_next) min_hr_next <= lhr_n;
 
-                    scost_v = {1'b0, s4_row[row_addr + d_idx]} + {3'b0, lhr_n};
-                    scost_row_tmp[d_idx] <= scost_v;
+                    scost_cur = {1'b0, s4_c_r} + {3'b0, lhr_n};
+                    sct_wa <= d_idx; sct_wd <= scost_cur; sct_we <= 1'b1;
 
                     if (d_idx <= x_idx) begin
-                        if (scost_v < best_c_l) begin
-                            best_c_l <= scost_v;
+                        if (scost_cur < best_c_l) begin
+                            best_c_l <= scost_cur;
                             best_d_l <= d_idx;
                         end
-                        xr_i = x_idx - d_idx;
-                        if (scost_v < min_cost_r[xr_i]) begin
-                            min_cost_r[xr_i] <= scost_v;
-                            best_d_r[xr_i]   <= d_idx;
-                        end
-                    end
-
-                    if (d_idx == MAX_DISP_H) begin
-                        d_idx   <= 7'd0;
-                        sec_c_l <= 11'd2047;
-                        st      <= S_SGM_BWD_E;
+                        // 发起右目当前最小代价读 (下一拍比较更新)
+                        mcr_ra   <= x_idx - d_idx;
+                        bwd_xr_r <= x_idx - d_idx;
+                        cost_ra  <= (d_idx + 2 <= MAX_DISP_H) ? (row_addr + d_idx + 15'd2) : (row_addr + MAX_DISP_H);
+                        s4_ra    <= (d_idx + 2 <= MAX_DISP_H) ? (row_addr + d_idx + 15'd2) : (row_addr + MAX_DISP_H);
+                        lhr_ra   <= (d_idx + 2 <= MAX_DISP_H) ? (d_idx + 7'd2) : MAX_DISP_H;
+                        st       <= S_BWD_RWR;
                     end else begin
-                        d_idx <= d_idx + 7'd1;
-                    end
-                end
-
-                // ---- 第 2 遍短扫 scost_row_tmp (112 拍) 求次优代价与比值唯一性 ----
-                S_SGM_BWD_E: begin
-                    if (d_idx <= x_idx && (d_idx > best_d_l + 7'd1 || best_d_l > d_idx + 7'd1)) begin
-                        if (scost_row_tmp[d_idx] < sec_c_l)
-                            sec_c_l <= scost_row_tmp[d_idx];
-                    end
-
-                    if (d_idx == MAX_DISP_H) begin
-                        uniq_thr = (best_c_l >> UNIQ_SHIFT);
-                        if (uniq_thr < 11'd5) uniq_thr = 11'd5;
-                        if (sec_c_l > best_c_l + uniq_thr)
-                            d_l_row[x_idx] <= (best_d_l == 7'd0) ? 7'd1 : best_d_l;
-                        else
-                            d_l_row[x_idx] <= 7'd0;
-
-                        min_hr_prev <= min_hr_next;
-                        min_hr_next <= 8'd255;
-                        lhr_ping    <= ~lhr_ping;
-                        best_c_l    <= 11'd2047;
-                        sec_c_l     <= 11'd2047;
-                        best_d_l    <= 7'd0;
-                        d_idx       <= 7'd0;
-
-                        if (x_idx == 8'd0) begin
-                            x_idx <= 8'd0;
-                            st    <= S_LRC_CHK;
+                        lhr_m1   <= lhr_c; lhr_c <= lhr_p1;
+                        cost_c_r <= cost_q;
+                        s4_c_r   <= s4_q;
+                        if (d_idx == MAX_DISP_H) begin
+                            d_idx  <= 7'd0;
+                            sct_ra <= 7'd0;
+                            st     <= S_BWD_SEC;
                         end else begin
-                            x_idx    <= x_idx - 8'd1;
-                            row_addr <= row_addr - D_CNT;
-                            st       <= S_SGM_BWD;
+                            cost_ra <= (d_idx + 2 <= MAX_DISP_H) ? (row_addr + d_idx + 15'd2) : (row_addr + MAX_DISP_H);
+                            s4_ra   <= (d_idx + 2 <= MAX_DISP_H) ? (row_addr + d_idx + 15'd2) : (row_addr + MAX_DISP_H);
+                            lhr_ra  <= (d_idx + 2 <= MAX_DISP_H) ? (d_idx + 7'd2) : MAX_DISP_H;
+                            d_idx   <= d_idx + 7'd1;
                         end
-                    end else begin
-                        d_idx <= d_idx + 7'd1;
                     end
                 end
 
-                // ---- 行尾 W_H 拍真 LRC 左右一致性校验（零补洞） ----
-                S_LRC_CHK: begin
-                    prev_yl_row[x_idx] <= cur_yl_row[x_idx];
-                    if (d_l_row[x_idx] != 7'd0 && x_idx >= d_l_row[x_idx]) begin
-                        xr_i = x_idx - d_l_row[x_idx];
-                        if ((d_l_row[x_idx] >= best_d_r[xr_i] ?
-                             d_l_row[x_idx] - best_d_r[xr_i] :
-                             best_d_r[xr_i] - d_l_row[x_idx]) <= LRC_TOL)
-                            med_c = d_l_row[x_idx];
-                        else
-                            med_c = 7'd0;
-                    end else begin
-                        med_c = 7'd0;
+                S_BWD_RWR: begin
+                    // 单拍完成右目最小代价表更新，同时锁存已就绪的 d_idx+1 数据
+                    if (scost_cur < mcr_q) begin
+                        mcr_wa <= bwd_xr_r; mcr_wd <= scost_cur; mcr_we <= 1'b1;
+                        bdr_wa <= bwd_xr_r; bdr_wd <= d_idx;     bdr_we <= 1'b1;
                     end
+                    lhr_m1   <= lhr_c; lhr_c <= lhr_p1;
+                    cost_c_r <= cost_q;
+                    s4_c_r   <= s4_q;
+                    if (d_idx == MAX_DISP_H) begin
+                        d_idx  <= 7'd0;
+                        sct_ra <= 7'd0;
+                        st     <= S_BWD_SEC;
+                    end else begin
+                        d_idx <= d_idx + 7'd1;
+                        st    <= S_BWD_STEP;
+                    end
+                end
 
-                    case (ymod3)
-                        2'd0: dl0[x_idx] <= med_c;
-                        2'd1: dl1[x_idx] <= med_c;
-                        default: dl2[x_idx] <= med_c;
-                    endcase
+                S_BWD_SEC: begin
+                    if (d_idx > 7'd0) begin
+                        if ((d_idx - 7'd1) <= x_idx &&
+                            ((d_idx - 7'd1) > best_d_l + 7'd1 || best_d_l > d_idx)) begin
+                            if (sct_q < sec_c_l) sec_c_l <= sct_q;
+                        end
+                    end
+                    if (d_idx == MAX_DISP_H + 1) begin
+                        st <= S_BWD_END;
+                    end else begin
+                        sct_ra <= (d_idx < MAX_DISP_H) ? (d_idx + 7'd1) : MAX_DISP_H;
+                        d_idx  <= d_idx + 7'd1;
+                    end
+                end
 
-                    if (x_idx == W_H - 1) begin
+                S_BWD_END: begin
+                    uniq_thr = (best_c_l >> UNIQ_SHIFT);
+                    if (uniq_thr < 11'd5) uniq_thr = 11'd5;
+                    dlr_wa <= x_idx;
+                    dlr_wd <= (sec_c_l > best_c_l + uniq_thr) ? ((best_d_l == 7'd0) ? 7'd1 : best_d_l) : 7'd0;
+                    dlr_we <= 1'b1;
+
+                    yl_m1_r     <= yl_c_r;
+                    min_hr_prev <= min_hr_next;
+                    min_hr_next <= 8'd255;
+                    lhr_ping    <= ~lhr_ping;
+                    if (x_idx == 8'd0) begin
                         x_idx <= 8'd0;
-                        st    <= S_MED_STEP;
+                        st    <= S_LRC_ISS;
+                    end else begin
+                        x_idx    <= x_idx - 8'd1;
+                        row_addr <= row_addr - D_CNT;
+                        st       <= S_BWD_HDR;
+                    end
+                end
+
+                // ---- 行尾真 LRC 左右一致性校验（零补洞） ----
+                S_LRC_ISS: begin
+                    cyl_ra <= x_idx;
+                    dlr_ra <= x_idx;
+                    st     <= S_LRC_ISS2;
+                end
+
+                S_LRC_ISS2: begin
+                    pyl_wa <= x_idx; pyl_wd <= cyl_q; pyl_we <= 1'b1;
+                    lrc_dl_r <= dlr_q;
+                    bdr_ra   <= (dlr_q != 7'd0 && x_idx >= dlr_q) ? (x_idx - dlr_q) : 8'd0;
+                    st       <= S_LRC_CAP;
+                end
+
+                S_LRC_CAP: begin
+                    dl_wa <= x_idx;
+                    if (lrc_dl_r != 7'd0 && x_idx >= lrc_dl_r &&
+                        ((lrc_dl_r >= bdr_q ? lrc_dl_r - bdr_q : bdr_q - lrc_dl_r) <= LRC_TOL))
+                        dl_wd <= lrc_dl_r;
+                    else
+                        dl_wd <= 7'd0;
+                    case (ymod3)
+                        2'd0: d0_we <= 1'b1;
+                        2'd1: d1_we <= 1'b1;
+                        default: d2_we <= 1'b1;
+                    endcase
+                    if (x_idx == W_H - 1) begin
+                        x_idx  <= 8'd0;
+                        med_dx <= 2'd0;
+                        st     <= S_MED_ISS;
                     end else begin
                         x_idx <= x_idx + 8'd1;
+                        st    <= S_LRC_ISS;
                     end
                 end
 
-                // ---- 1 像素/拍 非补洞 3x3 掩膜中值 + 5/9 同值门控 ----
-                S_MED_STEP: begin
-                    g0 = wrap3({1'b0, ymod3} + 3'd1);
-                    g1 = wrap3({1'b0, ymod3} + 3'd2);
-                    g2 = ymod3;
-                    med_c = rd_dl(g1, x_idx);
-                    if (med_c == 7'd0 || cur_y < 10'd2 || x_idx == 8'd0 || x_idx == W_H - 1) begin
-                        out_row[x_idx] <= 7'd0;
-                        invalid_cnt    <= invalid_cnt + 20'd1;
+                // ---- 非补洞 3x3 掩膜中值 + 5/9 同值门控 (严格 1R/BSRAM/拍) ----
+                S_MED_ISS: begin
+                    ra_clamp = (x_idx + med_dx == 0) ? 8'd0 :
+                               (x_idx + med_dx >= W_H + 1) ? (W_H - 1) : (x_idx + med_dx - 8'd1);
+                    dl_ra <= ra_clamp;
+                    st    <= S_MED_ACC;
+                end
+
+                S_MED_ACC: begin
+                    case (g0) 2'd0: med_w[med_dx] <= d0_q; 2'd1: med_w[med_dx] <= d1_q; default: med_w[med_dx] <= d2_q; endcase
+                    case (g1) 2'd0: med_w[3+med_dx] <= d0_q; 2'd1: med_w[3+med_dx] <= d1_q; default: med_w[3+med_dx] <= d2_q; endcase
+                    case (g2) 2'd0: med_w[6+med_dx] <= d0_q; 2'd1: med_w[6+med_dx] <= d1_q; default: med_w[6+med_dx] <= d2_q; endcase
+                    if (med_dx == 2'd2) begin
+                        med_dx <= 2'd0;
+                        st     <= S_MED_OUT;
+                    end else begin
+                        med_dx <= med_dx + 2'd1;
+                        st     <= S_MED_ISS;
+                    end
+                end
+
+                S_MED_OUT: begin
+                    med_c_r = med_w[4];
+                    out_wa <= x_idx;
+                    out_we <= 1'b1;
+                    if (med_c_r == 7'd0 || cur_y < 10'd2 || x_idx == 8'd0 || x_idx == W_H - 1) begin
+                        out_wd      <= 7'd0;
+                        invalid_cnt <= invalid_cnt + 20'd1;
                     end else begin
                         mcnt = 4'd0;
-                        for (dy = 0; dy < 3; dy = dy + 1) begin
-                            for (dx = -1; dx <= 1; dx = dx + 1) begin
-                                case (dy)
-                                    0: med_n = rd_dl(g0, x_idx + dx);
-                                    1: med_n = rd_dl(g1, x_idx + dx);
-                                    default: med_n = rd_dl(g2, x_idx + dx);
-                                endcase
-                                if (med_n != 7'd0 &&
-                                    ((med_n >= med_c ? med_n - med_c : med_c - med_n) <= AGREE_DIFF)) begin
-                                    mvals[mcnt] = med_n;
-                                    mcnt = mcnt + 4'd1;
-                                end
+                        for (k = 0; k < 9; k = k + 1) begin
+                            mv_n = med_w[k];
+                            if (mv_n != 7'd0 &&
+                                ((mv_n >= med_c_r ? mv_n - med_c_r : med_c_r - mv_n) <= AGREE_DIFF)) begin
+                                mvals[mcnt] = mv_n;
+                                mcnt = mcnt + 4'd1;
                             end
                         end
                         if (mcnt >= MIN_AGREE) begin
                             for (k = 0; k < 9; k = k + 1) begin
                                 if (k < mcnt) begin
-                                    for (dx = k + 1; dx < 9; dx = dx + 1) begin
-                                        if (dx < mcnt && mvals[dx] < mvals[k]) begin
-                                            mtmp      = mvals[k];
-                                            mvals[k]  = mvals[dx];
-                                            mvals[dx] = mtmp;
+                                    for (j = k + 1; j < 9; j = j + 1) begin
+                                        if (j < mcnt && mvals[j] < mvals[k]) begin
+                                            mtmp = mvals[k]; mvals[k] = mvals[j]; mvals[j] = mtmp;
                                         end
                                     end
                                 end
                             end
-                            out_row[x_idx] <= mvals[mcnt >> 1];
+                            out_wd <= mvals[mcnt >> 1];
                             hist_bin[mvals[mcnt >> 1][6:2]] <= hist_bin[mvals[mcnt >> 1][6:2]] + 16'd1;
                             hist_tot <= hist_tot + 16'd1;
                         end else begin
-                            out_row[x_idx] <= 7'd0;
-                            invalid_cnt    <= invalid_cnt + 20'd1;
+                            out_wd      <= 7'd0;
+                            invalid_cnt <= invalid_cnt + 20'd1;
                         end
                     end
 
@@ -947,15 +1229,21 @@ module stereo_core_v2 #(
                         w_beat <= 5'd0;
                         sub_i  <= 4'd0;
                         out_y  <= (cur_y >= 10'd1) ? (cur_y - 10'd1) : 10'd0;
-                        st     <= S_WR_PACK;
+                        st     <= S_WR_ISS;
                     end else begin
                         x_idx <= x_idx + 8'd1;
+                        st    <= S_MED_ISS;
                     end
                 end
 
-                // ---- 1 像素/拍 打包 RGB565 (zero divider LUT bloat) ----
-                S_WR_PACK: begin
-                    pix_r = disp_to_rgb565(out_row[{w_beat, sub_i[2:0]}], str_lo, str_hi, str_inv_q8, cmap_sel);
+                // ---- 写回 DDR3 (严格 1 拍读 1 像素打包 RGB565) ----
+                S_WR_ISS: begin
+                    out_ra <= {w_beat, sub_i[2:0]};
+                    st     <= S_WR_CAP;
+                end
+
+                S_WR_CAP: begin
+                    pix_r = disp_to_rgb565(out_q, str_lo, str_hi, str_inv_q8, cmap_sel);
                     wpack[sub_i[2:0]*32 +: 16]    <= pix_r;
                     wpack[sub_i[2:0]*32+16 +: 16] <= pix_r;
                     if (sub_i == 4'd7) begin
@@ -963,6 +1251,7 @@ module stereo_core_v2 #(
                         st    <= S_WR_REQ;
                     end else begin
                         sub_i <= sub_i + 4'd1;
+                        st    <= S_WR_ISS;
                     end
                 end
 
@@ -997,11 +1286,11 @@ module stereo_core_v2 #(
                     end else begin
                         w_beat <= w_beat + 5'd1;
                         sub_i  <= 4'd0;
-                        st     <= S_WR_PACK;
+                        st     <= S_WR_ISS;
                     end
                 end
 
-                // ---- 帧尾 32 拍更新 P3..P97 拉伸区间 + 8-bit 定点倒数 (零除法器) ----
+                // ---- 帧尾 32 拍更新 P3..P97 拉伸区间 + 移位倒数 ----
                 S_HIST_FIN: begin
                     if (hbin_i < 6'd32) begin
                         if (h_acc < thr_lo_cnt && h_acc + hist_bin[hbin_i[4:0]] >= thr_lo_cnt)
@@ -1016,7 +1305,6 @@ module stereo_core_v2 #(
                         next_span = next_hi - next_lo;
                         str_lo    <= next_lo;
                         str_hi    <= next_hi;
-                        // 简单 16 级移位倒数估算 (255 / span)
                         if (next_span <= 7'd8)       str_inv_q8 <= 9'd255;
                         else if (next_span <= 7'd12) str_inv_q8 <= 9'd170;
                         else if (next_span <= 7'd16) str_inv_q8 <= 9'd128;
