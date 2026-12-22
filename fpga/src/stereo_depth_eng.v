@@ -23,8 +23,8 @@ module stereo_depth_eng #(
     parameter [9:0] IMG_H      = 10'd480,
     parameter [9:0] LINE_BEATS = 10'd25,
     parameter [6:0] MAX_DISP_H = 7'd111,   // 半分辨最大视差 = 111 -> 全分辨 222 px
-    parameter [8:0] BOX_MAX    = 9'd42,    // 144-bit 3x3 盒式聚合汉明距上限 (39%，边缘更锐利、颗粒度减半)
-    parameter [9:0] UNIQ_MIN   = 10'd24,   // 4 路径总代价次优-最优唯一性裕度 (抑制平坦区条纹)
+    parameter [8:0] BOX_MAX    = 9'd48,    // 144-bit 3x3 盒式聚合汉明距上限 (39%，边缘更锐利、颗粒度减半)
+    parameter [9:0] UNIQ_MIN   = 10'd18,   // 4 路径总代价次优-最优唯一性裕度 (抑制平坦区条纹)
     parameter [7:0] SGM_P1     = 8'd10,     // 斜面视差 ±1 平滑惩罚 (0..72 尺度)
     parameter [7:0] SGM_P2     = 8'd42     // 深度跳变边缘惩罚 (0..72 尺度，保证 L_r <= 100 < 255)
 )(
@@ -354,15 +354,16 @@ module stereo_depth_eng #(
     reg [5:0]  jb_den_r0, jb_den_r1, jb_den_r2;
     reg [14:0] jb_num;
     reg [7:0]  jb_den;
+    reg [3:0]  jb_agree_cnt;
     // 8 周期无 DSP 恢复式除法器 (jb_num / jb_den)
     reg [14:0] div_rem;
     reg [7:0]  div_den;
     reg [6:0]  div_q;
     reg [3:0]  div_cnt;
-    // 16-bin 粗直方图 -> 帧间自适应 P3..P97 拉伸
-    reg [16:0] hist [0:15];
+    // 32-bin 细化直方图 (步长 8 全分辨 px) -> 帧间自适应 P3..P97 拉伸
+    reg [16:0] hist [0:31];
     reg [16:0] valid_cnt_f, hist_cum, hist_lo_thr, hist_hi_thr;
-    reg [3:0]  hist_idx, hist_lo_bin, hist_hi_bin;
+    reg [4:0]  hist_idx, hist_lo_bin, hist_hi_bin;
     reg        hist_lo_got, hist_hi_got;
     reg        adapt_valid;
     reg [6:0]  adapt_lo;
@@ -480,25 +481,46 @@ module stereo_depth_eng #(
     endfunction
 
     function [10:0] scale_q6_lut;
-        input [3:0] span_bins; // 1..15 (每个 bin = 8 px)
+        input [4:0] span_bins; // 1..31 (每个 bin = 4 半分辨 px = 8 全分辨 px)
         begin
-            // 约等于 (255 * 64) / (span_bins * 8) = 2040 / span_bins
+            // (255 * 64) / (span_bins * 4) = 4080 / span_bins
             case (span_bins)
-                4'd0, 4'd1, 4'd2: scale_q6_lut = 11'd1020; // >=16 px 最小跨度，避免平坦噪声放大
-                4'd3:             scale_q6_lut = 11'd680;
-                4'd4:             scale_q6_lut = 11'd510;
-                4'd5:             scale_q6_lut = 11'd408;
-                4'd6:             scale_q6_lut = 11'd340;
-                4'd7:             scale_q6_lut = 11'd291;
-                4'd8:             scale_q6_lut = 11'd255;
-                4'd9:             scale_q6_lut = 11'd227;
-                4'd10:            scale_q6_lut = 11'd204;
-                4'd11:            scale_q6_lut = 11'd185;
-                4'd12:            scale_q6_lut = 11'd170;
-                4'd13:            scale_q6_lut = 11'd157;
-                4'd14:            scale_q6_lut = 11'd146;
-                default:          scale_q6_lut = 11'd136;
+                5'd0, 5'd1, 5'd2, 5'd3: scale_q6_lut = 11'd1020; // >=16 半分辨 px 最小跨度
+                5'd4:  scale_q6_lut = 11'd1020;
+                5'd5:  scale_q6_lut = 11'd816;
+                5'd6:  scale_q6_lut = 11'd680;
+                5'd7:  scale_q6_lut = 11'd583;
+                5'd8:  scale_q6_lut = 11'd510;
+                5'd9:  scale_q6_lut = 11'd453;
+                5'd10: scale_q6_lut = 11'd408;
+                5'd11: scale_q6_lut = 11'd371;
+                5'd12: scale_q6_lut = 11'd340;
+                5'd13: scale_q6_lut = 11'd314;
+                5'd14: scale_q6_lut = 11'd291;
+                5'd15: scale_q6_lut = 11'd272;
+                5'd16: scale_q6_lut = 11'd255;
+                5'd17: scale_q6_lut = 11'd240;
+                5'd18: scale_q6_lut = 11'd227;
+                5'd19: scale_q6_lut = 11'd215;
+                5'd20: scale_q6_lut = 11'd204;
+                5'd22: scale_q6_lut = 11'd185;
+                5'd24: scale_q6_lut = 11'd170;
+                5'd26: scale_q6_lut = 11'd157;
+                5'd28: scale_q6_lut = 11'd146;
+                default: scale_q6_lut = (span_bins < 5'd22) ? 11'd194 :
+                                        (span_bins < 5'd24) ? 11'd177 :
+                                        (span_bins < 5'd26) ? 11'd163 :
+                                        (span_bins < 5'd28) ? 11'd151 : 11'd136;
             endcase
+        end
+    endfunction
+
+    function agree4;
+        input [6:0] a, ref_d;
+        reg [6:0] diff;
+        begin
+            diff = (a >= ref_d) ? (a - ref_d) : (ref_d - a);
+            agree4 = (a != 7'd0) && (ref_d != 7'd0) && (diff <= 7'd4);
         end
     endfunction
 
@@ -774,7 +796,7 @@ module stereo_depth_eng #(
             valid_cnt_f    <= 17'd0;
             yl_wr_data     <= 8'd0;
             la_cur_y       <= 8'd0;
-            for (hi_i = 0; hi_i < 16; hi_i = hi_i + 1) hist[hi_i] <= 17'd0;
+            for (hi_i = 0; hi_i < 32; hi_i = hi_i + 1) hist[hi_i] <= 17'd0;
         end else begin
             done      <= 1'b0;
             line_we_a <= 5'd0;
@@ -812,7 +834,7 @@ module stereo_depth_eng #(
                         inv_sub_cnt <= 12'd0;
                         inv_pct_acc <= 8'd0;
                         valid_cnt_f <= 17'd0;
-                        for (hi_i = 0; hi_i < 16; hi_i = hi_i + 1) hist[hi_i] <= 17'd0;
+                        for (hi_i = 0; hi_i < 32; hi_i = hi_i + 1) hist[hi_i] <= 17'd0;
                         st          <= S_RD_REQ;
                     end
                 end
@@ -1317,18 +1339,19 @@ module stereo_depth_eng #(
                 end
 
                 S_WR_JB1: begin
-                    // Stage 3: 3 行部分和合并
+                    // Stage 3: 3 行部分和合并 + 3x3 邻域一致性计数 (多数派去孤立碎点)
                     jb_num <= jb_num_r0 + jb_num_r1 + jb_num_r2;
                     jb_den <= jb_den_r0 + jb_den_r1 + jb_den_r2;
+                    jb_agree_cnt <= (agree4(jb_d00, jb_med_r) + agree4(jb_d01, jb_med_r) + agree4(jb_d02, jb_med_r)) +
+                                    (agree4(jb_d10, jb_med_r) + agree4(jb_d11, jb_med_r) + agree4(jb_d12, jb_med_r)) +
+                                    (agree4(jb_d20, jb_med_r) + agree4(jb_d21, jb_med_r) + agree4(jb_d22, jb_med_r));
                     st <= S_WR_JB2;
                 end
 
                 S_WR_JB2: begin
                     // Stage 4: 有效性/小空洞补全门控 (大死区保持纯黑，绝不造假深度)
-                    if ((jb_den == 8'd0) ||
-                        ((jb_med_r == 7'd0) && (jb_den < 8'd24)) ||
-                        ((jb_med_r != 7'd0) && (jb_den < 8'd24) &&
-                         (((jb_d11 >= jb_med_r) ? (jb_d11 - jb_med_r) : (jb_med_r - jb_d11)) > 7'd6))) begin
+                    // 忠于原始匹配 + 多数派去噪：无效中心(黑区/黑边)绝不强行填洞，且 3x3 至少 5/9 邻域一致才保留
+                    if ((jb_den == 8'd0) || (jb_d11 == 7'd0) || (jb_med_r == 7'd0) || (jb_agree_cnt < 4'd5)) begin
                         d_out_r <= 7'd0;
                         st      <= S_WR_RGB;
                     end else begin
@@ -1367,7 +1390,7 @@ module stereo_depth_eng #(
                     cmap_v_r    <= disp_to_v8(d_out_r, adapt_valid, adapt_lo, adapt_scale_q6);
                     cmap_zero_r <= (d_out_r == 7'd0);
                     if (d_out_r != 7'd0) begin
-                        hist[d_out_r[6:3]] <= hist[d_out_r[6:3]] + 17'd1;
+                        hist[d_out_r[6:2]] <= hist[d_out_r[6:2]] + 17'd1;
                         valid_cnt_f        <= valid_cnt_f + 17'd1;
                     end
                     st <= S_WR_RGB2;
@@ -1395,12 +1418,12 @@ module stereo_depth_eng #(
                         if (wr_beat == LINE_BEATS[4:0] - 5'd1) begin
                             if (y_out == IMG_H - 10'd1) begin
                                 // 帧尾 16 拍扫描直方图，更新下一帧 P3..P97 自适应色带范围
-                                hist_idx    <= 4'd0;
+                                hist_idx    <= 5'd0;
                                 hist_cum    <= 17'd0;
                                 hist_lo_thr <= (valid_cnt_f >> 5);
                                 hist_hi_thr <= valid_cnt_f - (valid_cnt_f >> 5);
-                                hist_lo_bin <= 4'd0;
-                                hist_hi_bin <= 4'd15;
+                                hist_lo_bin <= 5'd0;
+                                hist_hi_bin <= 5'd31;
                                 hist_lo_got <= 1'b0;
                                 hist_hi_got <= 1'b0;
                                 st          <= S_HIST_SCAN;
@@ -1447,12 +1470,12 @@ module stereo_depth_eng #(
                         hist_hi_got <= 1'b1;
                     end
                     hist_cum <= hist_cum + hist[hist_idx];
-                    if (hist_idx == 4'd15) begin
+                    if (hist_idx == 5'd31) begin
                         if (valid_cnt_f >= 17'd1024) begin
                             adapt_valid    <= 1'b1;
-                            adapt_lo       <= {hist_lo_bin, 3'b000};
+                            adapt_lo       <= {hist_lo_bin, 2'b00};
                             adapt_scale_q6 <= scale_q6_lut((hist_hi_bin > hist_lo_bin) ?
-                                                            (hist_hi_bin - hist_lo_bin) : 4'd2);
+                                                            (hist_hi_bin - hist_lo_bin) : 5'd4);
                         end else begin
                             adapt_valid <= 1'b0;
                         end
@@ -1461,7 +1484,7 @@ module stereo_depth_eng #(
                         busy        <= 1'b0;
                         st          <= S_IDLE;
                     end else begin
-                        hist_idx <= hist_idx + 4'd1;
+                        hist_idx <= hist_idx + 5'd1;
                     end
                 end
 
