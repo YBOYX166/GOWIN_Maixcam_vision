@@ -419,17 +419,25 @@ module top (
     wire signed [4:0]  cal_dy_left, cal_dy_right;
     wire [7:0]         depth_invalid_pct;
 
-    // 1-bit 公平单拍读锁：取消 !proc_busy 硬阻塞，只要当前拍 stereo_rd_req==0
-    // 即可借出 1 拍 (~150ns) 给以太网抓取（避免双目模式下网口被饿死成几秒 1 帧）
+    // 2-bit 无死锁单拍读仲裁：严格按 (bg_rd_ack -> bg_rd_valid) 锁定归属方，
+    // 修复在途读期间 stereo_rd_req 拉低被 eth 抢占导致 rd_valid 丢失、proc_ready 死锁为 0 的问题
+    reg bg_rd_busy;
     reg bg_rd_grant_eth;
     always @(posedge ddr_clk_out or negedge rst_vid_n) begin
         if (!rst_vid_n) begin
+            bg_rd_busy      <= 1'b0;
             bg_rd_grant_eth <= 1'b0;
-        end else if (!bg_rd_grant_eth) begin
-            if (!stereo_rd_req && eth_rd_req)
-                bg_rd_grant_eth <= 1'b1;
+        end else if (bg_rd_busy) begin
+            if (bg_rd_valid) begin
+                bg_rd_busy      <= 1'b0;
+                bg_rd_grant_eth <= 1'b0;
+            end
+        end else if (bg_rd_ack) begin
+            bg_rd_busy <= 1'b1;
         end else begin
-            if (bg_rd_valid)
+            if (eth_rd_req && !stereo_rd_req)
+                bg_rd_grant_eth <= 1'b1;
+            else if (!eth_rd_req)
                 bg_rd_grant_eth <= 1'b0;
         end
     end
