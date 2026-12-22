@@ -232,8 +232,46 @@ def make_rigid_homography(dy_px: float, droll_rad: float) -> np.ndarray:
     ], dtype=np.float64)
 
 
+def refine_disparity_guided(
+    disp: np.ndarray,
+    guide_bgr: np.ndarray,
+    valid: np.ndarray,
+    min_d: float = 0.0,
+    radius: int = 3,
+    sigma_space: float = 2.6,
+    sigma_color: float = 16.0,
+    fill_thresh: float = 0.35,
+) -> np.ndarray:
+    """彩色引导归一化联合双边滤波 + 同色小空洞保边补全（纯 NumPy/OpenCV，无黑边渗漏）"""
+    h, w = disp.shape
+    g = guide_bgr.astype(np.float32)
+    gp = np.pad(g, ((radius, radius), (radius, radius), (0, 0)), mode="edge")
+    dp = np.pad(np.where(valid, disp, 0.0).astype(np.float32), radius, mode="constant", constant_values=0.0)
+    vp = np.pad(valid.astype(np.float32), radius, mode="constant", constant_values=0.0)
+
+    inv_2sc2 = 1.0 / (2.0 * sigma_color * sigma_color)
+    inv_2ss2 = 1.0 / (2.0 * sigma_space * sigma_space)
+    num = np.zeros((h, w), dtype=np.float32)
+    den = np.zeros((h, w), dtype=np.float32)
+    for dy in range(-radius, radius + 1):
+        for dx in range(-radius, radius + 1):
+            ws = math.exp(-(dy * dy + dx * dx) * inv_2ss2)
+            diff = gp[radius + dy:radius + dy + h, radius + dx:radius + dx + w] - g
+            dc2 = diff[:, :, 0] * diff[:, :, 0] + diff[:, :, 1] * diff[:, :, 1] + diff[:, :, 2] * diff[:, :, 2]
+            wt = ws * np.exp(-dc2 * inv_2sc2) * vp[radius + dy:radius + dy + h, radius + dx:radius + dx + w]
+            num += wt * dp[radius + dy:radius + dy + h, radius + dx:radius + dx + w]
+            den += wt
+
+    out = np.full((h, w), float(min_d), dtype=np.float32)
+    keep_valid = valid & (den > 1e-5)
+    fill_hole = (~valid) & (den >= fill_thresh)
+    ok = keep_valid | fill_hole
+    out[ok] = num[ok] / den[ok]
+    return out
+
+
 def compute_fine_sgbm(rect_l: np.ndarray, rect_r: np.ndarray, num_disp: int, block_size: int, uniq: int, speckle: int) -> np.ndarray:
-    """精细 3 通道彩色 8 路径 SGBM-HH + WLS/保边双边滤波（彻底消除块状颗粒感）"""
+    """精细 3 通道彩色 8 路径 SGBM-HH + LRC + 彩色引导联合双边保边滤波（无块状、无黑边渗漏）"""
     bs = max(3, int(block_size) | 1)
     nd = max(16, (int(num_disp) // 16) * 16)
     cn = 3
@@ -252,7 +290,7 @@ def compute_fine_sgbm(rect_l: np.ndarray, rect_r: np.ndarray, num_disp: int, blo
     )
     disp_l16 = sgbm_l.compute(rect_l, rect_r)
 
-    # 若装有 opencv-contrib，直接用标准 WLS 保边滤波；否则做轻量保边双边平滑
+    # 若装有 opencv-contrib，直接用标准 WLS 保边滤波
     if hasattr(cv2, "ximgproc") and hasattr(cv2.ximgproc, "createDisparityWLSFilter"):
         sgbm_r = cv2.ximgproc.createRightMatcher(sgbm_l)
         disp_r16 = sgbm_r.compute(rect_r, rect_l)
@@ -263,7 +301,7 @@ def compute_fine_sgbm(rect_l: np.ndarray, rect_r: np.ndarray, num_disp: int, blo
         disp[disp_l16 <= 0] = 0.0
         return disp
 
-    # 纯 NumPy 左右一致性校验 (LRC)：彻底滤除遮挡区与误匹配噪点，无需 opencv-contrib
+    # 纯 NumPy 左右一致性校验 (LRC) + 彩色引导归一化联合双边滤波（无需 opencv-contrib）
     sgbm_r = cv2.StereoSGBM_create(
         minDisparity=-nd,
         numDisparities=nd,
@@ -286,8 +324,7 @@ def compute_fine_sgbm(rect_l: np.ndarray, rect_r: np.ndarray, num_disp: int, blo
     valid = (disp_l > 0.5) & (np.abs(disp_l - d_check) <= 2.0)
     disp = np.where(valid, disp_l, 0.0).astype(np.float32)
     if valid.any():
-        d_smooth = cv2.bilateralFilter(disp, 5, 3.0, 5.0)
-        disp = np.where(valid, d_smooth, 0.0)
+        disp = refine_disparity_guided(disp, rect_l, valid, min_d=0.0, radius=3, sigma_space=2.6, sigma_color=16.0, fill_thresh=0.35)
     return disp
 
 
@@ -896,7 +933,14 @@ class StereoStudioEngine:
             roi = disp[20:H - 20, min(nd, W - 32):W - 16]
             val_pct = float((roi > 1.0).mean() * 100.0) if roi.size else 0.0
             med_d = float(np.median(roi[roi > 1.0])) if (roi > 1.0).any() else 0.0
-            vis_u8 = np.clip(disp * (255.0 / max(1, nd - 1)), 0, 255).astype(np.uint8)
+            valid_d = disp[disp > 0.5]
+            if valid_d.size >= 64:
+                d_lo = float(np.percentile(valid_d, 2))
+                d_hi = float(np.percentile(valid_d, 98))
+                span = max(8.0, d_hi - d_lo)
+                vis_u8 = np.clip((disp - d_lo) * (255.0 / span), 0, 255).astype(np.uint8)
+            else:
+                vis_u8 = np.clip(disp * (255.0 / max(1, nd - 1)), 0, 255).astype(np.uint8)
             pc_depth = cv2.applyColorMap(vis_u8, cv2.COLORMAP_TURBO)
             pc_depth[disp <= 0.5] = (0, 0, 0)
 

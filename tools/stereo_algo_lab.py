@@ -24,6 +24,7 @@ stereo_algo_lab.py —— 纯上位机双目算法独立验证脚本（先跑通
 import argparse
 import glob
 import json
+import math
 import os
 import socket
 import struct
@@ -146,12 +147,57 @@ def measure_epipolar_and_disparity(img_l: np.ndarray, img_r: np.ndarray):
     )
 
 
-def colorize(disp: np.ndarray, d_min: float, d_max: float) -> np.ndarray:
-    span = max(1.0, d_max - d_min)
-    u8 = np.clip((disp - d_min) * (255.0 / span), 0, 255).astype(np.uint8)
+def colorize(disp: np.ndarray, d_min: float, d_max: float, auto_stretch: bool = True) -> np.ndarray:
+    valid = disp > d_min + 0.5
+    if auto_stretch and valid.sum() >= 64:
+        lo = float(np.percentile(disp[valid], 2))
+        hi = float(np.percentile(disp[valid], 98))
+        span = max(8.0, hi - lo)
+        u8 = np.clip((disp - lo) * (255.0 / span), 0, 255).astype(np.uint8)
+    else:
+        span = max(1.0, d_max - d_min)
+        u8 = np.clip((disp - d_min) * (255.0 / span), 0, 255).astype(np.uint8)
     vis = cv2.applyColorMap(u8, cv2.COLORMAP_TURBO)
-    vis[disp <= d_min + 0.5] = (0, 0, 0)
+    vis[~valid] = (0, 0, 0)
     return vis
+
+
+def refine_disparity_guided(
+    disp: np.ndarray,
+    guide_bgr: np.ndarray,
+    valid: np.ndarray,
+    min_d: float = 0.0,
+    radius: int = 4,
+    sigma_space: float = 3.0,
+    sigma_color: float = 16.0,
+    fill_thresh: float = 0.35,
+) -> np.ndarray:
+    """彩色引导归一化联合双边滤波 + 同色小空洞保边补全"""
+    h, w = disp.shape
+    g = guide_bgr.astype(np.float32)
+    gp = np.pad(g, ((radius, radius), (radius, radius), (0, 0)), mode="edge")
+    dp = np.pad(np.where(valid, disp, 0.0).astype(np.float32), radius, mode="constant", constant_values=0.0)
+    vp = np.pad(valid.astype(np.float32), radius, mode="constant", constant_values=0.0)
+
+    inv_2sc2 = 1.0 / (2.0 * sigma_color * sigma_color)
+    inv_2ss2 = 1.0 / (2.0 * sigma_space * sigma_space)
+    num = np.zeros((h, w), dtype=np.float32)
+    den = np.zeros((h, w), dtype=np.float32)
+    for dy in range(-radius, radius + 1):
+        for dx in range(-radius, radius + 1):
+            ws = math.exp(-(dy * dy + dx * dx) * inv_2ss2)
+            diff = gp[radius + dy:radius + dy + h, radius + dx:radius + dx + w] - g
+            dc2 = diff[:, :, 0] * diff[:, :, 0] + diff[:, :, 1] * diff[:, :, 1] + diff[:, :, 2] * diff[:, :, 2]
+            wt = ws * np.exp(-dc2 * inv_2sc2) * vp[radius + dy:radius + dy + h, radius + dx:radius + dx + w]
+            num += wt * dp[radius + dy:radius + dy + h, radius + dx:radius + dx + w]
+            den += wt
+
+    out = np.full((h, w), float(min_d), dtype=np.float32)
+    keep_valid = valid & (den > 1e-5)
+    fill_hole = (~valid) & (den >= fill_thresh)
+    ok = keep_valid | fill_hole
+    out[ok] = num[ok] / den[ok]
+    return out
 
 
 def run_sgbm_hh_lrc(img_l, img_r, min_d: int, num_d: int, bs: int = 3, uniq: int = 5):
@@ -282,16 +328,21 @@ def main():
         cv2.line(ep_r, (0, y), (W - 1, y), (0, 255, 0), 1)
 
     d_hh, v_hh = run_sgbm_hh_lrc(rect_l, rect_r, min_d, num_d, bs=3, uniq=5)
+    valid_hh = d_hh > min_d + 0.5
+    d_gd = refine_disparity_guided(d_hh, rect_l, valid_hh, min_d=float(min_d), radius=4, sigma_space=3.0, sigma_color=16.0, fill_thresh=0.35)
+    v_gd = float((d_gd > min_d + 0.5).mean() * 100.0)
     d_cn, v_cn = run_census_3x3(rect_l, rect_r, min_d, num_d, uniq=6)
 
-    print(f"[Lab] SGBM-HH+LRC : 有效率={v_hh:.1f}%")
-    print(f"[Lab] Census-3x3  : 有效率={v_cn:.1f}%")
+    print(f"[Lab] SGBM-HH+LRC        : 有效率={v_hh:.1f}%")
+    print(f"[Lab] SGBM-HH+LRC+Guided : 有效率={v_gd:.1f}% (保边去噪+小孔补全)")
+    print(f"[Lab] Census-3x3         : 有效率={v_cn:.1f}%")
 
     row = np.hstack([
         label(ep_l, f"Rect L (dy_rms={stats['dy_rms']:.1f}px)" if stats else "Rect L"),
         label(ep_r, f"Rect R (dx_med={stats['dx_med']:+.0f}px)" if stats else "Rect R"),
-        label(colorize(d_hh, min_d, min_d + num_d), f"SGBM-HH+LRC {v_hh:.1f}% [{min_d}..{min_d+num_d}]"),
-        label(colorize(d_cn, min_d, min_d + num_d), f"Census-3x3 {v_cn:.1f}% [{min_d}..{min_d+num_d}]"),
+        label(colorize(d_hh, min_d, min_d + num_d), f"SGBM-HH+LRC {v_hh:.1f}%"),
+        label(colorize(d_gd, min_d, min_d + num_d), f"Guided+Fill {v_gd:.1f}%"),
+        label(colorize(d_cn, min_d, min_d + num_d), f"Census-3x3 {v_cn:.1f}%"),
     ])
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
     cv2.imwrite(args.out, row)
