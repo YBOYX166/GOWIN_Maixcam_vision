@@ -343,9 +343,11 @@ module stereo_core_v2 #(
         S_CEN_WAIT   = 6'd11,
         S_CEN_CALC   = 6'd12,
         S_COST_ISS   = 6'd13,
+        S_COST_WAIT  = 6'd43,
         S_COST_ACC   = 6'd14,
         S_COST_WR    = 6'd15,
         S_FWD_HDR    = 6'd16,
+        S_FWD_HDR_W  = 6'd44,
         S_FWD_HDR2   = 6'd17,
         S_FWD_WAIT   = 6'd41,
         S_FWD_PRE    = 6'd18,
@@ -353,20 +355,26 @@ module stereo_core_v2 #(
         S_FWD_END    = 6'd20,
         S_BWD_CLR    = 6'd21,
         S_BWD_HDR    = 6'd22,
+        S_BWD_HDR_W  = 6'd45,
         S_BWD_HDR2   = 6'd23,
         S_BWD_WAIT   = 6'd42,
         S_BWD_PRE    = 6'd24,
         S_BWD_STEP   = 6'd25,
+        S_BWD_RWAIT  = 6'd46,
         S_BWD_RWR    = 6'd26,
         S_BWD_SEC    = 6'd27,
         S_BWD_END    = 6'd28,
         S_LRC_ISS    = 6'd29,
+        S_LRC_W1     = 6'd47,
         S_LRC_ISS2   = 6'd30,
+        S_LRC_W2     = 6'd48,
         S_LRC_CAP    = 6'd31,
         S_MED_ISS    = 6'd32,
+        S_MED_WAIT   = 6'd49,
         S_MED_ACC    = 6'd33,
         S_MED_OUT    = 6'd34,
         S_WR_ISS     = 6'd35,
+        S_WR_WAIT    = 6'd50,
         S_WR_CAP     = 6'd36,
         S_WR_REQ     = 6'd37,
         S_WR_ACK     = 6'd38,
@@ -406,8 +414,9 @@ module stereo_core_v2 #(
     reg [7:0]  yl_c_r, yl_m1_r;
     reg [6:0]  cost_c_r;
     reg [9:0]  s4_c_r;
-    reg [10:0] best_c_l, sec_c_l, scost_cur;
+    reg [10:0] best_c_l, sec_c_l, scost_cur, scost_cur_r;
     reg [6:0]  best_d_l, bwd_xr_r;
+    reg [7:0]  lhr_p1_r;
     // LRC
     reg [6:0]  lrc_dl_r;
     // Median 3x3
@@ -702,8 +711,8 @@ module stereo_core_v2 #(
 
                 // ---- 流式 5x5 滑窗计算 16-bit 对称 Census（1 读/拍/行缓存） ----
                 S_CEN_ISSUE: begin
-                    yl_ra <= x_idx;
-                    yr_ra <= x_idx;
+                    yl_ra <= (x_idx < W_H - 1) ? (x_idx + 8'd1) : (W_H - 1);
+                    yr_ra <= (x_idx < W_H - 1) ? (x_idx + 8'd1) : (W_H - 1);
                     st    <= S_CEN_WAIT;
                 end
 
@@ -793,8 +802,12 @@ module stereo_core_v2 #(
 
                         gxl_ra <= (x_idx + cost_dx >= 8'd2 && x_idx + cost_dx < W_H + 2) ? (x_idx + cost_dx - 8'd2) : 8'd0;
                         gxr_ra <= (x_idx - d_idx + cost_dx >= 8'd2 && x_idx - d_idx + cost_dx < W_H + 2) ? (x_idx - d_idx + cost_dx - 8'd2) : 8'd0;
-                        st     <= S_COST_ACC;
+                        st     <= S_COST_WAIT;
                     end
+                end
+
+                S_COST_WAIT: begin
+                    st <= S_COST_ACC;
                 end
 
                 S_COST_ACC: begin
@@ -860,7 +873,11 @@ module stereo_core_v2 #(
                     mv_ra  <= x_idx;
                     mdl_ra <= (x_idx > 0) ? (x_idx - 8'd1) : 8'd0;
                     mdr_ra <= (x_idx < W_H - 1) ? (x_idx + 8'd1) : (W_H - 1);
-                    st     <= S_FWD_HDR2;
+                    st     <= S_FWD_HDR_W;
+                end
+
+                S_FWD_HDR_W: begin
+                    st <= S_FWD_HDR2;
                 end
 
                 S_FWD_HDR2: begin
@@ -1004,7 +1021,11 @@ module stereo_core_v2 #(
                 // ---- 第 5 路径 (R->L) + 左目 WTA + 单遍更新右目表 ----
                 S_BWD_HDR: begin
                     cyl_ra <= x_idx;
-                    st     <= S_BWD_HDR2;
+                    st     <= S_BWD_HDR_W;
+                end
+
+                S_BWD_HDR_W: begin
+                    st <= S_BWD_HDR2;
                 end
 
                 S_BWD_HDR2: begin
@@ -1053,13 +1074,12 @@ module stereo_core_v2 #(
                             best_c_l <= scost_cur;
                             best_d_l <= d_idx;
                         end
-                        // 发起右目当前最小代价读 (下一拍比较更新)
-                        mcr_ra   <= x_idx - d_idx;
-                        bwd_xr_r <= x_idx - d_idx;
-                        cost_ra  <= (d_idx + 2 <= MAX_DISP_H) ? (row_addr + d_idx + 15'd2) : (row_addr + MAX_DISP_H);
-                        s4_ra    <= (d_idx + 2 <= MAX_DISP_H) ? (row_addr + d_idx + 15'd2) : (row_addr + MAX_DISP_H);
-                        lhr_ra   <= (d_idx + 2 <= MAX_DISP_H) ? (d_idx + 7'd2) : MAX_DISP_H;
-                        st       <= S_BWD_RWR;
+                        // 发起右目当前最小代价读（同步 1W1R 需经 S_BWD_RWAIT 等待 1 拍再读 mcr_q）
+                        mcr_ra      <= x_idx - d_idx;
+                        bwd_xr_r    <= x_idx - d_idx;
+                        scost_cur_r <= scost_cur;
+                        lhr_p1_r    <= lhr_p1;
+                        st          <= S_BWD_RWAIT;
                     end else begin
                         lhr_m1   <= lhr_c; lhr_c <= lhr_p1;
                         cost_c_r <= cost_q;
@@ -1077,13 +1097,21 @@ module stereo_core_v2 #(
                     end
                 end
 
+                S_BWD_RWAIT: begin
+                    // 本拍 mcr_ra 已锁存，下拍 mcr_q 就绪；同时预发 d_idx+2 地址
+                    cost_ra <= (d_idx + 2 <= MAX_DISP_H) ? (row_addr + d_idx + 15'd2) : (row_addr + MAX_DISP_H);
+                    s4_ra   <= (d_idx + 2 <= MAX_DISP_H) ? (row_addr + d_idx + 15'd2) : (row_addr + MAX_DISP_H);
+                    lhr_ra  <= (d_idx + 2 <= MAX_DISP_H) ? (d_idx + 7'd2) : MAX_DISP_H;
+                    st      <= S_BWD_RWR;
+                end
+
                 S_BWD_RWR: begin
-                    // 单拍完成右目最小代价表更新，同时锁存已就绪的 d_idx+1 数据
-                    if (scost_cur < mcr_q) begin
-                        mcr_wa <= bwd_xr_r; mcr_wd <= scost_cur; mcr_we <= 1'b1;
-                        bdr_wa <= bwd_xr_r; bdr_wd <= d_idx;     bdr_we <= 1'b1;
+                    // 此时 mcr_q 为精确的 min_cost_r[bwd_xr_r]，cost_q/s4_q/lhr_q 仍为 d_idx+1
+                    if (scost_cur_r < mcr_q) begin
+                        mcr_wa <= bwd_xr_r; mcr_wd <= scost_cur_r; mcr_we <= 1'b1;
+                        bdr_wa <= bwd_xr_r; bdr_wd <= d_idx;       bdr_we <= 1'b1;
                     end
-                    lhr_m1   <= lhr_c; lhr_c <= lhr_p1;
+                    lhr_m1   <= lhr_c; lhr_c <= lhr_p1_r;
                     cost_c_r <= cost_q;
                     s4_c_r   <= s4_q;
                     if (d_idx == MAX_DISP_H) begin
@@ -1136,14 +1164,22 @@ module stereo_core_v2 #(
                 S_LRC_ISS: begin
                     cyl_ra <= x_idx;
                     dlr_ra <= x_idx;
-                    st     <= S_LRC_ISS2;
+                    st     <= S_LRC_W1;
+                end
+
+                S_LRC_W1: begin
+                    st <= S_LRC_ISS2;
                 end
 
                 S_LRC_ISS2: begin
                     pyl_wa <= x_idx; pyl_wd <= cyl_q; pyl_we <= 1'b1;
                     lrc_dl_r <= dlr_q;
                     bdr_ra   <= (dlr_q != 7'd0 && x_idx >= dlr_q) ? (x_idx - dlr_q) : 8'd0;
-                    st       <= S_LRC_CAP;
+                    st       <= S_LRC_W2;
+                end
+
+                S_LRC_W2: begin
+                    st <= S_LRC_CAP;
                 end
 
                 S_LRC_CAP: begin
@@ -1173,7 +1209,11 @@ module stereo_core_v2 #(
                     ra_clamp = (x_idx + med_dx == 0) ? 8'd0 :
                                (x_idx + med_dx >= W_H + 1) ? (W_H - 1) : (x_idx + med_dx - 8'd1);
                     dl_ra <= ra_clamp;
-                    st    <= S_MED_ACC;
+                    st    <= S_MED_WAIT;
+                end
+
+                S_MED_WAIT: begin
+                    st <= S_MED_ACC;
                 end
 
                 S_MED_ACC: begin
@@ -1239,7 +1279,11 @@ module stereo_core_v2 #(
                 // ---- 写回 DDR3 (严格 1 拍读 1 像素打包 RGB565) ----
                 S_WR_ISS: begin
                     out_ra <= {w_beat, sub_i[2:0]};
-                    st     <= S_WR_CAP;
+                    st     <= S_WR_WAIT;
+                end
+
+                S_WR_WAIT: begin
+                    st <= S_WR_CAP;
                 end
 
                 S_WR_CAP: begin

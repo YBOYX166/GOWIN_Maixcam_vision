@@ -54,7 +54,8 @@ module tb_stereo_core_v2;
     reg [28:0] rd_addr_q;
     integer i, y, x, beat, pix_off, seed;
     reg [7:0] base_tex [0:IMG_H*(IMG_W+16)-1];
-    integer nz_tex, z_flat, wr_cnt;
+    integer nz_tex, tex_tot, exact_d4, z_flat, flat_tot, x_cnt, wr_cnt;
+    integer bdr_ok, bdr_tot;
 
     function [15:0] gray_to_565;
         input [7:0] g;
@@ -97,10 +98,25 @@ module tb_stereo_core_v2;
         end
     end
 
+    // 在 y=12 行检查右目最小代价表 best_d_r 与左目 d_l_row 一致性
+    always @(posedge clk) begin
+        if (dut.cur_y == 12 && dut.st == 6'd34 && dut.x_idx == 31) begin
+            bdr_ok  = 0;
+            bdr_tot = 0;
+            for (i = 10; i < 28; i = i + 1) begin
+                bdr_tot = bdr_tot + 1;
+                if (dut.best_d_r[i] == 7'd4 && dut.d_l_row[i + 4] == 7'd4)
+                    bdr_ok = bdr_ok + 1;
+            end
+        end
+    end
+
     initial begin
-        seed = 32'h12345678;
-        wr_cnt = 0;
-        rd_lat = 0;
+        seed    = 32'h12345678;
+        wr_cnt  = 0;
+        rd_lat  = 0;
+        bdr_ok  = 0;
+        bdr_tot = 0;
         // 构造带高纹理区域 + 左侧低纹理白墙的测试双目图
         for (y = 0; y < IMG_H; y = y + 1) begin
             for (x = 0; x < IMG_W + 16; x = x + 1) begin
@@ -132,26 +148,46 @@ module tb_stereo_core_v2;
         wait (done == 1'b1);
         @(posedge clk);
 
-        // 统计高纹理区与纯平死区
-        nz_tex = 0;
-        z_flat = 0;
+        // 严格统计高纹理区 (应 100% 匹配 d==4 -> 0x005f)、纯平死区 (应纯黑 0x0000) 及 X 态
+        nz_tex   = 0;
+        tex_tot  = 0;
+        exact_d4 = 0;
+        z_flat   = 0;
+        flat_tot = 0;
+        x_cnt    = 0;
+        for (y = 0; y < IMG_H; y = y + 1) begin
+            for (x = 0; x < IMG_W; x = x + 1) begin
+                if (^mem_d[y*IMG_W + x] === 1'bx)
+                    x_cnt = x_cnt + 1;
+            end
+        end
         for (y = 6; y < IMG_H - 4; y = y + 1) begin
             for (x = 28; x < IMG_W - 6; x = x + 1) begin
+                tex_tot = tex_tot + 1;
                 if (mem_d[y*IMG_W + x] != 16'h0000 && mem_d[y*IMG_W + x] !== 16'hxxxx)
                     nz_tex = nz_tex + 1;
+                if (mem_d[y*IMG_W + x] == 16'h005f)
+                    exact_d4 = exact_d4 + 1;
             end
-            for (x = 4; x < 16; x = x + 1) begin
+            // x=6..11 (半分辨率 3..5) 完全位于纯平墙体内，无纹理边界遮挡
+            for (x = 6; x < 12; x = x + 1) begin
+                flat_tot = flat_tot + 1;
                 if (mem_d[y*IMG_W + x] == 16'h0000)
                     z_flat = z_flat + 1;
             end
         end
 
-        $display("[TB] DONE! wr_beats=%0d invalid_pct=%0d%% tex_nonzero=%0d flat_black=%0d sample_flat=%04x sample_tex=%04x",
-                 wr_cnt, invalid_pct, nz_tex, z_flat, mem_d[10*IMG_W+10], mem_d[10*IMG_W+40]);
-        if (wr_cnt == IMG_H * LINE_BEATS && nz_tex > 0)
+        $display("[TB] DONE! wr_beats=%0d invalid_pct=%0d%% x_cnt=%0d tex_nz=%0d/%0d exact_d4=%0d/%0d flat_blk=%0d/%0d bdr_match=%0d/%0d",
+                 wr_cnt, invalid_pct, x_cnt, nz_tex, tex_tot, exact_d4, tex_tot, z_flat, flat_tot, bdr_ok, bdr_tot);
+        if (wr_cnt == IMG_H * LINE_BEATS &&
+            x_cnt == 0 &&
+            nz_tex * 10 >= tex_tot * 9 &&
+            exact_d4 * 10 >= tex_tot * 9 &&
+            z_flat * 10 >= flat_tot * 9 &&
+            bdr_ok * 10 >= bdr_tot * 9)
             $display("[TB] PASS");
         else
-            $display("[TB] CHECK NEEDED");
+            $display("[TB] FAIL");
         $finish;
     end
 endmodule
