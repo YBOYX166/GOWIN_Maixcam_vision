@@ -94,6 +94,9 @@ module stereo_depth_eng #(
     (* syn_ramstyle = "block_ram" *) reg [6:0]  dl0        [0:255];    // 1 BSRAM
     (* syn_ramstyle = "block_ram" *) reg [6:0]  dl1        [0:255];    // 1 BSRAM
     (* syn_ramstyle = "block_ram" *) reg [6:0]  dl2        [0:255];    // 1 BSRAM
+    (* syn_ramstyle = "block_ram" *) reg [7:0]  yl0        [0:255];    // 1 BSRAM (引导亮度行缓冲 0)
+    (* syn_ramstyle = "block_ram" *) reg [7:0]  yl1        [0:255];    // 1 BSRAM (引导亮度行缓冲 1)
+    (* syn_ramstyle = "block_ram" *) reg [7:0]  yl2        [0:255];    // 1 BSRAM (引导亮度行缓冲 2)
 
     // BSRAM 端口寄存器（严格单写口 + 单同步读口）
     reg [7:0]  line_rd_addr, line_wr_addr;
@@ -144,6 +147,8 @@ module stereo_depth_eng #(
     reg [2:0]  dl_we;
     reg [6:0]  dl_wr_data;
     reg [6:0]  dl0_q, dl1_q, dl2_q;
+    reg [7:0]  yl_wr_data;
+    reg [7:0]  yl0_q, yl1_q, yl2_q;
 
     always @(posedge clk) begin
         if (line_we_a[0]) la0[line_wr_addr] <= line_wr_data;
@@ -201,12 +206,15 @@ module stereo_depth_eng #(
         mindl_q <= min_dl_row[mindl_raddr];
         mindr_q <= min_dr_row[mindr_raddr];
 
-        if (dl_we[0]) dl0[dl_wr_addr] <= dl_wr_data;
-        if (dl_we[1]) dl1[dl_wr_addr] <= dl_wr_data;
-        if (dl_we[2]) dl2[dl_wr_addr] <= dl_wr_data;
+        if (dl_we[0]) begin dl0[dl_wr_addr] <= dl_wr_data; yl0[dl_wr_addr] <= yl_wr_data; end
+        if (dl_we[1]) begin dl1[dl_wr_addr] <= dl_wr_data; yl1[dl_wr_addr] <= yl_wr_data; end
+        if (dl_we[2]) begin dl2[dl_wr_addr] <= dl_wr_data; yl2[dl_wr_addr] <= yl_wr_data; end
         dl0_q <= dl0[dl_rd_addr];
         dl1_q <= dl1[dl_rd_addr];
         dl2_q <= dl2[dl_rd_addr];
+        yl0_q <= yl0[dl_rd_addr];
+        yl1_q <= yl1[dl_rd_addr];
+        yl2_q <= yl2[dl_rd_addr];
     end
 
     // ---------------- 状态机 ----------------
@@ -229,8 +237,12 @@ module stereo_depth_eng #(
                      S_WR_PRIME    = 5'd16,
                      S_WR_MED      = 5'd17,
                      S_WR_MED2     = 5'd18,
-                     S_WR_RGB      = 5'd19,
-                     S_WR_DDR      = 5'd20;
+                     S_WR_JB1      = 5'd19,
+                     S_WR_JB2      = 5'd20,
+                     S_WR_DIV      = 5'd21,
+                     S_WR_RGB      = 5'd22,
+                     S_WR_DDR      = 5'd23,
+                     S_HIST_SCAN   = 5'd24;
 
     reg [4:0]   st;
     reg [9:0]   y_out, y_load;
@@ -321,6 +333,30 @@ module stereo_depth_eng #(
     reg [6:0]  med_r0_0, med_r0_1, med_r1_0, med_r1_1, med_r2_0, med_r2_1;
     reg [6:0]  med_r0_m, med_r1_m, med_r2_m;
     reg [6:0]  med_prev_valid;
+    // 3x3 引导亮度移位窗 & 联合双边滤波流水线寄存器
+    reg [7:0]  yl_r0_0, yl_r0_1, yl_r1_0, yl_r1_1, yl_r2_0, yl_r2_1;
+    reg [7:0]  la_cur_y;
+    reg [3:0]  jb_w00, jb_w01, jb_w02, jb_w10, jb_w11, jb_w12, jb_w20, jb_w21, jb_w22;
+    reg [6:0]  jb_d00, jb_d01, jb_d02, jb_d10, jb_d11, jb_d12, jb_d20, jb_d21, jb_d22;
+    reg [6:0]  jb_med_r;
+    reg [12:0] jb_num_r0, jb_num_r1, jb_num_r2;
+    reg [5:0]  jb_den_r0, jb_den_r1, jb_den_r2;
+    reg [14:0] jb_num;
+    reg [7:0]  jb_den;
+    // 8 周期无 DSP 恢复式除法器 (jb_num / jb_den)
+    reg [14:0] div_rem;
+    reg [7:0]  div_den;
+    reg [6:0]  div_q;
+    reg [3:0]  div_cnt;
+    // 16-bin 粗直方图 -> 帧间自适应 P3..P97 拉伸
+    reg [16:0] hist [0:15];
+    reg [16:0] valid_cnt_f, hist_cum, hist_lo_thr, hist_hi_thr;
+    reg [3:0]  hist_idx, hist_lo_bin, hist_hi_bin;
+    reg        hist_lo_got, hist_hi_got;
+    reg        adapt_valid;
+    reg [6:0]  adapt_lo;
+    reg [10:0] adapt_scale_q6;
+    integer    hi_i;
     reg [6:0]  d_out_r;
 
     // 统计
@@ -411,6 +447,50 @@ module stereo_depth_eng #(
         end
     endfunction
 
+    function [7:0] abs_diff8;
+        input [7:0] a, b;
+        begin
+            abs_diff8 = (a >= b) ? (a - b) : (b - a);
+        end
+    endfunction
+
+    function [3:0] luma_wt4;
+        input [7:0] dy;
+        input [6:0] d_val;
+        begin
+            if (d_val == 7'd0)      luma_wt4 = 4'd0;
+            else if (dy < 8'd8)     luma_wt4 = 4'd15;
+            else if (dy < 8'd16)    luma_wt4 = 4'd12;
+            else if (dy < 8'd24)    luma_wt4 = 4'd8;
+            else if (dy < 8'd36)    luma_wt4 = 4'd4;
+            else if (dy < 8'd48)    luma_wt4 = 4'd2;
+            else                    luma_wt4 = 4'd0;
+        end
+    endfunction
+
+    function [10:0] scale_q6_lut;
+        input [3:0] span_bins; // 1..15 (每个 bin = 8 px)
+        begin
+            // 约等于 (255 * 64) / (span_bins * 8) = 2040 / span_bins
+            case (span_bins)
+                4'd0, 4'd1, 4'd2: scale_q6_lut = 11'd1020; // >=16 px 最小跨度，避免平坦噪声放大
+                4'd3:             scale_q6_lut = 11'd680;
+                4'd4:             scale_q6_lut = 11'd510;
+                4'd5:             scale_q6_lut = 11'd408;
+                4'd6:             scale_q6_lut = 11'd340;
+                4'd7:             scale_q6_lut = 11'd291;
+                4'd8:             scale_q6_lut = 11'd255;
+                4'd9:             scale_q6_lut = 11'd227;
+                4'd10:            scale_q6_lut = 11'd204;
+                4'd11:            scale_q6_lut = 11'd185;
+                4'd12:            scale_q6_lut = 11'd170;
+                4'd13:            scale_q6_lut = 11'd157;
+                4'd14:            scale_q6_lut = 11'd146;
+                default:          scale_q6_lut = 11'd136;
+            endcase
+        end
+    endfunction
+
     function [8:0] min2_9;
         input [8:0] a, b;
         begin
@@ -419,15 +499,28 @@ module stereo_depth_eng #(
     endfunction
 
     function [15:0] disp_to_rgb565;
-        input [6:0] d;
-        input [1:0] cm;
+        input [6:0]  d;
+        input [1:0]  cm;
+        input        a_valid;
+        input [6:0]  a_lo;
+        input [10:0] a_scale_q6;
         reg [7:0] v, r, g, b;
+        reg [17:0] v_prod;
         begin
             if (d == 7'd0) begin
                 disp_to_rgb565 = 16'h0000;
             end else begin
-                // d in 1..111 (半分辨) -> 近景(10-50cm) 拉伸映射到 0..255
-                v = (d >= 7'd104) ? 8'd255 : ({d, 1'b0} + {2'b00, d[6:1]});
+                // 自适应帧间 P3..P97 拉伸 (未就绪时回退 1..104 -> 0..255)
+                if (a_valid) begin
+                    if (d <= a_lo)
+                        v = 8'd0;
+                    else begin
+                        v_prod = (d - a_lo) * a_scale_q6;
+                        v = (v_prod[17:6] >= 12'd255) ? 8'd255 : v_prod[13:6];
+                    end
+                end else begin
+                    v = (d >= 7'd104) ? 8'd255 : ({d, 1'b0} + {2'b00, d[6:1]});
+                end
                 case (cm)
                     2'd0: begin // Turbo
                         if (v < 8'd64) begin
@@ -538,7 +631,7 @@ module stereo_depth_eng #(
 
     // 16 像素解包辅助
     wire [15:0] upix_word = beat_cap[15:0];
-    wire [15:0] rgb_out_w = disp_to_rgb565(d_out_r, cmap_sel);
+    wire [15:0] rgb_out_w = disp_to_rgb565(d_out_r, cmap_sel, adapt_valid, adapt_lo, adapt_scale_q6);
     wire [7:0]  upix_y    = rgb565_to_y(upix_word);
     wire [8:0]  upix_avg  = {1'b0, lum_even} + {1'b0, upix_y};
 
@@ -603,7 +696,14 @@ module stereo_depth_eng #(
             min_dl_prev <= 8'd0; min_dr_prev <= 8'd0;
             min_h_curr  <= 8'd255; min_v_curr  <= 8'd255;
             min_dl_curr <= 8'd255; min_dr_curr <= 8'd255;
-            min_dl_hold <= 8'd0;
+            min_dl_hold    <= 8'd0;
+            adapt_valid    <= 1'b0;
+            adapt_lo       <= 7'd0;
+            adapt_scale_q6 <= 11'd160;
+            valid_cnt_f    <= 17'd0;
+            yl_wr_data     <= 8'd0;
+            la_cur_y       <= 8'd0;
+            for (hi_i = 0; hi_i < 16; hi_i = hi_i + 1) hist[hi_i] <= 17'd0;
         end else begin
             done      <= 1'b0;
             line_we_a <= 5'd0;
@@ -639,7 +739,9 @@ module stereo_depth_eng #(
                         load_side   <= 1'b0;
                         beat        <= 5'd0;
                         inv_sub_cnt <= 12'd0;
-            inv_pct_acc <= 8'd0;
+                        inv_pct_acc <= 8'd0;
+                        valid_cnt_f <= 17'd0;
+                        for (hi_i = 0; hi_i < 16; hi_i = hi_i + 1) hist[hi_i] <= 17'd0;
                         st          <= S_RD_REQ;
                     end
                 end
@@ -1024,8 +1126,9 @@ module stereo_depth_eng #(
                     end
                     min_dl_hold <= min_dl_curr;
 
-                    // 唯一性 + 400-bit 原始盒式代价双重有效性门控
+                    // 唯一性 + 400-bit 原始盒式代价双重有效性门控 (同步写入引导亮度 yl*)
                     dl_wr_addr <= mx[7:0];
+                    yl_wr_data <= pick5_8(ls2, la0_q, la1_q, la2_q, la3_q, la4_q);
                     if ((best_box <= BOX_MAX) &&
                         (second_cost >= best_cost + UNIQ_MIN)) begin
                         dl_wr_data <= (best_d == 7'd0) ? 7'd1 : best_d;
@@ -1069,20 +1172,41 @@ module stereo_depth_eng #(
                         med_r0_0 <= dl0_q; med_r0_1 <= dl0_q;
                         med_r1_0 <= dl1_q; med_r1_1 <= dl1_q;
                         med_r2_0 <= dl2_q; med_r2_1 <= dl2_q;
+                        yl_r0_0  <= yl0_q; yl_r0_1  <= yl0_q;
+                        yl_r1_0  <= yl1_q; yl_r1_1  <= yl1_q;
+                        yl_r2_0  <= yl2_q; yl_r2_1  <= yl2_q;
                         dl_rd_addr <= 8'd2;
                         st         <= S_WR_MED;
                     end
                 end
 
                 S_WR_MED: begin
-                    // Stage 1: 3 行各自 3 点中值打拍，切断 BSRAM -> 级联中值关键路径
+                    // Stage 1: 锁存 3x3 视差窗 + 3x3 引导亮度窗 + 计算 3 行中值
                     med_r0_m <= m_row0;
                     med_r1_m <= m_row1;
                     med_r2_m <= m_row2;
 
+                    jb_d00 <= med_r0_0; jb_d01 <= med_r0_1; jb_d02 <= dl0_q;
+                    jb_d10 <= med_r1_0; jb_d11 <= med_r1_1; jb_d12 <= dl1_q;
+                    jb_d20 <= med_r2_0; jb_d21 <= med_r2_1; jb_d22 <= dl2_q;
+
+                    // 以中心像素亮度 yl_r1_1 为引导计算 9 点联合双边权重 (无效点 d==0 权重=0)
+                    jb_w00 <= luma_wt4(abs_diff8(yl_r0_0, yl_r1_1), med_r0_0);
+                    jb_w01 <= luma_wt4(abs_diff8(yl_r0_1, yl_r1_1), med_r0_1);
+                    jb_w02 <= luma_wt4(abs_diff8(yl0_q,   yl_r1_1), dl0_q);
+                    jb_w10 <= luma_wt4(abs_diff8(yl_r1_0, yl_r1_1), med_r1_0);
+                    jb_w11 <= (med_r1_1 == 7'd0) ? 4'd0 : 4'd15;
+                    jb_w12 <= luma_wt4(abs_diff8(yl1_q,   yl_r1_1), dl1_q);
+                    jb_w20 <= luma_wt4(abs_diff8(yl_r2_0, yl_r1_1), med_r2_0);
+                    jb_w21 <= luma_wt4(abs_diff8(yl_r2_1, yl_r1_1), med_r2_1);
+                    jb_w22 <= luma_wt4(abs_diff8(yl2_q,   yl_r1_1), dl2_q);
+
                     med_r0_0 <= med_r0_1; med_r0_1 <= dl0_q;
                     med_r1_0 <= med_r1_1; med_r1_1 <= dl1_q;
                     med_r2_0 <= med_r2_1; med_r2_1 <= dl2_q;
+                    yl_r0_0  <= yl_r0_1;  yl_r0_1  <= yl0_q;
+                    yl_r1_0  <= yl_r1_1;  yl_r1_1  <= yl1_q;
+                    yl_r2_0  <= yl_r2_1;  yl_r2_1  <= yl2_q;
 
                     if (wx + 9'd3 < IMG_W_H)
                         dl_rd_addr <= wx[7:0] + 8'd3;
@@ -1093,15 +1217,69 @@ module stereo_depth_eng #(
                 end
 
                 S_WR_MED2: begin
-                    // Stage 2: 3 个行中值再取列中值
-                    d_out_r <= d_out_final;
+                    // Stage 2: 3 行中值取列中值 + 分行累加加权视差 (极浅逻辑层级)
+                    jb_med_r <= m_3x3;
                     if (m_3x3 != 7'd0)
                         med_prev_valid <= m_3x3;
-                    st <= S_WR_RGB;
+                    jb_num_r0 <= (jb_w00 * jb_d00) + (jb_w01 * jb_d01) + (jb_w02 * jb_d02);
+                    jb_num_r1 <= (jb_w10 * jb_d10) + (jb_w11 * jb_d11) + (jb_w12 * jb_d12);
+                    jb_num_r2 <= (jb_w20 * jb_d20) + (jb_w21 * jb_d21) + (jb_w22 * jb_d22);
+                    jb_den_r0 <= jb_w00 + jb_w01 + jb_w02;
+                    jb_den_r1 <= jb_w10 + jb_w11 + jb_w12;
+                    jb_den_r2 <= jb_w20 + jb_w21 + jb_w22;
+                    st <= S_WR_JB1;
+                end
+
+                S_WR_JB1: begin
+                    // Stage 3: 3 行部分和合并
+                    jb_num <= jb_num_r0 + jb_num_r1 + jb_num_r2;
+                    jb_den <= jb_den_r0 + jb_den_r1 + jb_den_r2;
+                    st <= S_WR_JB2;
+                end
+
+                S_WR_JB2: begin
+                    // Stage 4: 有效性/小空洞补全门控 (大死区保持纯黑，绝不造假深度)
+                    if ((jb_den == 8'd0) || ((jb_med_r == 7'd0) && (jb_den < 8'd18))) begin
+                        d_out_r <= 7'd0;
+                        st      <= S_WR_RGB;
+                    end else begin
+                        div_rem <= {8'd0, jb_num[14:8]};
+                        div_den <= jb_den;
+                        div_q   <= 7'd0;
+                        div_cnt <= 4'd7;
+                        st      <= S_WR_DIV;
+                    end
+                end
+
+                S_WR_DIV: begin
+                    // 8 周期无 DSP 恢复式除法 (精确计算 jb_num / jb_den，结果钳位 0..111)
+                    if ({div_rem[13:0], jb_num[div_cnt]} >= {7'd0, div_den}) begin
+                        div_rem <= {div_rem[13:0], jb_num[div_cnt]} - {7'd0, div_den};
+                        div_q   <= {div_q[5:0], 1'b1};
+                    end else begin
+                        div_rem <= {div_rem[13:0], jb_num[div_cnt]};
+                        div_q   <= {div_q[5:0], 1'b0};
+                    end
+                    if (div_cnt == 4'd0) begin
+                        if (({div_rem[13:0], jb_num[0]} >= {7'd0, div_den}) && ({div_q[5:0], 1'b1} > 7'd111))
+                            d_out_r <= 7'd111;
+                        else if (({div_rem[13:0], jb_num[0]} < {7'd0, div_den}) && ({div_q[5:0], 1'b0} > 7'd111))
+                            d_out_r <= 7'd111;
+                        else
+                            d_out_r <= (({div_rem[13:0], jb_num[0]} >= {7'd0, div_den}) ?
+                                        {div_q[5:0], 1'b1} : {div_q[5:0], 1'b0});
+                        st <= S_WR_RGB;
+                    end else begin
+                        div_cnt <= div_cnt - 4'd1;
+                    end
                 end
 
                 S_WR_RGB: begin
                     wr_pack <= {rgb_out_w, rgb_out_w, wr_pack[255:32]};
+                    if (d_out_r != 7'd0) begin
+                        hist[d_out_r[6:3]] <= hist[d_out_r[6:3]] + 17'd1;
+                        valid_cnt_f        <= valid_cnt_f + 17'd1;
+                    end
                     if (wr_pix == 4'd14) begin
                         wr_pix <= 4'd0;
                         wx     <= wx + 9'd1;
@@ -1121,10 +1299,16 @@ module stereo_depth_eng #(
                         wr_req <= 1'b0;
                         if (wr_beat == LINE_BEATS[4:0] - 5'd1) begin
                             if (y_out == IMG_H - 10'd1) begin
-                                invalid_pct <= inv_pct_acc;
-                                done        <= 1'b1;
-                                busy        <= 1'b0;
-                                st          <= S_IDLE;
+                                // 帧尾 16 拍扫描直方图，更新下一帧 P3..P97 自适应色带范围
+                                hist_idx    <= 4'd0;
+                                hist_cum    <= 17'd0;
+                                hist_lo_thr <= (valid_cnt_f >> 5);
+                                hist_hi_thr <= valid_cnt_f - (valid_cnt_f >> 5);
+                                hist_lo_bin <= 4'd0;
+                                hist_hi_bin <= 4'd15;
+                                hist_lo_got <= 1'b0;
+                                hist_hi_got <= 1'b0;
+                                st          <= S_HIST_SCAN;
                             end else begin
                                 y_out       <= y_out + 10'd1;
                                 cen_wr_slot <= inc_mod5(cen_wr_slot);
@@ -1155,6 +1339,34 @@ module stereo_depth_eng #(
                             wr_beat <= wr_beat + 5'd1;
                             st      <= S_WR_MED;
                         end
+                    end
+                end
+
+                S_HIST_SCAN: begin
+                    if (!hist_lo_got && ((hist_cum + hist[hist_idx]) >= hist_lo_thr)) begin
+                        hist_lo_bin <= hist_idx;
+                        hist_lo_got <= 1'b1;
+                    end
+                    if (!hist_hi_got && ((hist_cum + hist[hist_idx]) >= hist_hi_thr)) begin
+                        hist_hi_bin <= hist_idx;
+                        hist_hi_got <= 1'b1;
+                    end
+                    hist_cum <= hist_cum + hist[hist_idx];
+                    if (hist_idx == 4'd15) begin
+                        if (valid_cnt_f >= 17'd1024) begin
+                            adapt_valid    <= 1'b1;
+                            adapt_lo       <= {hist_lo_bin, 3'b000};
+                            adapt_scale_q6 <= scale_q6_lut((hist_hi_bin > hist_lo_bin) ?
+                                                            (hist_hi_bin - hist_lo_bin) : 4'd2);
+                        end else begin
+                            adapt_valid <= 1'b0;
+                        end
+                        invalid_pct <= inv_pct_acc;
+                        done        <= 1'b1;
+                        busy        <= 1'b0;
+                        st          <= S_IDLE;
+                    end else begin
+                        hist_idx <= hist_idx + 4'd1;
                     end
                 end
 
