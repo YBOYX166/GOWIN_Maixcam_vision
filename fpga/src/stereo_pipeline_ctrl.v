@@ -17,6 +17,7 @@ module stereo_pipeline_ctrl #(
     parameter [9:0]  IMG_W        = 10'd400,
     parameter [9:0]  IMG_H        = 10'd480,
     parameter [9:0]  LINE_BEATS   = 10'd25,
+    parameter        USE_CORE_V2  = 1,
     parameter [28:0] FRAME_BEATS  = 29'd12000,
     parameter [28:0] RAW_A_BASE   = 29'd0,
     parameter [28:0] RAW_B_BASE   = 29'd24000,
@@ -218,33 +219,62 @@ module stereo_pipeline_ctrl #(
         .cal_locked    (auto_cal_locked)
     );
 
-    // ---- 近距离 10-50cm 4-path SGM + 5x5 Census 立体匹配 + 伪热力图引擎 ----
-    // 注：stereo_depth_eng 原生按 x_B = x_A + d（即 B=左目, A=右目, swap_lr=1）搜索；
-    // 因此仅当上位机明确标定 A=左/B=右 (host_cal_en=1 && host_swap_lr=0) 时才交换两路输入。
+    // ---- 立体匹配 + 伪热力图引擎（USE_CORE_V2=1 启用 v2.2 5-path+LRC，0 回退旧核 v1） ----
+    // 注：
+    //   - stereo_depth_eng (v1) 原生按 x_B = x_A + d（B=左目, A=右目, swap_lr=1）搜索；
+    //   - stereo_core_v2   (v2) 原生按左目坐标 x_R = x_L - d（rect_a=左目, rect_b=右目）搜索。
     wire depth_swap = host_cal_en && (!host_swap_lr);
-    stereo_depth_eng #(
-        .IMG_W(IMG_W), .IMG_H(IMG_H), .LINE_BEATS(LINE_BEATS)
-    ) u_depth (
-        .clk         (clk),
-        .rst_n       (rst_n),
-        .start       (start_dep),
-        .rect_a_base (depth_swap ? dst_b : dst_a),
-        .rect_b_base (depth_swap ? dst_a : dst_b),
-        .depth_base  (dst_d),
-        .cmap_sel    (cmap_sel),
-        .busy        (),
-        .done        (dep_done),
-        .invalid_pct (invalid_pct),
-        .rd_req      (dep_rd_req),
-        .rd_addr     (dep_rd_addr),
-        .rd_data     (rd_data),
-        .rd_valid    (rd_valid && (st == S_DEPTH)),
-        .rd_ack      (rd_ack   && (st == S_DEPTH)),
-        .wr_req      (dep_wr_req),
-        .wr_addr     (dep_wr_addr),
-        .wr_data     (dep_wr_data),
-        .wr_ack      (wr_ack   && (st == S_DEPTH))
-    );
+    generate
+        if (USE_CORE_V2) begin : gen_core_v2
+            stereo_core_v2 #(
+                .IMG_W(IMG_W), .IMG_H(IMG_H), .LINE_BEATS(LINE_BEATS)
+            ) u_depth (
+                .clk         (clk),
+                .rst_n       (rst_n),
+                .start       (start_dep),
+                .rect_a_base (depth_swap ? dst_a : dst_b), // 左目 Rect L
+                .rect_b_base (depth_swap ? dst_b : dst_a), // 右目 Rect R
+                .depth_base  (dst_d),
+                .cmap_sel    (cmap_sel),
+                .busy        (),
+                .done        (dep_done),
+                .invalid_pct (invalid_pct),
+                .rd_req      (dep_rd_req),
+                .rd_addr     (dep_rd_addr),
+                .rd_data     (rd_data),
+                .rd_valid    (rd_valid && (st == S_DEPTH)),
+                .rd_ack      (rd_ack   && (st == S_DEPTH)),
+                .wr_req      (dep_wr_req),
+                .wr_addr     (dep_wr_addr),
+                .wr_data     (dep_wr_data),
+                .wr_ack      (wr_ack   && (st == S_DEPTH))
+            );
+        end else begin : gen_core_v1
+            stereo_depth_eng #(
+                .IMG_W(IMG_W), .IMG_H(IMG_H), .LINE_BEATS(LINE_BEATS)
+            ) u_depth (
+                .clk         (clk),
+                .rst_n       (rst_n),
+                .start       (start_dep),
+                .rect_a_base (depth_swap ? dst_b : dst_a),
+                .rect_b_base (depth_swap ? dst_a : dst_b),
+                .depth_base  (dst_d),
+                .cmap_sel    (cmap_sel),
+                .busy        (),
+                .done        (dep_done),
+                .invalid_pct (invalid_pct),
+                .rd_req      (dep_rd_req),
+                .rd_addr     (dep_rd_addr),
+                .rd_data     (rd_data),
+                .rd_valid    (rd_valid && (st == S_DEPTH)),
+                .rd_ack      (rd_ack   && (st == S_DEPTH)),
+                .wr_req      (dep_wr_req),
+                .wr_addr     (dep_wr_addr),
+                .wr_data     (dep_wr_data),
+                .wr_ack      (wr_ack   && (st == S_DEPTH))
+            );
+        end
+    endgenerate
 
     wire new_pair = frame_ready_a && frame_ready_b &&
                     (!have_seen_pair || (ready_bank_a != last_bank_a) || (ready_bank_b != last_bank_b));

@@ -32,6 +32,7 @@
         <File path="src/rectify_eng.v" type="file.verilog" enable="1"/>
         <File path="src/auto_epipolar_cal.v" type="file.verilog" enable="1"/>
         <File path="src/stereo_depth_eng.v" type="file.verilog" enable="1"/>
+        <File path="src/stereo_core_v2.v" type="file.verilog" enable="1"/>
         <File path="src/stereo_pipeline_ctrl.v" type="file.verilog" enable="1"/>
     </FileList>
 </Project>
