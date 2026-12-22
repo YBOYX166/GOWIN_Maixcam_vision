@@ -71,7 +71,8 @@ module stereo_pipeline_ctrl #(
     output wire signed [15:0] cal_droll_q12,
     output wire signed [4:0]  cal_dy_left,
     output wire signed [4:0]  cal_dy_right,
-    output wire [7:0]         invalid_pct      // 深度图无效点比例 0..100 (%)
+    output wire [7:0]         invalid_pct,     // 深度图无效点比例 0..100 (%)
+    output wire [7:0]         dbg_state        // 调试：{st[2:0], busy, have_seen_pair, recal_latched, frame_cnt[1:0]}
 );
     localparam [2:0] S_IDLE   = 3'd0,
                      S_RECT_A = 3'd1,
@@ -329,4 +330,5 @@ module stereo_pipeline_ctrl #(
         end
     end
 
+    assign dbg_state = {st[2:0], busy, have_seen_pair, recal_latched, frame_cnt[1:0]};
 endmodule

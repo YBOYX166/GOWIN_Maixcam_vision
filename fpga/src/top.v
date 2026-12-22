@@ -418,6 +418,7 @@ module top (
     wire signed [15:0] cal_droll_q12;
     wire signed [4:0]  cal_dy_left, cal_dy_right;
     wire [7:0]         depth_invalid_pct;
+    wire [7:0]         pipe_dbg;
 
     // 2-bit 无死锁单拍读仲裁：严格按 (bg_rd_ack -> bg_rd_valid) 锁定归属方，
     // 修复在途读期间 stereo_rd_req 拉低被 eth 抢占导致 rd_valid 丢失、proc_ready 死锁为 0 的问题
@@ -481,6 +482,7 @@ module top (
         .ready_bank_b  (ready_bank_b),
         .recal_req     (recal_req_pulse),
         .cmap_sel      (cmap_sel_ddr),
+        .dbg_state     (pipe_dbg),
         .host_cal_en   (host_cal_en),
         .host_swap_lr  (host_swap_lr),
         .host_la00(host_la00), .host_la01(host_la01), .host_la02(host_la02),
@@ -882,7 +884,7 @@ module top (
     dbg_uart u_dbg (
         .clk     (ddr_clk_out),
         .rst_n   (rst_vid_n),
-        .a_bytes ({16'd0, mdio_bmcr2}), .a_hdr({16'd0, mdio_t1000c}), .a_done({16'd0, mdio_bmsr2}), .a_crc({31'd0, eth_pll_lock}), .a_pix({27'd0, mdio_found, mdio_addr}),
+        .a_bytes ({16'd0, mdio_bmcr2}), .a_hdr({16'd0, mdio_t1000c}), .a_done({16'd0, mdio_bmsr2}), .a_crc({31'd0, eth_pll_lock}), .a_pix({pipe_dbg, proc_ready, proc_busy, eth_dump_active, bg_rd_grant_eth, bg_rd_busy, stereo_rd_req, eth_rd_req, frame_ready_a, frame_ready_b, host_cal_en, 14'd0}),
         .b_bytes ({16'd0, mdio_r_a003}), .b_hdr({16'd0, mdio_lpabil}), .b_done({16'd0, mdio_t1000s}), .b_crc({24'd0, mdio_dbg}), .b_pix({16'd0, mdio_r_a003_after}),
         .a_rdy   (frame_ready_a), .b_rdy(frame_ready_b),
         .init    (ddr_init_calib),
