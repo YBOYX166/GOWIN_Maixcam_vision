@@ -233,6 +233,7 @@ module stereo_depth_eng #(
                      S_M_END3      = 5'd12,
                      S_M_END4      = 5'd13,
                      S_M_END5      = 5'd14,
+                     S_M_END6      = 5'd25,
                      S_M_FIN       = 5'd15,
                      S_WR_PRIME    = 5'd16,
                      S_WR_MED      = 5'd17,
@@ -241,6 +242,7 @@ module stereo_depth_eng #(
                      S_WR_JB2      = 5'd20,
                      S_WR_DIV      = 5'd21,
                      S_WR_RGB      = 5'd22,
+                     S_WR_RGB2     = 5'd26,
                      S_WR_DDR      = 5'd23,
                      S_HIST_SCAN   = 5'd24;
 
@@ -311,8 +313,17 @@ module stereo_depth_eng #(
     reg [8:0]  s2_drm1, s2_drm2;
     reg [7:0]  s2_ldlh_prev;
 
+    // Stage 2A: 锁存 4 路径第二级 min (切断 min -> sub -> add 11 级组合链)
+    reg        s2a_v, s2a_oob;
+    reg [6:0]  s2a_d, s2a_c;
+    reg [8:0]  s2a_box;
+    reg [8:0]  s2a_m_h, s2a_m_v, s2a_m_dl, s2a_m_dr;
+    reg [7:0]  s2a_ldlh_prev;
+
     // Stage 2B: 锁存 4 路径新 L_r，彻底切断 min/sub/add 到 BSRAM 与 4 路求和的组合链
     reg [7:0]  s2b_lh, s2b_lv, s2b_ldl, s2b_ldr;
+    reg [7:0]  cmap_v_r;
+    reg        cmap_zero_r;
     reg [8:0]  s2b_box;
     reg [7:0]  s2b_ldlh_prev;
 
@@ -604,15 +615,15 @@ module stereo_depth_eng #(
     wire [8:0] s2_m_dl = min2_9(s2_dlm1, s2_dlm2);
     wire [8:0] s2_m_dr = min2_9(s2_drm1, s2_drm2);
 
-    wire [8:0] s2_pen_h  = (s2_m_h  >= {1'b0, min_h_prev})  ? (s2_m_h  - {1'b0, min_h_prev})  : 9'd0;
-    wire [8:0] s2_pen_v  = (s2_m_v  >= {1'b0, min_v_prev})  ? (s2_m_v  - {1'b0, min_v_prev})  : 9'd0;
-    wire [8:0] s2_pen_dl = (s2_m_dl >= {1'b0, min_dl_prev}) ? (s2_m_dl - {1'b0, min_dl_prev}) : 9'd0;
-    wire [8:0] s2_pen_dr = (s2_m_dr >= {1'b0, min_dr_prev}) ? (s2_m_dr - {1'b0, min_dr_prev}) : 9'd0;
+    wire [8:0] s2_pen_h  = (s2a_m_h  >= {1'b0, min_h_prev})  ? (s2a_m_h  - {1'b0, min_h_prev})  : 9'd0;
+    wire [8:0] s2_pen_v  = (s2a_m_v  >= {1'b0, min_v_prev})  ? (s2a_m_v  - {1'b0, min_v_prev})  : 9'd0;
+    wire [8:0] s2_pen_dl = (s2a_m_dl >= {1'b0, min_dl_prev}) ? (s2a_m_dl - {1'b0, min_dl_prev}) : 9'd0;
+    wire [8:0] s2_pen_dr = (s2a_m_dr >= {1'b0, min_dr_prev}) ? (s2a_m_dr - {1'b0, min_dr_prev}) : 9'd0;
 
-    wire [8:0] s2_lh_new_9  = start_h  ? {2'b00, s2_c} : ({2'b00, s2_c} + s2_pen_h);
-    wire [8:0] s2_lv_new_9  = start_v  ? {2'b00, s2_c} : ({2'b00, s2_c} + s2_pen_v);
-    wire [8:0] s2_ldl_new_9 = start_dl ? {2'b00, s2_c} : ({2'b00, s2_c} + s2_pen_dl);
-    wire [8:0] s2_ldr_new_9 = start_dr ? {2'b00, s2_c} : ({2'b00, s2_c} + s2_pen_dr);
+    wire [8:0] s2_lh_new_9  = start_h  ? {2'b00, s2a_c} : ({2'b00, s2a_c} + s2_pen_h);
+    wire [8:0] s2_lv_new_9  = start_v  ? {2'b00, s2a_c} : ({2'b00, s2a_c} + s2_pen_v);
+    wire [8:0] s2_ldl_new_9 = start_dl ? {2'b00, s2a_c} : ({2'b00, s2a_c} + s2_pen_dl);
+    wire [8:0] s2_ldr_new_9 = start_dr ? {2'b00, s2a_c} : ({2'b00, s2a_c} + s2_pen_dr);
 
     wire [7:0] s2_lh_new  = s2_lh_new_9[8]  ? 8'd255 : s2_lh_new_9[7:0];
     wire [7:0] s2_lv_new  = s2_lv_new_9[8]  ? 8'd255 : s2_lv_new_9[7:0];
@@ -631,7 +642,67 @@ module stereo_depth_eng #(
 
     // 16 像素解包辅助
     wire [15:0] upix_word = beat_cap[15:0];
-    wire [15:0] rgb_out_w = disp_to_rgb565(d_out_r, cmap_sel, adapt_valid, adapt_lo, adapt_scale_q6);
+    function [7:0] disp_to_v8;
+        input [6:0]  d;
+        input        a_valid;
+        input [6:0]  a_lo;
+        input [10:0] a_scale_q6;
+        reg [17:0] v_prod;
+        begin
+            if (d == 7'd0)
+                disp_to_v8 = 8'd0;
+            else if (a_valid) begin
+                if (d <= a_lo) disp_to_v8 = 8'd0;
+                else begin
+                    v_prod = (d - a_lo) * a_scale_q6;
+                    disp_to_v8 = (v_prod[17:6] >= 12'd255) ? 8'd255 : v_prod[13:6];
+                end
+            end else begin
+                disp_to_v8 = (d >= 7'd104) ? 8'd255 : ({d, 1'b0} + {2'b00, d[6:1]});
+            end
+        end
+    endfunction
+
+    function [15:0] v8_to_rgb565;
+        input [7:0] v;
+        input       is_zero;
+        input [1:0] cm;
+        reg [7:0] r, g, b;
+        begin
+            if (is_zero) begin
+                v8_to_rgb565 = 16'h0000;
+            end else begin
+                case (cm)
+                    2'd0: begin // Turbo
+                        if (v < 8'd64) begin
+                            r = 8'd24; g = {v[5:0], 2'b00}; b = 8'd160 + {2'b00, v[5:0]};
+                        end else if (v < 8'd128) begin
+                            r = 8'd24 + {v[5:0], 1'b0}; g = 8'd255; b = 8'd224 - {v[5:0], 1'b1};
+                        end else if (v < 8'd192) begin
+                            r = 8'd152 + {1'b0, v[5:0], 1'b0}; g = 8'd255 - {1'b0, v[5:0], 1'b0}; b = 8'd24;
+                        end else begin
+                            r = 8'd255; g = 8'd127 - {1'b0, v[5:0], 1'b0}; b = 8'd16;
+                        end
+                    end
+                    2'd1: begin // Jet
+                        if (v < 8'd64) begin r = 8'd0; g = {v[5:0], 2'b00}; b = 8'd255; end
+                        else if (v < 8'd128) begin r = 8'd0; g = 8'd255; b = 8'd255 - {v[5:0], 2'b00}; end
+                        else if (v < 8'd192) begin r = {v[5:0], 2'b00}; g = 8'd255; b = 8'd0; end
+                        else begin r = 8'd255; g = 8'd255 - {v[5:0], 2'b00}; b = 8'd0; end
+                    end
+                    2'd2: begin // Hot
+                        if (v < 8'd85) begin r = v + {v[6:0], 1'b0}; g = 8'd0; b = 8'd0; end
+                        else if (v < 8'd170) begin r = 8'd255; g = (v - 8'd85) * 3; b = 8'd0; end
+                        else begin r = 8'd255; g = 8'd255; b = (v - 8'd170) * 3; end
+                    end
+                    default: begin r = v; g = v; b = v; end
+                endcase
+                v8_to_rgb565 = {r[7:3], g[7:2], b[7:3]};
+            end
+        end
+    endfunction
+
+    wire [15:0] rgb_out_w = v8_to_rgb565(cmap_v_r, cmap_zero_r, cmap_sel);
     wire [7:0]  upix_y    = rgb565_to_y(upix_word);
     wire [8:0]  upix_avg  = {1'b0, lum_even} + {1'b0, upix_y};
 
@@ -689,7 +760,7 @@ module stereo_depth_eng #(
             mx          <= 9'd0;
             d_scan      <= 7'd0;
             sgm_bank    <= 1'b0;
-            s1_v <= 1'b0; s2_v <= 1'b0; s2b_v <= 1'b0; s3_v <= 1'b0; s4_v <= 1'b0;
+            s1_v <= 1'b0; s2_v <= 1'b0; s2a_v <= 1'b0; s2b_v <= 1'b0; s3_v <= 1'b0; s4_v <= 1'b0;
             inv_sub_cnt <= 12'd0;
             inv_pct_acc <= 8'd0;
             min_h_prev  <= 8'd0; min_v_prev  <= 8'd0;
@@ -946,7 +1017,7 @@ module stereo_depth_eng #(
                     col_raddr  <= 7'd1;
 
                     d_scan      <= 7'd0;
-                    s1_v <= 1'b0; s2_v <= 1'b0; s2b_v <= 1'b0; s3_v <= 1'b0; s4_v <= 1'b0;
+                    s1_v <= 1'b0; s2_v <= 1'b0; s2a_v <= 1'b0; s2b_v <= 1'b0; s3_v <= 1'b0; s4_v <= 1'b0;
                     best_cost   <= 10'd1023;
                     second_cost <= 10'd1023;
                     best_box    <= 9'd511;
@@ -959,7 +1030,7 @@ module stereo_depth_eng #(
                 end
 
                 // ---- 5 级流水线主循环：每拍处理 1 个视差 d ----
-                S_M_SCAN, S_M_END1, S_M_END2, S_M_END3, S_M_END4, S_M_END5: begin
+                S_M_SCAN, S_M_END1, S_M_END2, S_M_END3, S_M_END4, S_M_END5, S_M_END6: begin
                     // === Stage 1: 计算 5 行汉明距 + 锁存 4 路径三邻域 ===
                     if (st == S_M_SCAN) begin
                         s1_v   <= 1'b1;
@@ -1027,17 +1098,31 @@ module stereo_depth_eng #(
                         s2_drm2 <= min2_9({1'b0, s1_ldr_p1}+ {1'b0, SGM_P1}, {1'b0, min_dr_prev} + {1'b0, SGM_P2});
                     end
 
-                    // === Stage 2B: 锁存 4 路径新 L_r (切断到 BSRAM 与求和树的组合链) ===
-                    s2b_v   <= s2_v;
-                    s2b_d   <= s2_d;
-                    s2b_oob <= s2_oob;
+                    // === Stage 2A: 锁存 4 路径第二级 min ===
+                    s2a_v   <= s2_v;
+                    s2a_d   <= s2_d;
+                    s2a_oob <= s2_oob;
                     if (s2_v) begin
+                        s2a_m_h       <= s2_m_h;
+                        s2a_m_v       <= s2_m_v;
+                        s2a_m_dl      <= s2_m_dl;
+                        s2a_m_dr      <= s2_m_dr;
+                        s2a_c         <= s2_c;
+                        s2a_box       <= s2_box;
+                        s2a_ldlh_prev <= s2_ldlh_prev;
+                    end
+
+                    // === Stage 2B: 锁存 4 路径新 L_r (切断到 BSRAM 与求和树的组合链) ===
+                    s2b_v   <= s2a_v;
+                    s2b_d   <= s2a_d;
+                    s2b_oob <= s2a_oob;
+                    if (s2a_v) begin
                         s2b_lh        <= s2_lh_new;
                         s2b_lv        <= s2_lv_new;
                         s2b_ldl       <= s2_ldl_new;
                         s2b_ldr       <= s2_ldr_new;
-                        s2b_box       <= s2_box;
-                        s2b_ldlh_prev <= s2_ldlh_prev;
+                        s2b_box       <= s2a_box;
+                        s2b_ldlh_prev <= s2a_ldlh_prev;
                     end
 
                     // === Stage 3: 4 路径 BSRAM 写回 + 总代价 S(x,y,d) (纯寄存器直连) ===
@@ -1102,6 +1187,7 @@ module stereo_depth_eng #(
                     else if (st == S_M_END2)     st <= S_M_END3;
                     else if (st == S_M_END3)     st <= S_M_END4;
                     else if (st == S_M_END4)     st <= S_M_END5;
+                    else if (st == S_M_END5)     st <= S_M_END6;
                     else                         st <= S_M_FIN;
                 end
 
@@ -1275,11 +1361,17 @@ module stereo_depth_eng #(
                 end
 
                 S_WR_RGB: begin
-                    wr_pack <= {rgb_out_w, rgb_out_w, wr_pack[255:32]};
+                    cmap_v_r    <= disp_to_v8(d_out_r, adapt_valid, adapt_lo, adapt_scale_q6);
+                    cmap_zero_r <= (d_out_r == 7'd0);
                     if (d_out_r != 7'd0) begin
                         hist[d_out_r[6:3]] <= hist[d_out_r[6:3]] + 17'd1;
                         valid_cnt_f        <= valid_cnt_f + 17'd1;
                     end
+                    st <= S_WR_RGB2;
+                end
+
+                S_WR_RGB2: begin
+                    wr_pack <= {rgb_out_w, rgb_out_w, wr_pack[255:32]};
                     if (wr_pix == 4'd14) begin
                         wr_pix <= 4'd0;
                         wx     <= wx + 9'd1;
