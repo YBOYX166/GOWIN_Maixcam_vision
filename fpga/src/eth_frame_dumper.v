@@ -184,7 +184,7 @@ module eth_frame_dumper #(
             case (st)
                 D_IDLE: begin
                     rd_req <= 1'b0;
-                    if (any_cam && !stereo_busy && new_trig) begin
+                    if (any_cam && new_trig) begin
                         snap_bank_a    <= disp_bank_a;
                         snap_bank_b    <= disp_bank_b;
                         snap_proc_bank <= proc_bank;
@@ -207,15 +207,11 @@ module eth_frame_dumper #(
                 end
 
                 D_WAIT_BG: begin
-                    if (!stereo_busy) begin
-                        st <= D_RD_REQ;
-                    end
+                    st <= D_RD_REQ;
                 end
 
                 D_RD_REQ: begin
-                    if (stereo_busy && !rd_req) begin
-                        st <= D_WAIT_BG;
-                    end else begin
+                    begin
                         rd_req  <= 1'b1;
                         rd_addr <= {cur_beat[25:0], 3'b000};
                         if (rd_ack) begin

@@ -419,14 +419,14 @@ module top (
     wire signed [4:0]  cal_dy_left, cal_dy_right;
     wire [7:0]         depth_invalid_pct;
 
-    // 1-bit 无竞争单拍读锁：仅在 !proc_busy 时借出 bg_rd 给以太网帧抓取，
-    // 一旦借出则完成该拍 (~150ns) 再归还，stereo 与 eth 零冲突
+    // 1-bit 公平单拍读锁：取消 !proc_busy 硬阻塞，只要当前拍 stereo_rd_req==0
+    // 即可借出 1 拍 (~150ns) 给以太网抓取（避免双目模式下网口被饿死成几秒 1 帧）
     reg bg_rd_grant_eth;
     always @(posedge ddr_clk_out or negedge rst_vid_n) begin
         if (!rst_vid_n) begin
             bg_rd_grant_eth <= 1'b0;
         end else if (!bg_rd_grant_eth) begin
-            if (!proc_busy && !stereo_rd_req && eth_rd_req)
+            if (!stereo_rd_req && eth_rd_req)
                 bg_rd_grant_eth <= 1'b1;
         end else begin
             if (bg_rd_valid)

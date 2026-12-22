@@ -263,11 +263,30 @@ def compute_fine_sgbm(rect_l: np.ndarray, rect_r: np.ndarray, num_disp: int, blo
         disp[disp_l16 <= 0] = 0.0
         return disp
 
-    disp = disp_l16.astype(np.float32) / 16.0
-    valid = disp > 0.5
+    # 纯 NumPy 左右一致性校验 (LRC)：彻底滤除遮挡区与误匹配噪点，无需 opencv-contrib
+    sgbm_r = cv2.StereoSGBM_create(
+        minDisparity=-nd,
+        numDisparities=nd,
+        blockSize=bs,
+        P1=8 * cn * bs * bs,
+        P2=32 * cn * bs * bs,
+        disp12MaxDiff=1,
+        preFilterCap=63,
+        uniquenessRatio=int(uniq),
+        speckleWindowSize=int(speckle),
+        speckleRange=1,
+        mode=cv2.STEREO_SGBM_MODE_HH,
+    )
+    disp_l = disp_l16.astype(np.float32) / 16.0
+    disp_r = sgbm_r.compute(rect_r, rect_l).astype(np.float32) / 16.0
+    xs = np.arange(W, dtype=np.int32)[None, :]
+    xr = np.clip(np.round(xs - disp_l).astype(np.int32), 0, W - 1)
+    ys = np.arange(H, dtype=np.int32)[:, None]
+    d_check = -disp_r[ys, xr]
+    valid = (disp_l > 0.5) & (np.abs(disp_l - d_check) <= 2.0)
+    disp = np.where(valid, disp_l, 0.0).astype(np.float32)
     if valid.any():
-        # 保边双边滤波：只在有效视差区平滑细碎台阶，不糊掉物体边缘
-        d_smooth = cv2.bilateralFilter(np.where(valid, disp, 0.0).astype(np.float32), 5, 3.0, 5.0)
+        d_smooth = cv2.bilateralFilter(disp, 5, 3.0, 5.0)
         disp = np.where(valid, d_smooth, 0.0)
     return disp
 
@@ -734,13 +753,20 @@ class StereoStudioEngine:
                 if sid < 5 and row_y < H and w == W:
                     with self.lock:
                         self.pkt_count += 1
-                        if fid != self.last_fid and sid == 3 and row_y == 0:
-                            # 把上一帧完整流转成 BGR
-                            for s in range(5):
+                        if fid != self.last_fid:
+                            # 在切换 fid 前，只原子提交同一 fid 下同时收齐的 Raw A(3) 与 Raw B(4)，杜绝左右目跨帧撕裂！
+                            if self.row_masks[3].sum() >= 420 and self.row_masks[4].sum() >= 420:
+                                self.frames[3] = rgb565_to_bgr(self.raw_u16[3])
+                                self.frames[4] = rgb565_to_bgr(self.raw_u16[4])
+                                self._fps_cnt += 1
+                            elif self.row_masks[3].sum() >= 420 and self.frames[4] is None:
+                                self.frames[3] = rgb565_to_bgr(self.raw_u16[3])
+                            elif self.row_masks[4].sum() >= 420 and self.frames[3] is None:
+                                self.frames[4] = rgb565_to_bgr(self.raw_u16[4])
+                            for s in (0, 1, 2):
                                 if self.row_masks[s].sum() >= 420:
                                     self.frames[s] = rgb565_to_bgr(self.raw_u16[s])
                             self.last_fid = fid
-                            self._fps_cnt += 1
                             now = time.time()
                             if now - self._fps_t0 >= 1.5:
                                 self.fps = self._fps_cnt / (now - self._fps_t0)
@@ -752,7 +778,12 @@ class StereoStudioEngine:
                         self.row_masks[sid][row_y] = True
                         self.last_flags = flg
                         self.last_status = st
-                        if row_y == H - 1 and self.row_masks[sid].sum() >= 420:
+                        # 只要同一 fid 的 Raw A/B 都收齐，立刻成对原子更新，不额外等后续流
+                        if sid in (3, 4) and row_y == H - 1:
+                            if self.row_masks[3].sum() >= 420 and self.row_masks[4].sum() >= 420:
+                                self.frames[3] = rgb565_to_bgr(self.raw_u16[3])
+                                self.frames[4] = rgb565_to_bgr(self.raw_u16[4])
+                        elif sid in (0, 1, 2) and row_y == H - 1 and self.row_masks[sid].sum() >= 420:
                             self.frames[sid] = rgb565_to_bgr(self.raw_u16[sid])
             elif len(data) >= 16 and data[:4] == b"MAX1":
                 _, st, _ = struct.unpack("!III", data[4:16])
