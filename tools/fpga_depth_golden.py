@@ -214,16 +214,28 @@ def run_stereo_core_v2(
     rect_l: np.ndarray,
     rect_r: np.ndarray,
     p1: int = 10,
-    p2: int = 44,
-    ad_cap: int = 48,
-    ad_shift: int = 2,
+    p2_flat: int = 88,
+    p2_edge: int = 20,
+    edge_thr: int = 8,
     uniq_shift: int = 4,
     lrc_tol: int = 2,
     census_k: int = 5,
-    use_median: bool = True,
+    use_5path: bool = True,
+    use_grad: bool = True,
+    use_masked_med: bool = True,
+    min_agree: int = 5,
+    agree_diff: int = 3,
 ) -> tuple[np.ndarray, np.ndarray]:
     """
-    stereo_core_v2 纯整数定点黄金模型（无任何浮点、无任何黑盒、忠于原始黑边）
+    stereo_core_v2 (v2.2 grad+med 冻结版) 纯整数定点黄金模型
+    核心组成（100% 移位/加减/比较，零 DSP 乘法器、零黑盒、忠于原始黑边）：
+      1) 2x 水平盒式均值降采样 (400->200)
+      2) 5x5 对称 16-bit Census 汉明距 (0..90) + 3x3 水平梯度 |I(x+1)-I(x-1)| 绝对差 (0..36)
+         -> 免疫双目 MaixCAM2 自动曝光/白平衡/底噪偏置
+      3) 5 路径流式 SGM (L->R, T->B, TL->BR, TR->BL + 行内 R->L) + 边缘自适应 P2
+         -> 平坦区强平滑 P2_flat=88，亮度边缘弱罚 P2_edge=20
+      4) 比值唯一性 (sec - best > max(5, best >> uniq_shift)) + 单遍 LRC (|d_L - d_R| <= lrc_tol)
+      5) 非补洞 3x3 掩膜中值 + 5/9 同值门控（中心为 0 永远输出纯黑 0）
     返回: (full_res_disp_400x480_uint8, half_res_disp_200x480_uint8)
     """
     rl5, gl6, bl5, yl = bgr_to_rgb565_quant(rect_l)
@@ -238,8 +250,14 @@ def run_stereo_core_v2(
 
     h, w = yl_h.shape
     r = census_k // 2
-    # 预计算 5x5 垂直切片索引
     y_idx = np.clip(np.arange(h)[:, None] + np.arange(-r, r + 1)[None, :], 0, h - 1)
+    y_idx3 = np.clip(np.arange(h)[:, None] + np.arange(-1, 2)[None, :], 0, h - 1)
+
+    # 水平梯度 (曝光/白平衡偏置无关，纯减法零 DSP)
+    gxl = np.zeros_like(yl_h, dtype=np.int32)
+    gxr = np.zeros_like(yr_h, dtype=np.int32)
+    gxl[:, 1:-1] = np.clip(yl_h[:, 2:].astype(np.int32) - yl_h[:, :-2].astype(np.int32), -31, 31)
+    gxr[:, 1:-1] = np.clip(yr_h[:, 2:].astype(np.int32) - yr_h[:, :-2].astype(np.int32), -31, 31)
 
     lv = np.zeros((w, MAX_DISP_H), dtype=np.int32)
     ldl = np.zeros((w, MAX_DISP_H), dtype=np.int32)
@@ -250,33 +268,54 @@ def run_stereo_core_v2(
     disp_l = np.zeros((h, w), dtype=np.uint8)
     ds = np.arange(MAX_DISP_H, dtype=np.int32)
 
+    def sgm_step(ci: np.ndarray, prev: np.ndarray, prev_min: int, p2_val: int) -> np.ndarray:
+        m = np.minimum(
+            np.minimum(prev, np.r_[255, prev[:-1] + p1]),
+            np.minimum(np.r_[prev[1:] + p1, 255], prev_min + p2_val),
+        )
+        return np.minimum(ci + m - prev_min, 255)
+
     for y in range(h):
-        # 1) AD-Census 初始代价 C(x_L, d) (5x5 盒式聚合，纯整数)
         ys = y_idx[y]
+        ys3 = y_idx3[y]
         c_row = np.full((w, MAX_DISP_H), 127, dtype=np.int32)
         for d in range(MAX_DISP_H):
             if d < w:
-                # 5 行 Census 汉明距垂直累加 (0..80)
-                ham_v = np.zeros(w - d, dtype=np.int32)
+                n = w - d
+                # 5x5 Census 汉明距盒式聚合 (0..90)
+                ham_v = np.zeros(n, dtype=np.int32)
                 for yy in ys:
-                    ham_v += POPCOUNT_LUT[cl[yy, d:] ^ cr[yy, :w - d]].astype(np.int32)
-                # 5 列水平滑窗 (0..400 -> >>2 得 0..100)
+                    ham_v += POPCOUNT_LUT[cl[yy, d:] ^ cr[yy, :n]].astype(np.int32)
                 p = np.pad(ham_v, r, mode="edge")
-                cen_box = np.zeros(w - d, dtype=np.int32)
-                for dx in range(census_k):
-                    cen_box += p[dx:dx + (w - d)]
-                cen_c = np.minimum(cen_box >> 2, 100)
+                cen_box = p[:-4] + p[1:-3] + p[2:-2] + p[3:-1] + p[4:]
+                cen_c = np.minimum(cen_box >> 2, 90)
 
-                # RGB565 绝对差 AD (3x3 中心区域，抑噪且保留色边，零 DSP)
-                ad_v = (
-                    np.abs(rl_h[y, d:].astype(np.int32) - rr_h[y, :w - d].astype(np.int32))
-                    + (np.abs(gl_h[y, d:].astype(np.int32) - gr_h[y, :w - d].astype(np.int32)) >> 1)
-                    + np.abs(bl_h[y, d:].astype(np.int32) - br_h[y, :w - d].astype(np.int32))
-                )
-                ad_c = np.minimum(ad_v, ad_cap) >> ad_shift  # 0..12
+                if use_grad:
+                    # 3x3 盒式水平梯度绝对差 (0..36，免疫双目自动曝光/白平衡差)
+                    gv = np.zeros(n, dtype=np.int32)
+                    for yy in ys3:
+                        gv += np.abs(gxl[yy, d:] - gxr[yy, :n])
+                    pg = np.pad(gv, 1, mode="edge")
+                    ad_c = np.minimum((pg[:-2] + pg[1:-1] + pg[2:]) >> 2, 36)
+                else:
+                    ad_v = np.zeros(n, dtype=np.int32)
+                    for yy in ys3:
+                        ad_v += (
+                            np.abs(rl_h[yy, d:].astype(np.int32) - rr_h[yy, :n].astype(np.int32))
+                            + (np.abs(gl_h[yy, d:].astype(np.int32) - gr_h[yy, :n].astype(np.int32)) >> 1)
+                            + np.abs(bl_h[yy, d:].astype(np.int32) - br_h[yy, :n].astype(np.int32))
+                        )
+                    pa = np.pad(ad_v, 1, mode="edge")
+                    ad_c = np.minimum((pa[:-2] + pa[1:-1] + pa[2:]) >> 3, 36)
                 c_row[d:, d] = np.minimum(cen_c + ad_c, 127)
 
-        # 2) 4 路径流式 SGM + 同遍免费维护右目最佳视差 (min_cost_r[x_R], best_d_r[x_R])
+        # 前向 4 路径 (L->R, T->B, TL->BR, TR->BL)
+        lh_arr = np.zeros((w, MAX_DISP_H), dtype=np.int32)
+        lv_arr = np.zeros((w, MAX_DISP_H), dtype=np.int32)
+        ldl_arr = np.zeros((w, MAX_DISP_H), dtype=np.int32)
+        ldr_arr = np.zeros((w, MAX_DISP_H), dtype=np.int32)
+        lhr_arr = np.zeros((w, MAX_DISP_H), dtype=np.int32)
+
         lh = np.zeros(MAX_DISP_H, dtype=np.int32)
         min_h = 0
         new_lv = np.zeros_like(lv)
@@ -286,47 +325,25 @@ def run_stereo_core_v2(
         new_min_dl = np.zeros(w, dtype=np.int32)
         new_min_dr = np.zeros(w, dtype=np.int32)
 
-        d_l_row = np.zeros(w, dtype=np.uint8)
-        min_cost_r = np.full(w, 2047, dtype=np.int32)
-        best_d_r = np.zeros(w, dtype=np.uint8)
-
         for x in range(w):
             ci = c_row[x]
-            if x == 0:
-                lh_n = ci.copy()
-            else:
-                m = np.minimum(
-                    np.minimum(lh, np.r_[255, lh[:-1] + p1]),
-                    np.minimum(np.r_[lh[1:] + p1, 255], min_h + p2),
-                )
-                lh_n = np.minimum(ci + m - min_h, 255)
+            p2_h = (p2_edge if abs(int(yl_h[y, x]) - int(yl_h[y, x - 1])) >= edge_thr else p2_flat) if x > 0 else p2_flat
+            lh_n = ci.copy() if x == 0 else sgm_step(ci, lh, min_h, p2_h)
             if y == 0:
                 lv_n = ci.copy()
                 ldl_n = ci.copy()
                 ldr_n = ci.copy()
             else:
-                p = lv[x]
-                m = np.minimum(
-                    np.minimum(p, np.r_[255, p[:-1] + p1]),
-                    np.minimum(np.r_[p[1:] + p1, 255], min_v[x] + p2),
-                )
-                lv_n = np.minimum(ci + m - min_v[x], 255)
+                p2_v = p2_edge if abs(int(yl_h[y, x]) - int(yl_h[y - 1, x])) >= edge_thr else p2_flat
+                lv_n = sgm_step(ci, lv[x], min_v[x], p2_v)
                 if x > 0:
-                    p = ldl[x - 1]
-                    m = np.minimum(
-                        np.minimum(p, np.r_[255, p[:-1] + p1]),
-                        np.minimum(np.r_[p[1:] + p1, 255], min_dl[x - 1] + p2),
-                    )
-                    ldl_n = np.minimum(ci + m - min_dl[x - 1], 255)
+                    p2_dl = p2_edge if abs(int(yl_h[y, x]) - int(yl_h[y - 1, x - 1])) >= edge_thr else p2_flat
+                    ldl_n = sgm_step(ci, ldl[x - 1], min_dl[x - 1], p2_dl)
                 else:
                     ldl_n = ci.copy()
                 if x < w - 1:
-                    p = ldr[x + 1]
-                    m = np.minimum(
-                        np.minimum(p, np.r_[255, p[:-1] + p1]),
-                        np.minimum(np.r_[p[1:] + p1, 255], min_dr[x + 1] + p2),
-                    )
-                    ldr_n = np.minimum(ci + m - min_dr[x + 1], 255)
+                    p2_dr = p2_edge if abs(int(yl_h[y, x]) - int(yl_h[y - 1, x + 1])) >= edge_thr else p2_flat
+                    ldr_n = sgm_step(ci, ldr[x + 1], min_dr[x + 1], p2_dr)
                 else:
                     ldr_n = ci.copy()
 
@@ -334,21 +351,41 @@ def run_stereo_core_v2(
             new_lv[x], new_min_v[x] = lv_n, int(lv_n.min())
             new_ldl[x], new_min_dl[x] = ldl_n, int(ldl_n.min())
             new_ldr[x], new_min_dr[x] = ldr_n, int(ldr_n.min())
+            lh_arr[x] = lh_n
+            lv_arr[x] = lv_n
+            ldl_arr[x] = ldl_n
+            ldr_arr[x] = ldr_n
 
+        # 第 5 条路径：行内右 -> 左 (R->L) 对称 SGM，仅需 1 行缓存
+        if use_5path:
+            lhr = np.zeros(MAX_DISP_H, dtype=np.int32)
+            min_hr = 0
+            for x in range(w - 1, -1, -1):
+                ci = c_row[x]
+                p2_hr = (p2_edge if abs(int(yl_h[y, x]) - int(yl_h[y, x + 1])) >= edge_thr else p2_flat) if x < w - 1 else p2_flat
+                lhr_n = ci.copy() if x == w - 1 else sgm_step(ci, lhr, min_hr, p2_hr)
+                lhr, min_hr = lhr_n, int(lhr_n.min())
+                lhr_arr[x] = lhr_n
+
+        lv, ldl, ldr = new_lv, new_ldl, new_ldr
+        min_v, min_dl, min_dr = new_min_v, new_min_dl, new_min_dr
+
+        # WTA + 相对比例唯一性 + 同遍右目最小代价表 (LRC)
+        d_l_row = np.zeros(w, dtype=np.uint8)
+        min_cost_r = np.full(w, 4095, dtype=np.int32)
+        best_d_r = np.zeros(w, dtype=np.uint8)
+
+        for x in range(w):
+            scost = lh_arr[x] + lv_arr[x] + ldl_arr[x] + ldr_arr[x] + (lhr_arr[x] if use_5path else 0)
             valid_d = ds <= x
-            scost = lh_n + lv_n + ldl_n + ldr_n  # 10-bit 0..1020
-
-            # 左目 WTA + 相对比例唯一性校验 (零乘法器: sec - best > best >> uniq_shift)
-            scost_m = np.where(valid_d, scost, 2047)
+            scost_m = np.where(valid_d, scost, 4095)
             bd = int(np.argmin(scost_m))
             bc = int(scost_m[bd])
-            sec_m = np.where(valid_d & (np.abs(ds - bd) > 1), scost_m, 2047)
+            sec_m = np.where(valid_d & (np.abs(ds - bd) > 1), scost_m, 4095)
             sc = int(sec_m.min())
-            uniq_thr = max(4, bc >> uniq_shift)
-            if (sc - bc) > uniq_thr:
+            if (sc - bc) > max(5, bc >> uniq_shift):
                 d_l_row[x] = max(1, bd)
 
-            # 同遍顺手更新右目最小代价表 (x_R = x_L - d，仅多 2 块 BSRAM!)
             d_cnt = min(x + 1, MAX_DISP_H)
             xrs = x - np.arange(d_cnt, dtype=np.int32)
             sc_sub = scost[:d_cnt]
@@ -358,28 +395,34 @@ def run_stereo_core_v2(
                 min_cost_r[ux] = sc_sub[upd]
                 best_d_r[ux] = np.arange(d_cnt, dtype=np.uint8)[upd]
 
-        # 3) 行尾 200 拍真 LRC 左右一致性校验 (无黑边填洞!)
+        # 行尾真 LRC 左右一致性校验 (无黑边填洞)
         for x in range(w):
             dl = int(d_l_row[x])
             if dl > 0:
                 xr = x - dl
-                if 0 <= xr < w:
-                    dr = int(best_d_r[xr])
-                    if abs(dl - dr) <= lrc_tol:
-                        disp_l[y, x] = dl
+                if 0 <= xr < w and abs(dl - int(best_d_r[xr])) <= lrc_tol:
+                    disp_l[y, x] = dl
 
-        lv, ldl, ldr = new_lv, new_ldl, new_ldr
-        min_v, min_dl, min_dr = new_min_v, new_min_dl, new_min_dr
-
-    # 4) 可选轻量 3x3 中值滤波（严格忠于原始黑边：无效中心保持 0）
-    if use_median:
-        p = np.pad(disp_l, 1, mode="edge")
-        win = np.stack([p[dy:dy + h, dx:dx + w] for dy in range(3) for dx in range(3)], axis=0)
-        med = np.median(win, axis=0).astype(np.uint8)
-        disp_l = np.where(disp_l > 0, med, 0).astype(np.uint8)
+    # 非补洞 3x3 掩膜中值 + 5/9 同值门控 (center==0 永远输出纯黑 0)
+    if use_masked_med:
+        gated = np.zeros_like(disp_l)
+        for y in range(1, h - 1):
+            for x in range(1, w - 1):
+                c = int(disp_l[y, x])
+                if c == 0:
+                    continue
+                vals = []
+                for dy in (-1, 0, 1):
+                    for dx in (-1, 0, 1):
+                        n = int(disp_l[y + dy, x + dx])
+                        if n != 0 and abs(n - c) <= agree_diff:
+                            vals.append(n)
+                if len(vals) >= min_agree:
+                    vals.sort()
+                    gated[y, x] = vals[len(vals) >> 1]
+        disp_l = gated
 
     return np.repeat(disp_l, 2, axis=1), disp_l
-
 
 def make_selftest_pair(seed: int = 42):
     """生成带低纹理背景墙、锐边前景、遮挡边与传感器噪声的基准测试图"""
