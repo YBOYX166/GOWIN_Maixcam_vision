@@ -638,7 +638,7 @@ module stereo_core_v2 #(
                 // ---- 读左目 1 beat (16px) -> 8 拍写入 8 个降采样像素 ----
                 S_RD_A_REQ: begin
                     rd_req  <= 1'b1;
-                    rd_addr <= rect_a_base + {10'd0, cur_y * LINE_BEATS + beat_idx, 3'b000};
+                    rd_addr <= rect_a_base + {(({6'd0, cur_y} * {6'd0, LINE_BEATS}) + {11'd0, beat_idx}), 3'b000};
                     if (rd_ack) begin
                         rd_req <= 1'b0;
                         st     <= S_RD_A_WAIT;
@@ -686,7 +686,7 @@ module stereo_core_v2 #(
                 // ---- 读右目 1 beat (16px) -> 8 拍写入 8 个降采样像素 ----
                 S_RD_B_REQ: begin
                     rd_req  <= 1'b1;
-                    rd_addr <= rect_b_base + {10'd0, cur_y * LINE_BEATS + beat_idx, 3'b000};
+                    rd_addr <= rect_b_base + {(({6'd0, cur_y} * {6'd0, LINE_BEATS}) + {11'd0, beat_idx}), 3'b000};
                     if (rd_ack) begin
                         rd_req <= 1'b0;
                         st     <= S_RD_B_WAIT;
@@ -1554,7 +1554,7 @@ module stereo_core_v2 #(
 
                 S_WR_REQ: begin
                     wr_req  <= 1'b1;
-                    wr_addr <= depth_base + {10'd0, out_y * LINE_BEATS + w_beat, 3'b000};
+                    wr_addr <= depth_base + {(({6'd0, out_y} * {6'd0, LINE_BEATS}) + {11'd0, w_beat}), 3'b000};
                     wr_data <= wpack;
                     if (wr_ack) begin
                         wr_req <= 1'b0;
