@@ -288,6 +288,25 @@ module stereo_core_v2 #(
         end
     endfunction
 
+
+    function [8:0] sgm_m;
+        input [7:0] p_same;
+        input [7:0] p_m1;
+        input [7:0] p_p1;
+        input [7:0] p_min;
+        input [7:0] p2_eff;
+        reg [8:0] c0, c1, c2, c3, m_ab, m_cd;
+        begin
+            c0 = {1'b0, p_same};
+            c1 = {1'b0, p_m1}  + {1'b0, SGM_P1};
+            c2 = {1'b0, p_p1}  + {1'b0, SGM_P1};
+            c3 = {1'b0, p_min} + {1'b0, p2_eff};
+            m_ab = (c0 < c1) ? c0 : c1;
+            m_cd = (c2 < c3) ? c2 : c3;
+            sgm_m = (m_ab < m_cd) ? m_ab : m_cd;
+        end
+    endfunction
+
     function [15:0] disp_to_rgb565;
         input [6:0] val;
         input [6:0] lo;
@@ -328,7 +347,7 @@ module stereo_core_v2 #(
     // =================================================================
     // 3) 主控状态机（严格 1 拍 1 次 BSRAM 读写，带 1 拍同步读延迟）
     // =================================================================
-    localparam [5:0]
+    localparam [6:0]
         S_IDLE       = 6'd0,
         S_CLR_ROW    = 6'd1,
         S_RD_A_REQ   = 6'd2,
@@ -379,9 +398,30 @@ module stereo_core_v2 #(
         S_WR_REQ     = 6'd37,
         S_WR_ACK     = 6'd38,
         S_HIST_FIN   = 6'd39,
-        S_DONE       = 6'd40;
+        S_DONE       = 6'd40,
+        S_MED_CMP    = 6'd51,
+        S_SORT0      = 6'd52,
+        S_SORT1      = 6'd53,
+        S_SORT2      = 6'd54,
+        S_SORT3      = 6'd55,
+        S_SORT4      = 6'd56,
+        S_SORT5      = 6'd57,
+        S_SORT6      = 6'd58,
+        S_SORT7      = 6'd59,
+        S_SORT8      = 6'd60,
+        S_MED_SEL    = 6'd61,
+        S_MED_PICK   = 6'd62,
+        S_MED_HIST   = 6'd63,
+        S_FWD_WRIT   = 7'd64,
+        S_BWD_WRIT   = 7'd65,
+        S_COST_FIN   = 7'd66,
+        S_FWD_CALC2  = 7'd67,
+        S_BWD_CALC2  = 7'd68,
+        S_COST_SUM   = 7'd69,
+        S_FWD_CALC3  = 7'd70,
+        S_BWD_CALC3  = 7'd71;
 
-    reg [5:0]   st;
+    reg [6:0]   st;
     reg [9:0]   cur_y, out_y;
     reg [2:0]   ymod5, s0, s1, s2, s3, s4;
     reg [1:0]   ymod3, g0, g1, g2;
@@ -417,12 +457,31 @@ module stereo_core_v2 #(
     reg [10:0] best_c_l, sec_c_l, scost_cur, scost_cur_r;
     reg [6:0]  best_d_l, bwd_xr_r;
     reg [7:0]  lhr_p1_r;
+    reg [7:0]  f_p1_h, f_p1_v, f_p1_dl, f_p1_dr;
+    reg [7:0]  f_lh_n, f_lv_n, f_ldl_n, f_ldr_n;
+    reg [7:0]  f_lhr_p1, f_lhr_n;
+    reg [10:0] f_scost;
+    reg [9:0]  nh_raw, nv_raw, ndl_raw, ndr_raw, nhr_raw, bwd_scost;
+    reg [6:0]  f_cost_q8;
+    reg [9:0]  f_s4_q8;
+    reg [8:0]  f_mh, f_mv, f_mdl, f_mdr, f_mhr;
+    reg [8:0]  f_mabh, f_mcdh, f_mabv, f_mcdv, f_mabdl, f_mcddl, f_mabdr, f_mcddr, f_mabhr, f_mcdhr;
+    reg [9:0]  f_totcen, f_totgx;
+    reg [8:0]  f_addcen, f_addgx;
+    reg [4:0]  pc0, pc1, pc2, pc3, pc4;
+    reg [8:0]  addcen_c;
     // LRC
     reg [6:0]  lrc_dl_r;
     // Median 3x3
     reg [1:0]  med_dx;
     reg [6:0]  med_w [0:8];
     reg [6:0]  med_c_r;
+    reg [6:0]  srt [0:8];
+    reg [8:0]  med_ag;
+    reg [3:0]  srt_mcnt;
+    reg [4:0]  srt_idx;
+    reg        med_valid;
+    reg [4:0]  hist_idx_r;
     // Histogram & stretch
     reg [15:0] hist_bin [0:31];
     reg [15:0] hist_tot;
@@ -462,6 +521,16 @@ module stereo_core_v2 #(
         g1 = (g0    == 2'd2) ? 2'd0 : (g0    + 2'd1);
         g2 = ymod3;
     end
+
+    wire mag0 = (med_w[0] != 7'd0) && (abs8_diff({1'b0, med_w[0]}, {1'b0, med_c_r}) <= {1'b0, AGREE_DIFF});
+    wire mag1 = (med_w[1] != 7'd0) && (abs8_diff({1'b0, med_w[1]}, {1'b0, med_c_r}) <= {1'b0, AGREE_DIFF});
+    wire mag2 = (med_w[2] != 7'd0) && (abs8_diff({1'b0, med_w[2]}, {1'b0, med_c_r}) <= {1'b0, AGREE_DIFF});
+    wire mag3 = (med_w[3] != 7'd0) && (abs8_diff({1'b0, med_w[3]}, {1'b0, med_c_r}) <= {1'b0, AGREE_DIFF});
+    wire mag4 = (med_w[4] != 7'd0) && (abs8_diff({1'b0, med_w[4]}, {1'b0, med_c_r}) <= {1'b0, AGREE_DIFF});
+    wire mag5 = (med_w[5] != 7'd0) && (abs8_diff({1'b0, med_w[5]}, {1'b0, med_c_r}) <= {1'b0, AGREE_DIFF});
+    wire mag6 = (med_w[6] != 7'd0) && (abs8_diff({1'b0, med_w[6]}, {1'b0, med_c_r}) <= {1'b0, AGREE_DIFF});
+    wire mag7 = (med_w[7] != 7'd0) && (abs8_diff({1'b0, med_w[7]}, {1'b0, med_c_r}) <= {1'b0, AGREE_DIFF});
+    wire mag8 = (med_w[8] != 7'd0) && (abs8_diff({1'b0, med_w[8]}, {1'b0, med_c_r}) <= {1'b0, AGREE_DIFF});
 
     // 默认写使能清零（每个时钟周期按当前状态打开至多 1 路）
     always @(posedge clk or negedge rst_n) begin
@@ -811,38 +880,52 @@ module stereo_core_v2 #(
                 end
 
                 S_COST_ACC: begin
-                    add_cen = 9'd0;
-                    add_gx  = 9'd0;
-                    // 仅对合法范围内像素累加
+                    // 只算 5 个 popcount -> 寄存器（不再同拍求和）
                     if ((x_idx + cost_dx >= 8'd2) && (x_idx + cost_dx < W_H + 2) &&
                         (x_idx - d_idx + cost_dx >= 8'd2) && (x_idx - d_idx + cost_dx < W_H + 2)) begin
-                        add_cen = {4'd0, popcnt16(cl0_q ^ cr0_q)} +
-                                  {4'd0, popcnt16(cl1_q ^ cr1_q)} +
-                                  {4'd0, popcnt16(cl2_q ^ cr2_q)} +
-                                  {4'd0, popcnt16(cl3_q ^ cr3_q)} +
-                                  {4'd0, popcnt16(cl4_q ^ cr4_q)};
+                        pc0 <= popcnt16(cl0_q ^ cr0_q);
+                        pc1 <= popcnt16(cl1_q ^ cr1_q);
+                        pc2 <= popcnt16(cl2_q ^ cr2_q);
+                        pc3 <= popcnt16(cl3_q ^ cr3_q);
+                        pc4 <= popcnt16(cl4_q ^ cr4_q);
+                        add_gx = 9'd0;
                         if (cost_dx >= 3'd1 && cost_dx <= 3'd3) begin
                             add_gx = {3'd0, abs6_diff(gxl0_q, gxr0_q)} +
                                      {3'd0, abs6_diff(gxl1_q, gxr1_q)} +
                                      {3'd0, abs6_diff(gxl2_q, gxr2_q)};
                         end
+                        f_addgx <= add_gx;
+                    end else begin
+                        pc0 <= 5'd0; pc1 <= 5'd0; pc2 <= 5'd0; pc3 <= 5'd0; pc4 <= 5'd0;
+                        f_addgx <= 9'd0;
                     end
+                    st <= S_COST_SUM;
+                end
+
+                S_COST_SUM: begin
+                    addcen_c = {4'd0, pc0} + {4'd0, pc1} + {4'd0, pc2} + {4'd0, pc3} + {4'd0, pc4};
                     if (cost_dx == 3'd4) begin
-                        cen_c = (((s_cen_acc + add_cen) >> 2) > 9'd90) ? 7'd90 : ((s_cen_acc + add_cen) >> 2);
-                        ad_c  = (((s_gx_acc  + add_gx)  >> 2) > 9'd36) ? 7'd36 : ((s_gx_acc  + add_gx)  >> 2);
-                        cost_we <= 1'b1;
-                        cost_wa <= row_addr;
-                        cost_wd <= (cen_c + ad_c > 7'd127) ? 7'd127 : (cen_c + ad_c);
+                        f_totcen <= {1'b0, s_cen_acc} + {1'b0, addcen_c};
+                        f_totgx  <= {1'b0, s_gx_acc} + {1'b0, f_addgx};
                         cost_dx   <= 3'd0;
                         s_cen_acc <= 9'd0;
                         s_gx_acc  <= 9'd0;
-                        st        <= S_COST_WR;
+                        st        <= S_COST_FIN;
                     end else begin
-                        s_cen_acc <= s_cen_acc + add_cen;
-                        s_gx_acc  <= s_gx_acc  + add_gx;
+                        s_cen_acc <= s_cen_acc + addcen_c;
+                        s_gx_acc  <= s_gx_acc  + f_addgx;
                         cost_dx   <= cost_dx + 3'd1;
                         st        <= S_COST_ISS;
                     end
+                end
+
+                S_COST_FIN: begin
+                    cen_c = ((f_totcen >> 2) > 10'd90) ? 7'd90 : f_totcen[8:2];
+                    ad_c  = ((f_totgx  >> 2) > 10'd36) ? 7'd36 : {1'b0, f_totgx[7:2]};
+                    cost_we <= 1'b1;
+                    cost_wa <= row_addr;
+                    cost_wd <= (cen_c + ad_c > 7'd127) ? 7'd127 : (cen_c + ad_c);
+                    st <= S_COST_WR;
                 end
 
                 S_COST_WR: begin
@@ -917,64 +1000,122 @@ module stereo_core_v2 #(
                     dr_m1 <= 8'd255; dr_c <= ldr_q;
                     cost_c_r <= cost_q;
 
-                    cost_ra <= row_addr + 15'd2;
-                    lh_ra   <= 7'd2;
-                    lv_ra   <= row_addr + 15'd2;
-                    ldl_ra  <= (x_idx > 0) ? (row_addr - D_CNT + 15'd2) : 15'd0;
-                    ldr_ra  <= (x_idx < W_H - 1) ? (row_addr + D_CNT + 15'd2) : 15'd0;
                     st      <= S_FWD_STEP;
                 end
 
                 S_FWD_STEP: begin
+                    // ---- CALC 拍：只算 L(d)，结果入寄存器（不写 RAM / 不比较） ----
+                    // 用阻塞临时量取当前 d+1（下一拍 q 仍是同一地址，WRIT 拍移位直接用 q）
                     lh_p1 = (d_idx < MAX_DISP_H) ? (lh_ping ? lhb_q : lha_q) : 8'd255;
                     lv_p1 = (d_idx < MAX_DISP_H) ? lv_q : 8'd255;
                     dl_p1 = (d_idx < MAX_DISP_H) ? ldl_q : 8'd255;
                     dr_p1 = (d_idx < MAX_DISP_H) ? ldr_q : 8'd255;
+                    f_p1_h  <= lh_p1;
+                    f_p1_v  <= lv_p1;
+                    f_p1_dl <= dl_p1;
+                    f_p1_dr <= dr_p1;
 
-                    lh_n = (x_idx == 8'd0) ? {1'b0, cost_c_r}
-                                           : sgm_update({1'b0, cost_c_r}, lh_c, lh_m1, lh_p1, min_h_prev, p2_h_r);
-                    if (cur_y <= 10'd4) begin
-                        lv_n  = {1'b0, cost_c_r};
-                        ldl_n = {1'b0, cost_c_r};
-                        ldr_n = {1'b0, cost_c_r};
-                    end else begin
-                        lv_n  = sgm_update({1'b0, cost_c_r}, lv_c, lv_m1, lv_p1, min_v_cur, p2_v_r);
-                        ldl_n = (x_idx > 0) ? sgm_update({1'b0, cost_c_r}, dl_c, dl_m1, dl_p1, min_dl_cur, p2_dl_r)
-                                            : {1'b0, cost_c_r};
-                        ldr_n = (x_idx < W_H - 1) ? sgm_update({1'b0, cost_c_r}, dr_c, dr_m1, dr_p1, min_dr_cur, p2_dr_r)
-                                                  : {1'b0, cost_c_r};
+                    if ({1'b0, lh_c} < ({1'b0, lh_m1} + {1'b0, SGM_P1}))
+                        f_mabh <= {1'b0, lh_c};
+                    else
+                        f_mabh <= {1'b0, lh_m1} + {1'b0, SGM_P1};
+                    f_mcdh <= (({1'b0, lh_p1} + {1'b0, SGM_P1}) < ({1'b0, min_h_prev} + {1'b0, p2_h_r}))
+                              ? ({1'b0, lh_p1} + {1'b0, SGM_P1})
+                              : ({1'b0, min_h_prev} + {1'b0, p2_h_r});
+                    if ({1'b0, lv_c} < ({1'b0, lv_m1} + {1'b0, SGM_P1}))
+                        f_mabv <= {1'b0, lv_c};
+                    else
+                        f_mabv <= {1'b0, lv_m1} + {1'b0, SGM_P1};
+                    f_mcdv <= (({1'b0, lv_p1} + {1'b0, SGM_P1}) < ({1'b0, min_v_cur} + {1'b0, p2_v_r}))
+                              ? ({1'b0, lv_p1} + {1'b0, SGM_P1})
+                              : ({1'b0, min_v_cur} + {1'b0, p2_v_r});
+                    if ({1'b0, dl_c} < ({1'b0, dl_m1} + {1'b0, SGM_P1}))
+                        f_mabdl <= {1'b0, dl_c};
+                    else
+                        f_mabdl <= {1'b0, dl_m1} + {1'b0, SGM_P1};
+                    f_mcddl <= (({1'b0, dl_p1} + {1'b0, SGM_P1}) < ({1'b0, min_dl_cur} + {1'b0, p2_dl_r}))
+                               ? ({1'b0, dl_p1} + {1'b0, SGM_P1})
+                               : ({1'b0, min_dl_cur} + {1'b0, p2_dl_r});
+                    if ({1'b0, dr_c} < ({1'b0, dr_m1} + {1'b0, SGM_P1}))
+                        f_mabdr <= {1'b0, dr_c};
+                    else
+                        f_mabdr <= {1'b0, dr_m1} + {1'b0, SGM_P1};
+                    f_mcddr <= (({1'b0, dr_p1} + {1'b0, SGM_P1}) < ({1'b0, min_dr_cur} + {1'b0, p2_dr_r}))
+                               ? ({1'b0, dr_p1} + {1'b0, SGM_P1})
+                               : ({1'b0, min_dr_cur} + {1'b0, p2_dr_r});
+
+                    // 发起 d+2 读取（2 拍延迟 -> 正好在下一个 CALC 拍可用）
+                    if (d_idx < MAX_DISP_H) begin
+                        cost_ra <= (d_idx + 2 <= MAX_DISP_H) ? (row_addr + d_idx + 15'd2) : (row_addr + MAX_DISP_H);
+                        lh_ra   <= (d_idx + 2 <= MAX_DISP_H) ? (d_idx + 7'd2) : MAX_DISP_H;
+                        lv_ra   <= (d_idx + 2 <= MAX_DISP_H) ? (row_addr + d_idx + 15'd2) : (row_addr + MAX_DISP_H);
+                        ldl_ra  <= (x_idx > 0) ? ((d_idx + 2 <= MAX_DISP_H) ? (row_addr - D_CNT + d_idx + 15'd2) : (row_addr - D_CNT + MAX_DISP_H)) : 15'd0;
+                        ldr_ra  <= (x_idx < W_H - 1) ? ((d_idx + 2 <= MAX_DISP_H) ? (row_addr + D_CNT + d_idx + 15'd2) : (row_addr + D_CNT + MAX_DISP_H)) : 15'd0;
                     end
+                    f_cost_q8 <= cost_q;
+                    st <= S_FWD_CALC2;
+                end
 
-                    lh_wa <= d_idx; lh_wd <= lh_n;
+                S_FWD_CALC2: begin
+                    f_mh  <= (f_mabh < f_mcdh) ? f_mabh : f_mcdh;
+                    f_mv  <= (f_mabv < f_mcdv) ? f_mabv : f_mcdv;
+                    f_mdl <= (f_mabdl < f_mcddl) ? f_mabdl : f_mcddl;
+                    f_mdr <= (f_mabdr < f_mcddr) ? f_mabdr : f_mcddr;
+                    st <= S_FWD_CALC3;
+                end
+
+                S_FWD_CALC3: begin
+                    if (x_idx == 8'd0) f_lh_n <= {1'b0, cost_c_r};
+                    else begin
+                        nh_raw = {2'b00, cost_c_r} + {1'b0, f_mh} - {2'b00, min_h_prev};
+                        f_lh_n <= (nh_raw > 10'd255) ? 8'd255 : nh_raw[7:0];
+                    end
+                    if (cur_y <= 10'd4) begin
+                        f_lv_n  <= {1'b0, cost_c_r};
+                        f_ldl_n <= {1'b0, cost_c_r};
+                        f_ldr_n <= {1'b0, cost_c_r};
+                    end else begin
+                        nv_raw = {2'b00, cost_c_r} + {1'b0, f_mv} - {2'b00, min_v_cur};
+                        f_lv_n  <= (nv_raw > 10'd255) ? 8'd255 : nv_raw[7:0];
+                        if (x_idx > 0) begin
+                            ndl_raw = {2'b00, cost_c_r} + {1'b0, f_mdl} - {2'b00, min_dl_cur};
+                            f_ldl_n <= (ndl_raw > 10'd255) ? 8'd255 : ndl_raw[7:0];
+                        end else f_ldl_n <= {1'b0, cost_c_r};
+                        if (x_idx < W_H - 1) begin
+                            ndr_raw = {2'b00, cost_c_r} + {1'b0, f_mdr} - {2'b00, min_dr_cur};
+                            f_ldr_n <= (ndr_raw > 10'd255) ? 8'd255 : ndr_raw[7:0];
+                        end else f_ldr_n <= {1'b0, cost_c_r};
+                    end
+                    st <= S_FWD_WRIT;
+                end
+
+                S_FWD_WRIT: begin
+                    // ---- WRIT 拍：写 RAM + 最小值比较 + s4 求和 + 3-tap 移位 + 推进 ----
+                    lh_wa <= d_idx; lh_wd <= f_lh_n;
                     if (lh_ping) lha_we <= 1'b1; else lhb_we <= 1'b1;
-                    lv_wa  <= row_addr + d_idx; lv_wd  <= lv_n;  lv_we  <= 1'b1;
-                    ldl_wa <= row_addr + d_idx; ldl_wd <= ldl_n; ldl_we <= 1'b1;
-                    ldr_wa <= row_addr + d_idx; ldr_wd <= ldr_n; ldr_we <= 1'b1;
+                    lv_wa  <= row_addr + d_idx; lv_wd  <= f_lv_n;  lv_we  <= 1'b1;
+                    ldl_wa <= row_addr + d_idx; ldl_wd <= f_ldl_n; ldl_we <= 1'b1;
+                    ldr_wa <= row_addr + d_idx; ldr_wd <= f_ldr_n; ldr_we <= 1'b1;
                     s4_wa  <= row_addr + d_idx;
-                    s4_wd  <= {2'b0, lh_n} + {2'b0, lv_n} + {2'b0, ldl_n} + {2'b0, ldr_n};
+                    s4_wd  <= {2'b0, f_lh_n} + {2'b0, f_lv_n} + {2'b0, f_ldl_n} + {2'b0, f_ldr_n};
                     s4_we  <= 1'b1;
 
-                    if (lh_n  < min_h_next)  min_h_next  <= lh_n;
-                    if (lv_n  < min_v_next)  min_v_next  <= lv_n;
-                    if (ldl_n < min_dl_next) min_dl_next <= ldl_n;
-                    if (ldr_n < min_dr_next) min_dr_next <= ldr_n;
+                    if (f_lh_n  < min_h_next)  min_h_next  <= f_lh_n;
+                    if (f_lv_n  < min_v_next)  min_v_next  <= f_lv_n;
+                    if (f_ldl_n < min_dl_next) min_dl_next <= f_ldl_n;
+                    if (f_ldr_n < min_dr_next) min_dr_next <= f_ldr_n;
 
-                    // 移位 3-tap & 预取 d+2
-                    lh_m1 <= lh_c; lh_c <= lh_p1;
-                    lv_m1 <= lv_c; lv_c <= lv_p1;
-                    dl_m1 <= dl_c; dl_c <= dl_p1;
-                    dr_m1 <= dr_c; dr_c <= dr_p1;
-                    cost_c_r <= cost_q;
+                    lh_m1 <= lh_c; lh_c <= f_p1_h;
+                    lv_m1 <= lv_c; lv_c <= f_p1_v;
+                    dl_m1 <= dl_c; dl_c <= f_p1_dl;
+                    dr_m1 <= dr_c; dr_c <= f_p1_dr;
+                    cost_c_r <= f_cost_q8;
 
                     if (d_idx == MAX_DISP_H) begin
                         st <= S_FWD_END;
                     end else begin
-                        cost_ra <= (d_idx + 3 <= MAX_DISP_H) ? (row_addr + d_idx + 15'd3) : (row_addr + MAX_DISP_H);
-                        lh_ra   <= (d_idx + 3 <= MAX_DISP_H) ? (d_idx + 7'd3) : MAX_DISP_H;
-                        lv_ra   <= (d_idx + 3 <= MAX_DISP_H) ? (row_addr + d_idx + 15'd3) : (row_addr + MAX_DISP_H);
-                        ldl_ra  <= (x_idx > 0) ? ((d_idx + 3 <= MAX_DISP_H) ? (row_addr - D_CNT + d_idx + 15'd3) : (row_addr - D_CNT + MAX_DISP_H)) : 15'd0;
-                        ldr_ra  <= (x_idx < W_H - 1) ? ((d_idx + 3 <= MAX_DISP_H) ? (row_addr + D_CNT + d_idx + 15'd3) : (row_addr + D_CNT + MAX_DISP_H)) : 15'd0;
-                        d_idx   <= d_idx + 7'd1;
+                        d_idx <= d_idx + 7'd1;
+                        st    <= S_FWD_STEP;
                     end
                 end
 
@@ -1059,40 +1200,70 @@ module stereo_core_v2 #(
                 end
 
                 S_BWD_STEP: begin
+                    // ---- CALC1：第 5 路径取 d+1 + 预取 d+2 ----
                     lhr_p1 = (d_idx < MAX_DISP_H) ? (lhr_ping ? lhrb_q : lhra_q) : 8'd255;
-                    lhr_n  = (x_idx == W_H - 1) ? {1'b0, cost_c_r}
-                                                : sgm_update({1'b0, cost_c_r}, lhr_c, lhr_m1, lhr_p1, min_hr_prev, p2_hr_r);
-                    lhr_wa <= d_idx; lhr_wd <= lhr_n;
-                    if (lhr_ping) lhra_we <= 1'b1; else lhrb_we <= 1'b1;
-                    if (lhr_n < min_hr_next) min_hr_next <= lhr_n;
+                    f_lhr_p1 <= lhr_p1;
+                    if ({1'b0, lhr_c} < ({1'b0, lhr_m1} + {1'b0, SGM_P1}))
+                        f_mabhr <= {1'b0, lhr_c};
+                    else
+                        f_mabhr <= {1'b0, lhr_m1} + {1'b0, SGM_P1};
+                    f_mcdhr <= (({1'b0, lhr_p1} + {1'b0, SGM_P1}) < ({1'b0, min_hr_prev} + {1'b0, p2_hr_r}))
+                               ? ({1'b0, lhr_p1} + {1'b0, SGM_P1})
+                               : ({1'b0, min_hr_prev} + {1'b0, p2_hr_r});
+                    f_cost_q8 <= cost_q;
+                    f_s4_q8   <= s4_q;
+                    if (d_idx < MAX_DISP_H) begin
+                        cost_ra <= (d_idx + 2 <= MAX_DISP_H) ? (row_addr + d_idx + 15'd2) : (row_addr + MAX_DISP_H);
+                        s4_ra   <= (d_idx + 2 <= MAX_DISP_H) ? (row_addr + d_idx + 15'd2) : (row_addr + MAX_DISP_H);
+                        lhr_ra  <= (d_idx + 2 <= MAX_DISP_H) ? (d_idx + 7'd2) : MAX_DISP_H;
+                    end
+                    st <= S_BWD_CALC2;
+                end
 
-                    scost_cur = {1'b0, s4_c_r} + {3'b0, lhr_n};
-                    sct_wa <= d_idx; sct_wd <= scost_cur; sct_we <= 1'b1;
+                S_BWD_CALC2: begin
+                    f_mhr <= (f_mabhr < f_mcdhr) ? f_mabhr : f_mcdhr;
+                    st <= S_BWD_CALC3;
+                end
+
+                S_BWD_CALC3: begin
+                    if (x_idx == W_H - 1) f_lhr_n <= {1'b0, cost_c_r};
+                    else begin
+                        nhr_raw = {2'b00, cost_c_r} + {1'b0, f_mhr} - {2'b00, min_hr_prev};
+                        f_lhr_n <= (nhr_raw > 10'd255) ? 8'd255 : nhr_raw[7:0];
+                    end
+                    st <= S_BWD_WRIT;
+                end
+
+                S_BWD_WRIT: begin
+                    // ---- WRIT：写 RAM + 最小值 + WTA + 右目表更新 ----
+                    lhr_wa <= d_idx; lhr_wd <= f_lhr_n;
+                    if (lhr_ping) lhra_we <= 1'b1; else lhrb_we <= 1'b1;
+                    if (f_lhr_n < min_hr_next) min_hr_next <= f_lhr_n;
+
+                    bwd_scost = {1'b0, s4_c_r} + {3'b0, f_lhr_n};
+                    sct_wa <= d_idx; sct_wd <= bwd_scost; sct_we <= 1'b1;
 
                     if (d_idx <= x_idx) begin
-                        if (scost_cur < best_c_l) begin
-                            best_c_l <= scost_cur;
+                        if (bwd_scost < best_c_l) begin
+                            best_c_l <= bwd_scost;
                             best_d_l <= d_idx;
                         end
-                        // 发起右目当前最小代价读（同步 1W1R 需经 S_BWD_RWAIT 等待 1 拍再读 mcr_q）
                         mcr_ra      <= x_idx - d_idx;
                         bwd_xr_r    <= x_idx - d_idx;
-                        scost_cur_r <= scost_cur;
-                        lhr_p1_r    <= lhr_p1;
+                        scost_cur_r <= bwd_scost;
+                        lhr_p1_r    <= f_lhr_p1;
                         st          <= S_BWD_RWAIT;
                     end else begin
-                        lhr_m1   <= lhr_c; lhr_c <= lhr_p1;
-                        cost_c_r <= cost_q;
-                        s4_c_r   <= s4_q;
+                        lhr_m1   <= lhr_c; lhr_c <= f_lhr_p1;
+                        cost_c_r <= f_cost_q8;
+                        s4_c_r   <= f_s4_q8;
                         if (d_idx == MAX_DISP_H) begin
                             d_idx  <= 7'd0;
                             sct_ra <= 7'd0;
                             st     <= S_BWD_SEC;
                         end else begin
-                            cost_ra <= (d_idx + 2 <= MAX_DISP_H) ? (row_addr + d_idx + 15'd2) : (row_addr + MAX_DISP_H);
-                            s4_ra   <= (d_idx + 2 <= MAX_DISP_H) ? (row_addr + d_idx + 15'd2) : (row_addr + MAX_DISP_H);
-                            lhr_ra  <= (d_idx + 2 <= MAX_DISP_H) ? (d_idx + 7'd2) : MAX_DISP_H;
-                            d_idx   <= d_idx + 7'd1;
+                            d_idx <= d_idx + 7'd1;
+                            st    <= S_BWD_STEP;
                         end
                     end
                 end
@@ -1112,8 +1283,8 @@ module stereo_core_v2 #(
                         bdr_wa <= bwd_xr_r; bdr_wd <= d_idx;       bdr_we <= 1'b1;
                     end
                     lhr_m1   <= lhr_c; lhr_c <= lhr_p1_r;
-                    cost_c_r <= cost_q;
-                    s4_c_r   <= s4_q;
+                    cost_c_r <= f_cost_q8;
+                    s4_c_r   <= f_s4_q8;
                     if (d_idx == MAX_DISP_H) begin
                         d_idx  <= 7'd0;
                         sct_ra <= 7'd0;
@@ -1230,41 +1401,123 @@ module stereo_core_v2 #(
                 end
 
                 S_MED_OUT: begin
-                    med_c_r = med_w[4];
+                    med_c_r <= med_w[4];
+                    st <= S_MED_CMP;
+                end
+
+                S_MED_CMP: begin
+                    srt[0] <= mag0 ? med_w[0] : 7'd0;
+                    srt[1] <= mag1 ? med_w[1] : 7'd0;
+                    srt[2] <= mag2 ? med_w[2] : 7'd0;
+                    srt[3] <= mag3 ? med_w[3] : 7'd0;
+                    srt[4] <= mag4 ? med_w[4] : 7'd0;
+                    srt[5] <= mag5 ? med_w[5] : 7'd0;
+                    srt[6] <= mag6 ? med_w[6] : 7'd0;
+                    srt[7] <= mag7 ? med_w[7] : 7'd0;
+                    srt[8] <= mag8 ? med_w[8] : 7'd0;
+                    med_ag <= {mag8, mag7, mag6, mag5, mag4, mag3, mag2, mag1, mag0};
+                    st <= S_SORT0;
+                end
+
+                S_SORT0: begin
+                    srt_mcnt <= {3'd0,mag0} + {3'd0,mag1} + {3'd0,mag2} + {3'd0,mag3} + {3'd0,mag4}
+                             + {3'd0,mag5} + {3'd0,mag6} + {3'd0,mag7} + {3'd0,mag8};
+                    if (srt[0] > srt[1]) begin srt[0] <= srt[1]; srt[1] <= srt[0]; end
+                    if (srt[2] > srt[3]) begin srt[2] <= srt[3]; srt[3] <= srt[2]; end
+                    if (srt[4] > srt[5]) begin srt[4] <= srt[5]; srt[5] <= srt[4]; end
+                    if (srt[6] > srt[7]) begin srt[6] <= srt[7]; srt[7] <= srt[6]; end
+                    st <= S_SORT1;
+                end
+
+                S_SORT1: begin
+                    if (srt[1] > srt[2]) begin srt[1] <= srt[2]; srt[2] <= srt[1]; end
+                    if (srt[3] > srt[4]) begin srt[3] <= srt[4]; srt[4] <= srt[3]; end
+                    if (srt[5] > srt[6]) begin srt[5] <= srt[6]; srt[6] <= srt[5]; end
+                    if (srt[7] > srt[8]) begin srt[7] <= srt[8]; srt[8] <= srt[7]; end
+                    st <= S_SORT2;
+                end
+
+                S_SORT2: begin
+                    if (srt[0] > srt[1]) begin srt[0] <= srt[1]; srt[1] <= srt[0]; end
+                    if (srt[2] > srt[3]) begin srt[2] <= srt[3]; srt[3] <= srt[2]; end
+                    if (srt[4] > srt[5]) begin srt[4] <= srt[5]; srt[5] <= srt[4]; end
+                    if (srt[6] > srt[7]) begin srt[6] <= srt[7]; srt[7] <= srt[6]; end
+                    st <= S_SORT3;
+                end
+
+                S_SORT3: begin
+                    if (srt[1] > srt[2]) begin srt[1] <= srt[2]; srt[2] <= srt[1]; end
+                    if (srt[3] > srt[4]) begin srt[3] <= srt[4]; srt[4] <= srt[3]; end
+                    if (srt[5] > srt[6]) begin srt[5] <= srt[6]; srt[6] <= srt[5]; end
+                    if (srt[7] > srt[8]) begin srt[7] <= srt[8]; srt[8] <= srt[7]; end
+                    st <= S_SORT4;
+                end
+
+                S_SORT4: begin
+                    if (srt[0] > srt[1]) begin srt[0] <= srt[1]; srt[1] <= srt[0]; end
+                    if (srt[2] > srt[3]) begin srt[2] <= srt[3]; srt[3] <= srt[2]; end
+                    if (srt[4] > srt[5]) begin srt[4] <= srt[5]; srt[5] <= srt[4]; end
+                    if (srt[6] > srt[7]) begin srt[6] <= srt[7]; srt[7] <= srt[6]; end
+                    st <= S_SORT5;
+                end
+
+                S_SORT5: begin
+                    if (srt[1] > srt[2]) begin srt[1] <= srt[2]; srt[2] <= srt[1]; end
+                    if (srt[3] > srt[4]) begin srt[3] <= srt[4]; srt[4] <= srt[3]; end
+                    if (srt[5] > srt[6]) begin srt[5] <= srt[6]; srt[6] <= srt[5]; end
+                    if (srt[7] > srt[8]) begin srt[7] <= srt[8]; srt[8] <= srt[7]; end
+                    st <= S_SORT6;
+                end
+
+                S_SORT6: begin
+                    if (srt[0] > srt[1]) begin srt[0] <= srt[1]; srt[1] <= srt[0]; end
+                    if (srt[2] > srt[3]) begin srt[2] <= srt[3]; srt[3] <= srt[2]; end
+                    if (srt[4] > srt[5]) begin srt[4] <= srt[5]; srt[5] <= srt[4]; end
+                    if (srt[6] > srt[7]) begin srt[6] <= srt[7]; srt[7] <= srt[6]; end
+                    st <= S_SORT7;
+                end
+
+                S_SORT7: begin
+                    if (srt[1] > srt[2]) begin srt[1] <= srt[2]; srt[2] <= srt[1]; end
+                    if (srt[3] > srt[4]) begin srt[3] <= srt[4]; srt[4] <= srt[3]; end
+                    if (srt[5] > srt[6]) begin srt[5] <= srt[6]; srt[6] <= srt[5]; end
+                    if (srt[7] > srt[8]) begin srt[7] <= srt[8]; srt[8] <= srt[7]; end
+                    st <= S_SORT8;
+                end
+
+                S_SORT8: begin
+                    if (srt[0] > srt[1]) begin srt[0] <= srt[1]; srt[1] <= srt[0]; end
+                    if (srt[2] > srt[3]) begin srt[2] <= srt[3]; srt[3] <= srt[2]; end
+                    if (srt[4] > srt[5]) begin srt[4] <= srt[5]; srt[5] <= srt[4]; end
+                    if (srt[6] > srt[7]) begin srt[6] <= srt[7]; srt[7] <= srt[6]; end
+                    st <= S_MED_SEL;
+                end
+
+                S_MED_SEL: begin
+                    srt_idx   <= 5'd9 - {1'b0, srt_mcnt} + {2'b00, srt_mcnt[3:1]};
+                    med_valid <= !(med_c_r == 7'd0 || cur_y < 10'd2 || x_idx == 8'd0 || x_idx == W_H - 1)
+                                 && (srt_mcnt >= MIN_AGREE);
+                    st <= S_MED_PICK;
+                end
+
+                S_MED_PICK: begin
                     out_wa <= x_idx;
                     out_we <= 1'b1;
-                    if (med_c_r == 7'd0 || cur_y < 10'd2 || x_idx == 8'd0 || x_idx == W_H - 1) begin
+                    if (med_valid) begin
+                        out_wd     <= srt[srt_idx];
+                        hist_idx_r <= srt[srt_idx][6:2];
+                    end else begin
                         out_wd      <= 7'd0;
                         invalid_cnt <= invalid_cnt + 20'd1;
-                    end else begin
-                        mcnt = 4'd0;
-                        for (k = 0; k < 9; k = k + 1) begin
-                            mv_n = med_w[k];
-                            if (mv_n != 7'd0 &&
-                                ((mv_n >= med_c_r ? mv_n - med_c_r : med_c_r - mv_n) <= AGREE_DIFF)) begin
-                                mvals[mcnt] = mv_n;
-                                mcnt = mcnt + 4'd1;
-                            end
-                        end
-                        if (mcnt >= MIN_AGREE) begin
-                            for (k = 0; k < 9; k = k + 1) begin
-                                if (k < mcnt) begin
-                                    for (j = k + 1; j < 9; j = j + 1) begin
-                                        if (j < mcnt && mvals[j] < mvals[k]) begin
-                                            mtmp = mvals[k]; mvals[k] = mvals[j]; mvals[j] = mtmp;
-                                        end
-                                    end
-                                end
-                            end
-                            out_wd <= mvals[mcnt >> 1];
-                            hist_bin[mvals[mcnt >> 1][6:2]] <= hist_bin[mvals[mcnt >> 1][6:2]] + 16'd1;
-                            hist_tot <= hist_tot + 16'd1;
-                        end else begin
-                            out_wd      <= 7'd0;
-                            invalid_cnt <= invalid_cnt + 20'd1;
-                        end
                     end
+                    st <= S_MED_HIST;
+                end
 
+                S_MED_HIST: begin
+                    if (med_valid) begin
+                        hist_bin[hist_idx_r] <= hist_bin[hist_idx_r] + 16'd1;
+                        hist_tot <= hist_tot + 16'd1;
+                    end
                     if (x_idx == W_H - 1) begin
                         w_beat <= 5'd0;
                         sub_i  <= 4'd0;
@@ -1357,7 +1610,7 @@ module stereo_core_v2 #(
                         else if (next_span <= 7'd48) str_inv_q8 <= 9'd42;
                         else if (next_span <= 7'd64) str_inv_q8 <= 9'd32;
                         else                         str_inv_q8 <= 9'd20;
-                        invalid_pct <= (invalid_cnt * 20'd100) / (IMG_H * W_H);
+                        invalid_pct <= ((invalid_cnt * 20'd273) >> 18) > 20'd100 ? 8'd100 : ((invalid_cnt * 20'd273) >> 18);
                         st          <= S_DONE;
                     end
                 end
