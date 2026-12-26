@@ -21,12 +21,17 @@ def data(name):
     require(summary["hardware_matches"] is True and summary["matched"] == summary["validated"] >= 120
             and summary["rate"]["delivered_hz"] >= 30 and not summary["hardware_errors"]
             and summary["accuracy_verified"] is False, "station did not qualify")
-    require(re.fullmatch(r"(?:guard42|osr[12]|osr2_guard42)_\d{8}_\d{6}_\d{6}_s[123]",s["run"])
+    require(re.fullmatch(r"(?:guard42|osr[12]|osr[23]_guard42)_\d{8}_\d{6}_\d{6}_s[123]",s["run"])
             and re.fullmatch(r"trial19_\d{8}_\d{6}_\d{3}",s["wired"]), "bad local run")
     mode = s["run"][:4].upper() if s["run"].startswith("osr") else "OSC9"
     require(s["transport"]==mode and not re.match(r"osr2_\d",s["run"]), "unusable receiver mode")
-    return dict(proof=name, summary=sha(parent/"summary.json"), run=s["run"],
-                transport=s["transport"], wired=s["wired"], metric_accuracy_proven=False)
+    entry = dict(proof=name, summary=sha(parent/"summary.json"), run=s["run"],
+                 transport=s["transport"], wired=s["wired"], metric_accuracy_proven=False)
+    if mode == "OSR3":
+        require(re.fullmatch(r"osr3_host_\d{8}_\d{6}_\d{6}\.json", s["host_bridge"])
+                and re.fullmatch(r"[a-f0-9]{64}", s["witness"]), "missing native witness")
+        entry.update(bridge=s["host_bridge"], witness=s["witness"])
+    return entry
 
 
 def current_trial(record):
@@ -140,6 +145,7 @@ if __name__ == "__main__":
     action=parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--select",metavar="PROOF")
     action.add_argument("--inspect",action="store_true")
+    action.add_argument("--witness",metavar="OSR3_RUN")
     action.add_argument("--live",action="store_true")
     action.add_argument("--recheck",action="store_true")
     action.add_argument("--bench",type=int,choices=(60,600))
@@ -153,6 +159,10 @@ if __name__ == "__main__":
         entry = selected()
         if args.inspect:
             print(entry["run"])
+        elif args.witness:
+            require(entry["transport"]=="OSR3" and entry["run"]==args.witness
+                    and entry["witness"]==sha(OUT/entry["bridge"]), "OSR3 witness changed")
+            print(entry["bridge"])
         elif args.recheck:
             refresh(entry)
         elif args.bench:

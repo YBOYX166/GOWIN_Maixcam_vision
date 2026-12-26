@@ -10,7 +10,8 @@ from hashlib import sha256
 import time
 
 from dev_roll import require, save, np
-from prove_live import session, compact
+from prove_live import session
+from geometry_v11.v19 import compact, osr3_live
 from geometry_v11 import isolated_input
 from geometry_v11.v19.throughput import distinct
 from receive_sweep import net
@@ -75,7 +76,9 @@ def run(proof, seconds=35, reader="iocp"):
     require(12<=seconds<=180, "12 to 180 seconds")
     right, geom, grid = session(proof)
     mode = right["transport"]
-    rx = compact.publisher(geom.wire, grid, sha256(grid).hexdigest(), reader, mode)
+    key = sha256(grid).hexdigest()
+    rx = (osr3_live.publisher(geom.wire, grid, key, reader) if mode == "OSR3" else
+          compact.publisher(geom.wire, grid, key, reader, mode))
     events = rx.delivery = Record(seconds)
     events.observe(rx.dec)
     before = net()

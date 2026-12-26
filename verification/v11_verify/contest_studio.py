@@ -80,7 +80,11 @@ def serve(port=18615, seconds=0, review=False, history=True, reader="direct", sh
                 binding, geom, grid = current()
             if geom.wire.epoch == 99:
                 from geometry_v11.quality import cloud_input as isolated_input
-                isolated_input.versions(reader)
+                if trial19 and binding["transport"] == "OSR3":
+                    from geometry_v11.v19 import osr3_live as isolated_input
+                    isolated_input.versions(reader, "OSR3")
+                else:
+                    isolated_input.versions(reader)
             destination = RESULTS/("contest_"+stamp())
             destination.mkdir()
             extra = [Path(__file__), Path(__file__).with_name("studio_history.py"),

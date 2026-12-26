@@ -9,9 +9,8 @@ import time
 
 from dev_roll import require
 from dev_pixels import sha, stamp, get, store, RESULTS
-from geometry_v11.quality import cloud_input
-from geometry_v11.v19 import compact
-from qualification import decode
+from geometry_v11.v19 import osr3_live as cloud_input
+from qualification_osr3 import decode
 import bringup as bench
 
 
@@ -27,7 +26,7 @@ def session(name):
             and summary["matched"] == summary["validated"] == timing["validated"] >= 120
             and not summary["hardware_errors"] and not timing["failure"]
             and summary["timing"] == sha(d/"timing.json") and start["audit"] == sha(Path(bench.__file__))
-            and start["receiver"] == compact.versions(start["reader"], binding["transport"])
+            and start["receiver"] == cloud_input.versions(start["reader"], binding["transport"])
             and timing["start"] == sha(d/"start.json") and timing["evidence"] == sha(d/"numeric.json"),
             "invalid UART and UDP evidence")
     binding.update(receive_proof=sha(d/"summary.json"), signed_external=False)
@@ -44,7 +43,7 @@ def run(wired, seconds=16, reader="iocp", uart="COM9"):
     d.mkdir()
     print(d.name, mode, reader, flush=True)
     start = store(d/"start.json", dict(binding=binding, reader=reader, seconds=seconds,
-                  receiver=compact.versions(reader, mode), entry=sha(Path(__file__)), audit=sha(Path(bench.__file__))))
+                  receiver=cloud_input.versions(reader, mode), entry=sha(Path(__file__)), audit=sha(Path(bench.__file__))))
     stop, ready = threading.Event(), threading.Event()
     packets, problem, rows, samples = [], [], [], []
     parser = bench.Parser()

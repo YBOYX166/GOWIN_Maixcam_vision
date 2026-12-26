@@ -1,7 +1,8 @@
 # Explicit SRAM-only local bench. No flash, server, adapter or Windows changes.
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidatePattern('^(guard42|osr[12]|osr2_guard42)_\d{8}_\d{6}_\d{6}_s[123]$')][string]$Run,
+    [Parameter(Mandatory)][ValidatePattern('^(guard42|osr[12]|osr[23]_guard42)_\d{8}_\d{6}_\d{6}_s[123]$')][string]$Run,
+    [ValidatePattern('^osr3_host_\d{8}_\d{6}_\d{6}\.json$')][string]$Bridge,
     [Parameter(Mandatory)][int]$Interface,
     [Parameter(Mandatory)][string]$LocalAddress,
     [switch]$IsolatedCable,
@@ -26,9 +27,18 @@ function Confirm-DirectPort {
 }
 $env:PG200_LOCAL_MAC=Confirm-DirectPort
 $env:PG200_LOCAL_IP=$LocalAddress
-$row=python -s -B -X utf8 "$PSScriptRoot/qualification.py" $Run
+if($Run.StartsWith('osr3_guard42_')){
+    if(!$Bridge){throw 'OSR3 requires its explicit native/RTL witness'}
+    $row=python -s -B -X utf8 "$PSScriptRoot/qualification_osr3.py" $Run $Bridge
+}else{
+    if($Bridge){throw 'OSR3 evidence cannot be supplied to another station'}
+    $row=python -s -B -X utf8 "$PSScriptRoot/qualification.py" $Run
+}
 if($LASTEXITCODE){throw 'Build or receiver qualification failed'}
 $data=$row|ConvertFrom-Json
+if($Bridge -and ($data.host.bridge -cne $Bridge -or $data.host.reader.transport -cne 'OSR3' -or
+   $data.host.reader.native.variant -cne 'ready3' -or
+   $data.host.witness -notmatch '^[a-f0-9]{64}$')){throw 'Invalid OSR3 host/RTL witness'}
 if(!$data.receipt -or $data.epoch -ne 99 -or $data.sensor_class -ne 42 -or
    $data.measurement_verified -ne $false -or !$data.pass_internal -or !$data.private -or
    $data.mode -ne 'sram_only' -or $data.port -ne 52010 -or $data.run -ne $Run -or

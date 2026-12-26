@@ -45,11 +45,18 @@ if(!$Program -and !$CheckOnly){
     exit $LASTEXITCODE
 }
 $run=& python -s -B -X utf8 -u "$PSScriptRoot/selection.py" --inspect
-if($LASTEXITCODE -or @($run).Count -ne 1 -or $run -notmatch '^(guard42|osr[12]|osr2_guard42)_\d{8}_\d{6}_\d{6}_s[123]$'){
+if($LASTEXITCODE -or @($run).Count -ne 1 -or $run -notmatch '^(guard42|osr[12]|osr[23]_guard42)_\d{8}_\d{6}_\d{6}_s[123]$'){
     throw 'Unverified station selection. No fallback.'
 }
 $load=@('-NoProfile','-NonInteractive','-File',"$PSScriptRoot/load_candidate.ps1",
         '-Interface',$card.ifIndex,'-LocalAddress',$env:PG200_LOCAL_IP,'-Run',$run)
+if($run.StartsWith('osr3_guard42_')){
+    $witness=python -s -B -X utf8 "$PSScriptRoot/selection.py" --witness $run
+    if($LASTEXITCODE -or @($witness).Count -ne 1 -or $witness -cnotmatch '^osr3_host_\d{8}_\d{6}_\d{6}\.json$'){
+        throw 'Missing OSR3 native/RTL witness'
+    }
+    $load+=@('-Bridge',$witness)
+}
 if($CheckOnly){
     & pwsh.exe @load
     exit $LASTEXITCODE
