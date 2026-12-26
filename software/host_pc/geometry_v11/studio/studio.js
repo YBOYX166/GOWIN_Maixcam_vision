@@ -801,6 +801,39 @@
  const prefetch=!threaded&&config.get('pipeline')==='1';
  const lead=prefetch&&config.get('lead')==='1';
  let headerReads=0;
+ // A header-led successor can finish decoding while the previous body
+ // is still in flight. Do not replace the first canvas in the same
+ // rendering opportunity. This fence is never evidence of presentation.
+ let paintTurn=null;
+ function endTurn(turn,ready=false){
+   if(!turn||turn!==paintTurn)return;
+   paintTurn=null;
+   if(turn.raf!==null)cancelAnimationFrame(turn.raf);
+   turn.pipe?.port1.close();turn.pipe?.port2.close();
+   clearTimeout(turn.timer);
+   turn.release?.(ready);
+ }
+ function markTurn(){
+   const turn=paintTurn={};
+   turn.raf=requestAnimationFrame(()=>{
+     if(turn!==paintTurn)return;
+     turn.raf=null;
+     if(!turn.release){paintTurn=null;return}
+     // A Promise resolved inside rAF can run its microtasks before other
+     // callbacks in the same refresh. Resume in a subsequent task instead.
+     const pipe=turn.pipe=new MessageChannel();
+     pipe.port1.onmessage=()=>endTurn(turn,true);
+     pipe.port2.postMessage(0);
+   });
+ }
+ function waitTurn(turn){
+   return new Promise(resolve=>{
+     turn.release=resolve;
+     // A suspended rAF must not keep a frame or its successor alive past
+     // the ordinary withdrawal deadline, even when no redraw is possible.
+     turn.timer=setTimeout(()=>endTurn(turn),Math.max(0,Math.ceil(withdrawAt-age())));
+   });
+ }
  let verifier=null,ticket=null,token=0,verifyFailures=0;
  function stopReader(fault){
    const prev=ticket;
@@ -840,6 +873,7 @@
    });
  }
  function newContext(){
+   endTurn(paintTurn);
    stopReader();
    clearTimeout(expiryTimer);observedAt=null;lastFrameTimes=null;
    generation++;last='';lastOK=0;lastOpen=when();lastFPS=0;visits.length=0;
@@ -915,10 +949,24 @@
      const {packet,error,start=read.start}=await read.answer;
      if(read.owner!==generation||read.after!==last||!currentLive())return setTimeout(tick,5);
      if(error)throw error;
-     const entered=when(), held=packet?.m.held_ms??0;
+     let entered=when();
+     const held=packet?.m.held_ms??0;
      const origin=start+Math.min(held,entered-start)-packet?.m.age_ms;
      if(packet?.raw&&packet.m.live&&packet.m.origin==='hardware'&&Number.isFinite(held)&&
         held>=0&&held<=entered-start+2&&start<=entered+1&&entered-origin<withdrawAt&&packet.m.key!==last){
+       if(lead&&paintTurn){
+         // Retain only the ordinary one unarmed successor. A reset from
+         // that read still revokes the whole generation immediately.
+         if(!read.next)read.next=readOne(packet.m.key,false);
+         const ready=await waitTurn(paintTurn);
+         entered=when();
+         if(read.owner!==generation||read.after!==last||!currentLive())return setTimeout(tick,5);
+         if(!ready||age()>=withdrawAt||entered-origin>=withdrawAt){
+           transport.discarded++;
+           if(age()>=withdrawAt)expire();
+           return setTimeout(tick,0);
+         }
+       }
        observedAt=origin;
        last=packet.m.key;lastOK=when();visits.push(lastOK);
        while(visits.length>2&&visits[1]<lastOK-2000)visits.shift();
@@ -930,6 +978,7 @@
          show(packet);seen++;accepted+=Number(packet.m.tracking.stable);
          lastFrameTimes=packet.perf?[packet.m.age_ms,packet.perf[1]-packet.perf[0],
            packet.perf[2]-packet.perf[1],entered-packet.perf[2],when()-entered]:null;
+         if(lead)markTurn();
          clearTimeout(expiryTimer);expire();
        }catch(e){
          verifyFailures++;
