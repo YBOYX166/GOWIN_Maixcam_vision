@@ -14,12 +14,14 @@ import time
 from dev_roll import ROOT, DRIVER, require, OUT, save
 from dev_pixels import RESULTS, get, stamp
 import verify_chain
+import core_load
 from wire_watch import Watch
 from panel_watch import Watch as PanelWatch
 
 
 def run(proof, seconds, views, worker, reader, port, legacy_surface=False, pipeline=False,
-        nic=False, query_com9=False, lead=False):
+        nic=False, query_com9=False, lead=False, cores=False):
+    require(not cores or nic, "processor sampling requires NIC counters")
     require(re.fullmatch(r"proof19_\d{8}_\d{6}_\d{6}", proof), "qualification name")
     require(12 <= seconds <= 840 and len(views)*seconds <= 840, "trace limited to 840 seconds")
     require(1024 <= port <= 65535, "invalid port")
@@ -61,7 +63,8 @@ def run(proof, seconds, views, worker, reader, port, legacy_surface=False, pipel
             start = get(RESULTS/station/"start.json")
             require(start["trial19"]==proof and start["registered"] and not start["history"], "trial mismatch")
             print("station",station,"local only",flush=True)
-            with (PanelWatch(start["binding"]) if query_com9 else nullcontext()) as panel, \
+            with (core_load.Watch() if cores else nullcontext()) as cpus, \
+                    (PanelWatch(start["binding"]) if query_com9 else nullcontext()) as panel, \
                     (Watch() if nic else nullcontext()) as counters:
                 try:
                     cp = sp.run(test, cwd=ROOT, capture_output=True, encoding="utf-8", errors="replace",
@@ -97,7 +100,8 @@ def run(proof, seconds, views, worker, reader, port, legacy_surface=False, pipel
                 srv.wait(timeout=maximum+30)
                 raise
         require(srv.returncode==0,"station failed, see "+log.name)
-    return verify_chain.run(station,browser,counters.seal(station,browser) if nic else None,
+    system_load = cpus.seal() if cores else None
+    return verify_chain.run(station,browser,counters.seal(station,browser,system_load) if nic else None,
                             panel.seal(station,browser) if query_com9 else None)
 
 
@@ -111,6 +115,7 @@ if __name__=="__main__":
     p.add_argument("--pipeline",action="store_true")
     p.add_argument("--lead",action="store_true",help="Overlap one GET from the current frame header")
     p.add_argument("--nic",action="store_true",help="Sample isolated port from PG200_ADAPTER")
+    p.add_argument("--cores",action="store_true",help="Read Windows per-CPU PDH counters with --nic")
     p.add_argument("--query-com9",action="store_true",help="Include C1/D1 and read-only HDMI op=0 probes")
     p.add_argument("--legacy-surface",action="store_true")
     p.add_argument("--views",nargs="+",choices=("depth","left","right","raw","disp","depth-xyz",

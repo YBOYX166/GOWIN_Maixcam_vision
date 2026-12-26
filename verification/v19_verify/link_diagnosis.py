@@ -57,6 +57,7 @@ def report(name):
             sha(dest/"trace.json")==get(dest/"summary.json")["trace"] and sha(OUT/browser)==chain["source"]
             and sha(OUT/wire)==chain["wire_sha"],"different trial")
     samples=load(wire,station,browser)
+    processors=read(wire).get("processors")
     trace=get(dest/"trace.json")
     rx=[r[0] for r in trace["rx"]]
     require(rx==sorted(rx),"receiver clock")
@@ -84,7 +85,24 @@ def report(name):
             print("Intervals over 100 ms",cadence["stalls_over_100ms"])
         else:
             cadence=None
-        out.append(dict(view=v["view"],counter_groups=result,cadence=cadence))
+        analysis=dict(view=v["view"],counter_groups=result,cadence=cadence)
+        if measured.get("exposure_flow") is not None:
+            import reentry_capacity
+            budget=reentry_capacity.evaluate(trace,v,measured["exposure_flow"])
+            analysis["reentry_capacity"]=budget
+            print("Disjoint post-gap runs",budget["after_gap"])
+            print("Opportunity only (cost ms, drawings, runs with a drawing)",
+                  [(r["cold_ms"],r["drawn"],r["runs_with_draw"]) for r in budget["estimates"]])
+        if processors is not None:
+            import core_intervals
+            profile=core_intervals.classify(processors,interior,start,end)
+            analysis["processors"]=profile
+            print("Global CPU counters, not NIC-specific",profile["coverage"])
+            for key in ("clear","discard","unknown"):
+                if profile.get(key):
+                    print(key,"aligned seconds",profile[key]["seconds"],"DPC + ISR leaders",
+                          profile[key].get("leaders",[]))
+        out.append(analysis)
     return dict(input_sha=sha(OUT/name),source=name,items=out)
 
 

@@ -54,9 +54,12 @@ class Watch:
             require(not self.worker.is_alive() and not self.failed and len(self.samples)>2,
                     "no reliable NIC samples; check PG200_ADAPTER and psutil")
 
-    def seal(self, station, browser):
-        return save("wire", dict(station=station, browser=browser, samples=self.samples,
-                                 start=sha(RESULTS/station/"start.json"), image_data=False))
+    def seal(self, station, browser, processors=None):
+        result = dict(station=station, browser=browser, samples=self.samples,
+                      start=sha(RESULTS/station/"start.json"), image_data=False)
+        if processors is not None:
+            result["processors"] = processors
+        return save("wire", result)
 
 
 def inside(samples, a, b, received):
