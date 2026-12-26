@@ -3,9 +3,13 @@
 param([switch]$CheckOnly, [switch]$Program, [switch]$IsolatedCable, [switch]$Recheck,
       [switch]$Bench, [ValidateSet(60,600)][int]$Seconds=60,
       [ValidateSet('depth','depth-xyz','depth-full','xyz','full')][string]$View,
-      [switch]$Enhanced)
+      [switch]$Enhanced, [string]$WorkerCores)
 $ErrorActionPreference="Stop"
 Set-StrictMode -Version Latest
+if($PSBoundParameters.ContainsKey('WorkerCores') -and
+    ($Program -or $CheckOnly -or $IsolatedCable -or $Recheck -or $WorkerCores -notmatch '^[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*$')){
+    throw 'Use -WorkerCores with an explicit CPU list only for live or -Bench.'
+}
 if($Enhanced -and ($Program -or $CheckOnly -or $IsolatedCable -or $Recheck)){
     throw 'Use -Enhanced only for a live station or -Bench.'
 }
@@ -40,6 +44,7 @@ if($Recheck){
 }
 $displayArgs=@()
 if($Enhanced){$displayArgs+='--enhanced'}
+if($PSBoundParameters.ContainsKey('WorkerCores')){$displayArgs+=@('--worker-cores',$WorkerCores)}
 if($Bench){
     if(Get-NetUDPEndpoint -LocalPort 52010 -ErrorAction SilentlyContinue){throw 'Close the active receiver first'}
     # Only the independent display check needs Node, Playwright and Edge.

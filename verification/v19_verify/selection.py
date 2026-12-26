@@ -9,6 +9,7 @@ from dev_pixels import get, RESULTS, sha, stamp, store
 from prove_live import session
 import dim_receiver
 import station_profile
+import station_cores
 
 ACTIVE = OUT/"active_station.json"
 PROOF = re.compile(r"proof19_\d{8}_\d{6}_\d{6}")
@@ -110,7 +111,7 @@ def profile_for(entry, enhanced=None):
     return profile
 
 
-def bench(entry, seconds, view=None, *, enhanced=None):
+def bench(entry, seconds, view=None, *, enhanced=None, receipt=None):
     """Validate the selected receiver against the wire, COM9 and one isolated client."""
     profile = profile_for(entry, enhanced)
     view = view or profile.view
@@ -119,6 +120,9 @@ def bench(entry, seconds, view=None, *, enhanced=None):
     print("测试视图",view,"  增强模式",profile.enhanced,flush=True)
     report = run(entry["proof"],seconds,[view],**profile.bench())
     evidence = read(report)
+    if receipt is not None:
+        receipt["chain"] = report
+        receipt["chain_sha256"] = sha(OUT/report)
     row, = evidence["measured"]
     profile.check(view,row,evidence["health"])
     current_trial(entry)
@@ -152,16 +156,33 @@ def bench(entry, seconds, view=None, *, enhanced=None):
           ("也达到 40 FPS 挑战线。" if row["min_400"] else "未达到 40 FPS 挑战线。"))
 
 
-def launch(seconds=None, view=None, enhanced=None):
+def launch(seconds=None, view=None, enhanced=None, *, worker_cores=None):
     if not ACTIVE.is_file():
         raise SystemExit("未找到已选工作站。请先用本机实板凭证执行 selection.py --select <proof19_...>，不会自动使用旧版。")
     try:
         entry = selected()
-        if seconds is not None:
-            return bench(entry, seconds, view, enhanced=enhanced)
-        profile = profile_for(entry, enhanced)
-        from contest_studio import serve
-        serve(trial19=entry["proof"], **profile.live())
+        # Explicit per-process scope. Never change the existing desktop browser,
+        # NIC interrupt routing, system power plan, or the parent shell.
+        receipt = dict(proof=entry["proof"], bench_seconds=seconds, completed=False)
+        placement = None
+        try:
+            with station_cores.scope(worker_cores) as placement:
+                if placement is not None:
+                    receipt["module"] = sha(Path(station_cores.__file__))
+                    print("本次工作站进程可用的逻辑核", placement["effective"],
+                          "。其他程序和网卡设置不变。", flush=True)
+                if seconds is not None:
+                    bench(entry, seconds, view, enhanced=enhanced,
+                          receipt=receipt if placement is not None else None)
+                else:
+                    profile = profile_for(entry, enhanced)
+                    from contest_studio import serve
+                    serve(trial19=entry["proof"], **profile.live())
+                receipt["completed"] = True
+        finally:
+            if placement is not None:
+                from dev_roll import save
+                save("station_placement", dict(receipt, placement=placement, rate_proof=False))
     except (ValueError, KeyError, TypeError, OSError, RuntimeError) as exc:
         raise SystemExit(f"工作站未通过检查。{exc}\n"
                          "若仅更新了接收端且板上程序未变，请关闭接收端后运行 OmniStereo.cmd confirm。"
@@ -192,7 +213,10 @@ if __name__ == "__main__":
     parser.add_argument("--view",choices=("depth","depth-xyz","depth-full","xyz","full"))
     parser.add_argument("--enhanced",action="store_true",default=None,
                         help="Use the E99/42 split surface and header-led client for live or bench")
+    parser.add_argument("--worker-cores", help="Logical CPUs for this process only, e.g. 1-7")
     args=parser.parse_args()
+    if args.worker_cores is not None and not (args.live or args.bench):
+        parser.error("--worker-cores requires --live or --bench")
     if args.view and not args.bench:
         parser.error("--view requires --bench")
     if args.enhanced and not (args.live or args.bench):
@@ -200,7 +224,7 @@ if __name__ == "__main__":
     if args.select:
         choose(args.select)
     elif args.live or args.bench:
-        launch(args.bench, args.view, args.enhanced)
+        launch(args.bench, args.view, args.enhanced, worker_cores=args.worker_cores)
     else:
         entry = selected()
         if args.inspect:

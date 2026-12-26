@@ -136,7 +136,7 @@ def serve(port=18615, seconds=0, review=False, history=True, reader="direct", sh
                             if backend.connect() is not None:
                                 extra.extend((backend.MODULE, backend.STAMP))
                         extra.extend(ROOT/"verification/v19_verify"/name for name in
-                                     ("station_profile.py", "selection.py", "station.ps1"))
+                                     ("station_profile.py", "station_cores.py", "selection.py", "station.ps1"))
             if geom.wire.epoch == 99:
                 extra.append(ROOT/"software/host_pc/geometry_v11/quality/cloud_verify.cpp")
                 from geometry_v11.studio import cargo_points
