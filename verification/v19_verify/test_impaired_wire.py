@@ -8,6 +8,101 @@ import impaired_wire as experiment
 from wire_discontinuity import Source, TICK, Local, SLOT, PERIOD, np, compact, osr3_live, mi, cloud_input
 
 
+from dataclasses import replace
+
+from geometry_v11.v19.session import Receipt
+from first_release import prove, Claim, FirstRelease
+
+
+class ReleaseChecks(unittest.TestCase):
+    def setUp(self):
+        start = experiment.MASK-4
+        self.stamps = [Receipt((99,17,11,5), (start+i)&experiment.MASK,
+                               ((1<<64)-3000+i*642512)&((1<<64)-1),
+                               100+i, (30+i,70+i)) for i in range(19)]
+        seed = self.stamps[7]
+        self.past = {s.number:(s.session,s.tick,s.crc) for s in self.stamps}
+        self.before = Claim("facets",4,self.stamps[-2],seed,
+                           frozenset(x.crc for x in self.stamps[:8]),
+                           tuple(x.eyes for x in self.stamps[:8]),False)
+        self.now = replace(self.before,stamp=self.stamps[-1],released=True)
+
+    def test_wrap_and_skipped_inside_search(self):
+        note=prove(self.before,self.now,self.past)
+        self.assertEqual(note["seed_end"],2)
+        self.assertEqual(note["challenges"],[12,13])
+        self.assertEqual(note["count"],10)
+        self.assertNotIn("eyes",note)
+
+    def test_missing_or_unrelated_checkpoint(self):
+        for a in (None,replace(self.before,serial=9),replace(self.before,kind="live"),
+                  replace(self.before,seed=self.stamps[6]),replace(self.before,released=True)):
+            with self.assertRaises(ValueError):
+                prove(a,self.now,self.past)
+
+    def test_confirmations_must_be_adjacent(self):
+        with self.assertRaisesRegex(ValueError,"consecutive"):
+            prove(replace(self.before,stamp=self.stamps[-3]),self.now,self.past)
+
+    def test_replay_of_either_eye(self):
+        for eye in ((30,88),(48,70),(47,88),(48,87)):
+            b = replace(self.now,stamp=replace(self.now.stamp,eyes=eye))
+            with self.assertRaisesRegex(ValueError,"unbound eye"):
+                prove(self.before,b,self.past)
+
+    def test_missing_seed_and_bad_authority(self):
+        k=self.stamps[3].number
+        g,t,c=self.past[k]
+        for candidate in (None, ((*g[:3],1),t,c), (g,t,c+30), (g,t+300000,c)):
+            bad=self.past.copy()
+            if candidate is None:
+                del bad[k]
+            else:
+                bad[k]=candidate
+            with self.assertRaises(ValueError):
+                prove(self.before,self.now,bad)
+
+    def test_changed_vote_fingerprint(self):
+        current=self.stamps[-1]
+        bad=self.past|{current.number:(current.session,current.tick,current.crc+44)}
+        with self.assertRaisesRegex(ValueError,"changed vote"):
+            prove(self.before,self.now,bad)
+
+    def test_hardware_intake_for_both_kinds(self):
+        for kind in ("facets","live"):
+            ledger=FirstRelease()
+            b=self.before
+            job=SimpleNamespace(stamp=b.seed,crcs=b.crcs,serial=b.serial)
+            probe=SimpleNamespace(guard=object(),eye_keys=b.eyes)
+            ledger.auto=SimpleNamespace(preview=probe,preview_id=job,preview_uv=1,serial=b.serial,
+                                        live=probe,stamp=b.seed,anchors=b.crcs,votes=1)
+            for s in self.stamps:
+                frame=dict(frame_id=s.number,certificate={"tick":s.tick},crc32=s.crc,
+                           cfg_epoch=99,calib_id=17,generation=11)
+                # Let the observer get ahead of the final receiver callback.
+                if s!=self.stamps[-1]:
+                    ledger.receive(5,frame)
+                ledger.auto.recent=[s]
+                if s==self.stamps[-2]:
+                    ledger.observe(5,frame,dict(state="checking",reason=(
+                        "confirming_facets" if kind=="facets" else "confirming")))
+                elif s==self.stamps[-1]:
+                    ledger.auto.votes=2
+                    if kind=="live":
+                        ledger.auto.live=SimpleNamespace(fixed=probe,eye_keys=b.eyes+(s.eyes,))
+                    ledger.observe(5,frame,dict(state=kind,initial=b.seed.number))
+            with self.assertRaisesRegex(ValueError,"missing raw"):
+                ledger.verify(5,kind,self.stamps[0].number,self.stamps[-1].number)
+            ledger.receive(5,frame)
+            proof=ledger.verify(5,kind,self.stamps[0].number,self.stamps[-1].number)
+            self.assertEqual(proof["kind"],kind)
+            for params in ((5,kind,self.stamps[4].number,13),
+                           (6,kind,self.stamps[0].number,13),
+                           (5,kind,self.stamps[0].number,14)):
+                with self.assertRaises(ValueError):
+                    ledger.verify(*params)
+
+
 class Cases(unittest.TestCase):
     def test_actual_batch_boundary(self):
         for mode in ("OSR2", "OSR3"):
@@ -64,6 +159,20 @@ class Cases(unittest.TestCase):
             state = "facets" if changed>=9 and not stopped else "discovering"
             feed(k+end,2+int(new),state)
         return c, log
+
+    def test_prefix_retains_failed_and_unobserved_cases(self):
+        for key in ("model_intact", "unobserved", "preexisting_withdrawal"):
+            c,log=self.replay()
+            mark=c.events[0]["first"]-1
+            if key=="preexisting_withdrawal":
+                c.decisions[mark]=(*c.decisions[mark][:2],"waiting")
+            elif key=="unobserved":
+                del c.decisions[mark]
+            row=c.score(log)["summary"]["facets"]
+            self.assertEqual(row["prefix"],{key:1})
+            self.assertEqual((row["total"],row["recovered"]),(1,1))
+            for fld in ("intact_isolated","intact_recovered","intact_within_500ms"):
+                self.assertEqual(row[fld],int(key=="model_intact"))
 
     def test_timer_uses_first_complete_exposure(self):
         for n in experiment.SIZES:

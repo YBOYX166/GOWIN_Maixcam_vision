@@ -21,6 +21,7 @@ from dev_roll import np, require, save, version
 from geometry_v11.quality import cloud_input as cloud
 from geometry_v11.v19 import compact, osr3_live
 from inject_recovery import marker
+import first_release
 
 MASK = (1 << 32) - 1
 SIZES = (1, 2, 3, 5)
@@ -165,7 +166,8 @@ def delta(seq, start):
 
 
 class Campaign:
-    def __init__(self, command, sizes, spacing):
+    def __init__(self, command, sizes, spacing, *, require_origin=False):
+        self.provenance = first_release.FirstRelease() if require_origin else None
         require(1 <= len(sizes) <= MAX_TRIALS and all(n in SIZES for n in sizes), "bad sizes")
         require(4 <= spacing <= 80, "spacing")
         self.command, self.sizes, self.spacing = command, tuple(sizes), spacing
@@ -178,12 +180,18 @@ class Campaign:
         i = int(frame["frame_id"])
         require(i not in self.frames, "repeated admission")
         self.frames[i] = (int(gen), float(frame["seconds"]), int(frame["certificate"]["tick"]))
+        if self.provenance is not None:
+            self.provenance.receive(int(gen),frame)
 
     def observe(self, gen, ring, meta):
         require(meta["live"] and meta["origin"] == "hardware" and meta["rx_generation"] == gen,
                 "unbound input")
         frame = ring[-1]
-        self.record(int(gen), int(frame["frame_id"]), marker(meta["solid"], frame), time.perf_counter())
+        state = marker(meta["solid"], frame)
+        now = time.perf_counter()
+        if self.provenance is not None:
+            self.provenance.observe(int(gen),frame,meta["solid"])
+        self.record(int(gen), int(frame["frame_id"]), state, now)
 
     def record(self, gen, i, state, when):
         require(i not in self.decisions, "reused analysis")
@@ -257,6 +265,14 @@ class Campaign:
             # throughout the untreated prefix, including wrap at uint32.
             prefix = [(event["armed"]+j)&MASK for j in range(5)]
             require((prefix[-1]+1)&MASK == first, "arming offset")
+            # An injection need not have *caused* a loss of the current
+            # result. Do not exclude a missing or already invalid prefix
+            # from the trial denominator; label it independently.
+            prefix_states = [self.decisions[k][2] if k in self.decisions else None
+                             for k in prefix]
+            record["precondition"] = ("preexisting_withdrawal" if any(
+                t is not None and t != event["kind"] for t in prefix_states)
+                else "unobserved" if None in prefix_states else "model_intact")
             if not all(k in self.frames and self.frames[k][0] == event["generation"]
                        for k in prefix) or not all(
                     self.frames[a][1] < self.frames[b][1] and
@@ -292,7 +308,9 @@ class Campaign:
                           distinct_states=dict(Counter(t for _,t in votes)))
             _, t, state = self.decisions[last]
             if state == event["kind"] or state == "live":
-                require(t >= t0 and votes[-1][0] >= 10, "bad recovery time")
+                require(t >= t0 and count >= 10 and votes[-1][0]==count, "bad recovery time")
+                if self.provenance is not None:
+                    record["origin"] = self.provenance.verify(gen,state,start,last)
                 record.update(status="confirmed", recovered=True, result=state,
                               first_rx_to_decision_ms=round((t-t0)*1000.,3),
                               previous_rx_to_decision_ms=round((t-tb)*1000.,3))
@@ -304,7 +322,14 @@ class Campaign:
             if not subset:
                 continue
             times = [r["first_rx_to_decision_ms"] for r in subset if r["recovered"]]
+            intact = [r for r in subset if r["isolated"] and r.get("precondition")=="model_intact"]
+            clean = [r["first_rx_to_decision_ms"] for r in intact if r["recovered"]]
             summary[kind] = dict(total=len(subset), isolated=sum(r["isolated"] for r in subset),
+                                 prefix=dict(Counter(r.get("precondition","not_checked") for r in subset)),
+                                 intact_isolated=len(intact), intact_recovered=len(clean),
+                                 intact_within_500ms=sum(x<=500. for x in clean),
+                                 intact_p50_p95_max_ms=np.round(np.percentile(clean,[50,95,100]),3).tolist()
+                                 if clean else None,
                                  recovered=len(times), within_500ms=sum(x <= 500. for x in times),
                                  p50_p95_max_ms=np.round(np.percentile(times,[50,95,100]),3).tolist()
                                  if times else None)
@@ -325,14 +350,16 @@ def exercise(proof, sizes, repeats, spacing, limit):
     mode = binding["transport"]
     require(cadence.speed(geom)==42 and mode in ("OSR2","OSR3"), "unsupported timing")
     def sources():
-        return version(Path(__file__),Path(inject_recovery.__file__))
+        return version(Path(__file__),Path(inject_recovery.__file__),Path(first_release.__file__))
     fast_burst = burst_fast.connect()
     start = sources()
     ctx = get_context("spawn")
-    campaign = Campaign(ctx.Value("Q",0), tuple(sizes)*repeats, spacing)
+    campaign = Campaign(ctx.Value("Q",0), tuple(sizes)*repeats, spacing, require_origin=True)
     with impaired(geom, grid, mode, campaign, ctx) as view:
-        with stream.Stream(view, geom, campaign.observe, automatic=True, chart=True,
-                           registration_grid=grid, refinement="refine", split_surface=True) as service:
+        service = stream.Stream(view, geom, campaign.observe, automatic=True, chart=True,
+                                registration_grid=grid, refinement="refine", split_surface=True)
+        campaign.provenance.auto = service.auto
+        with service:
             until = time.perf_counter()+limit
             while not campaign.done.wait(.04) and time.perf_counter() < until:
                 require(not view.closed and not service.fault and service.worker.is_alive(),
@@ -351,7 +378,7 @@ def exercise(proof, sizes, repeats, spacing, limit):
     save("impaired_wire",dict(type="intentional_preassembly_omission", proof=proof, transport=mode,
          receiver=binding["receive_proof"], sources=start, ordinal=ORDINAL, numeric_only=True,
          injection_site="host_IOCP_before_assembly", simulated_hardware=False, real_camera=True, natural=False,
-         qualifies_rate=False, metric_accuracy=False, decoder=dict(view.dec.counts),
+         qualifies_rate=False, metric_accuracy=False, release_check="8+2/v1", decoder=dict(view.dec.counts),
          rebinds=info["rebinds"], relay_omitted=info["relay"]["omitted"],
          burst=fast_burst.digest if fast_burst is not None else None,
          cold=fast.digest if fast is not None else None, change=report.get("change_kernel_sha256"),
