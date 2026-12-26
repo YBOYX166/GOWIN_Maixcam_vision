@@ -210,12 +210,26 @@ const Space = (() => {
   }
   // These coordinates are transmitted by the FPGA. The rasterizer reads
   // Q6 only in other modes. Use the transmitted pixel slot to fetch luma.
+  // Compile each circular footprint once per backing-store stride. Keep the
+  // scalar scan order and the original Float32 depth comparison for every hit.
+  let disks;
+  function diskOffsets(width,r){
+    const offsets=[];
+    for(let y=-r;y<=r;y++)for(let x=-r;x<=r;x++){
+      if(x*x+y*y<=r*r+.01)offsets.push(y*width+x);
+    }
+    return Int32Array.from(offsets);
+  }
   function chipLayer(f){
+    // render() already cleared the visible canvas. Empty verified exposures
+    // still get their own projection identity and zero count, never a stale blit.
+    const restrict=chipAxes.checked;
+    if(live.xyz.count===0||(restrict&&live.xyz.supported===0))return 0;
     const {center:c,extent,scale,u,v,w,x0,y0}=f, buf=live.xyz.v, d=live.raw;
     const pix=new Uint32Array(dots.data.buffer),fw=layer.width,fh=layer.height;
     depth.fill(Infinity);pix.fill(0);
     const s=scale*S;
-    const rad=clamp(Math.round(1.6*s*3.2),1,3), restrict=chipAxes.checked;
+    const rad=clamp(Math.round(1.6*s*3.2),1,3), offsets=disks[rad];
     let count=0;
     for(let k=0;k<buf.byteLength;k+=8){
       const slot=buf.getUint8(k);
@@ -228,12 +242,11 @@ const Space = (() => {
       const dist=x*w[0]+y*w[1]+z*w[2];
       const h=clamp(Math.round(255*(.51+z/extent)),0,255);
       const color=palette[h*16+(d[i*7+2]>>4)];
-      for(let yk=-rad;yk<=rad;yk++){
-        const q=(b+yk)*fw+a;
-        for(let xk=-rad;xk<=rad;xk++){
-          if(xk*xk+yk*yk>rad*rad+.01||dist>=depth[q+xk])continue;
-          pix[q+xk]=color;depth[q+xk]=dist;
-        }
+      const base=b*fw+a;
+      for(let j=0;j<offsets.length;j++){
+        const index=base+offsets[j];
+        if(dist>=depth[index])continue;
+        pix[index]=color;depth[index]=dist;
       }
       count++;
     }
@@ -383,6 +396,7 @@ const Space = (() => {
     canvas.height=layer.height=Math.max(1,Math.round(H*S));
     dots=fg.createImageData(layer.width,layer.height);
     depth=new Float32Array(layer.width*layer.height);
+    disks=[null,...[1,2,3].map(r=>diskOffsets(layer.width,r))];
     render();
   }
   function reset(){
