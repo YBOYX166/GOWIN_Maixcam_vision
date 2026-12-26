@@ -26,9 +26,11 @@ const Space = (() => {
     const a=clamp(117+125*(1-t),0,255);
     palette[k*16+h]=(253<<24)|(Math.min(255,b*lum)<<16)|(Math.min(255,a*lum)<<8)|(Math.min(255,r*lum)|0);
   }
-  function fit(){
-    const target=model(), broad=mode==='full'||mode==='xyz';
-    const center=closeup?closeup.center:broad?[0,0,1120]:target.xyz;
+  function fit(facet=null){
+    const target=facet||model(), broad=mode==='full'||mode==='xyz';
+    // This pivot only centers the viewport. It is not a measured box center.
+    const center=closeup?closeup.center:broad?[0,0,1120]:facet?
+      [0,1,2].map(k=>facet.corners.reduce((s,p)=>s+p[k]/6,0)):target.xyz;
     const sy=Math.sin(yaw),cy=Math.cos(yaw),st=Math.sin(pitch),ct=Math.cos(pitch);
     let u=[cy,0,sy],v=[sy*st,ct,-cy*st],w=[-sy*ct,st,cy*ct],basis=null;
     if(mode==='shape'&&live.box&&document.body.classList.contains('exhibit')){
@@ -347,9 +349,24 @@ const Space = (() => {
     for(let i=0;i<4;i++)line(path[i],path[(i+1)%4],'#e7acff',2.5);
     canvas.dataset.mark=String(live.xyz.frame);
   }
-  let projection=null;
+  // Two open quadrilaterals only. There are no links between the far edges.
+  const facetEdges=[[0,2,ink],[2,3,ink],[3,1,ink],[0,4,blue],[4,5,blue],[5,1,blue],[0,1,gold]];
+  let projection=null,facetInk=null;
+  function drawFacet(f){
+    const poly=live.facet.corners.map(f.project);
+    for(const [i,color] of [[2,'#37dabc38'],[4,'#448df94d']]){
+      g.beginPath();
+      for(const k of [0,i,i+1,1])g.lineTo(poly[k][0],poly[k][1]);
+      g.closePath();g.fillStyle=color;g.fill();
+    }
+    for(const [i,j,color] of facetEdges){
+      line(poly[i],poly[j],color,i===0&&j===1?2.6:1.8,[6,4]);
+    }
+    for(const p of poly)dotAt(p,3,neutral);
+    if(poly.every(([x,y])=>x>=0&&x<W&&y>=0&&y<H))facetInk=live.m.frame.id;
+  }
   function render(){
-    projection=null;
+    projection=null;facetInk=null;
     const hide=!(mode==='xyz'&&live?.xyz);
     if(chipFilter.hidden!==hide)chipFilter.hidden=hide;
     if(chipFocus){
@@ -363,6 +380,14 @@ const Space = (() => {
     delete canvas.dataset.mark;
     thin=0;
     g.setTransform(S,0,0,S,0,0);g.clearRect(0,0,W,H);
+    if(live?.facet&&(mode==='focus'||mode==='shape')){
+      const f=fit(live.facet),n=grid(f);
+      drawFacet(f);gridAxes(f,n);
+      // This overlay supplies neither native cloud samples nor textured faces.
+      canvas.dataset.points='0';canvas.dataset.faces='0';
+      $('cloudLabel').textContent='双面重建 · 虚线为候选边 · 背面未观测';
+      return;
+    }
     if(!live||(mode==='xyz'?!live.xyz:!model()&&mode!=='full')){
       $('cloudLabel').textContent=live?'未取得完整几何证据':'暂无三维观测';
       if(live)glyph(W/2,H/2,'可切至全场检查原生点云','#8aaabd',14);
@@ -459,7 +484,8 @@ const Space = (() => {
       for(const b of $('spaceButtons').querySelectorAll('button'))b.classList.toggle('active',b.dataset.scene===mode);
     }
     render();
-  }, mode(){return mode}, projection(){return projection}, near(){return !!closeup}, resize, inspect(fraction){
+  }, facetEdges,facetsFrame(){return facetInk},
+  mode(){return mode}, projection(){return projection}, near(){return !!closeup}, resize, inspect(fraction){
     if(drag||!live||live.m.origin!=='development')return;
     // Camera orbit only, with actual calibrated points or the fitted pose.
     const broad=mode==='full';

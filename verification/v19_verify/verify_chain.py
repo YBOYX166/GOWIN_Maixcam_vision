@@ -46,6 +46,65 @@ def cloud_rate(v, rows, metric):
                 projected_samples_p0_p50_p95_max=np.percentile(points,[0,50,95,100]).tolist())
 
 
+def browser_geometry(v):
+    """An absent legacy channel is unknown. An instrumented empty channel is zero."""
+    if "facets" not in v:
+        return
+    drawn = set()
+    for name in ("ids","facets","poses","models"):
+        ids = v.get(name)
+        require(isinstance(ids,list) and all(type(i) is int and 0<=i<1<<32 for i in ids)
+                and len(set(ids))==len(ids), "invalid browser geometry IDs")
+        if name=="ids":
+            continue
+        group = set(ids)
+        require(group.isdisjoint(drawn) and ids==[i for i in v["ids"] if i in group],
+                "mixed or stale browser geometry")
+        drawn.update(group)
+    require(v["view"] not in ("xyz","full") or not v["facets"],
+            "standalone cloud cannot paint facets")
+
+
+def facet_rate(v, trace, rows, models, poses, a, b, metric):
+    require(("facets" in trace)==("facets" in v),"incompatible facet instrumentation")
+    if "facets" not in trace:
+        return
+    browser_geometry(v)
+    observed = trace["facets"]
+    require(all(type(row[1]) is int and 0<=row[1]<1<<32
+                for k in ("rx","analysed","cuboid","pose") for row in trace.get(k,())),
+            "invalid station geometry IDs")
+    require(isinstance(observed,list) and all(isinstance(r,(tuple,list)) and len(r)==2
+            and type(r[0]) in (float,int) and type(r[1]) is int and 0<=r[1]<1<<32 for r in observed),
+            "invalid facet trace")
+    ids = {i for _,i in observed}
+    require(len(ids)==len(observed) and ids.isdisjoint(models) and ids.isdisjoint(poses)
+            and [(t,i) for t,i in observed]==[(t,i) for t,i in trace["analysed"] if i in ids],
+            "stale or mixed facet identity")
+    painted = set(v["facets"])
+    # The raw layout suppresses the eye annotation. Its auxiliary 3D panel
+    # may withhold a clipped projection. Standalone clouds never paint it.
+    require(painted<=ids and (v["view"] in ("raw","xyz","full") or
+            v["facets"]==[i for _,i in rows if i in ids]), "facet lost or invented in client")
+    metric["live_facets"]=distinct(observed,a,b)
+    metric["browser_facets"]=distinct([(t,i) for t,i in rows if i in painted],0.,v["duration"]/1000.)
+    require(not metric["live_facets"]["repeated"] and not metric["live_facets"]["reversed"],
+            "facet ordering fault")
+
+
+def facet_totals(trace, report):
+    """Session-wide counters cover startup too. Do not compare to a cropped view."""
+    if "facets" not in trace:
+        require("live_facets" not in (report.get("profile") or {}),"missing facet trace")
+        return
+    solid = report["solids"]
+    sources = [solid["states"].get("facets",0),solid["counts"].get("facet_frames",0)]
+    if report.get("surface_lane") is not None:
+        sources.append(report["surface_lane"]["counts"].get("facet_preview",0))
+    require(all(type(n) is int and n==len(trace["facets"]) for n in sources),
+            "facet session totals disagree")
+
+
 def score(item, trace, counters=None, panel=None):
     v = item["trace"]
     summary = item["summary"]
@@ -94,6 +153,7 @@ def score(item, trace, counters=None, panel=None):
         metric[dest]=distinct([(r[0],r[1]) for r in trace[signal]],a,b)
         require(not metric[dest]["repeated"] and not metric[dest]["reversed"], "identity fault")
     metric["browser"]=desktop
+    facet_rate(v,trace,rows,models,poses,a,b,metric)
     if "poses" in v:
         require(v["poses"]==[i for _,i in rows if i in poses], "pose lost or invented in client")
         metric["live_pose"]=distinct(trace["pose"],a,b)
@@ -189,6 +249,7 @@ def run(station, browser, wire=None, panel=None):
     evidence=RESULTS/start["trial19"]/"summary.json"
     require(start["binding"]["receive_proof"]==sha(evidence) and get(evidence)["hardware_matches"],
             "missing serial and data proof")
+    facet_totals(src,report)
     counters=wire_watch.load(wire,station,browser) if wire else None
     witness=panel_watch.load(panel,station,browser) if panel else None
     values=[score(v,src,counters,witness) for v in data["views"]]

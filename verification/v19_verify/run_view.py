@@ -188,6 +188,7 @@ def draft_report(records, seconds, views, worker, pipeline, lead):
             and result["mode"]=="isolated-headless-animation-frame", "unverified capture")
     for key,item in zip(views,result["views"],strict=True):
         v, s = item["trace"],item["summary"]
+        verify_chain.browser_geometry(v)
         require(v["view"]==s["view"]==key and v["thread"] is worker and v["pipeline"] is pipeline
                 and v["lead"] is lead and v["duration"]==seconds*1000
                 and math.isfinite(v["elapsed"]) and v["elapsed"]>=v["duration"]

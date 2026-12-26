@@ -111,7 +111,10 @@ class SideLane:
             outcome = dict(blank, reason="cuboid")
             self.counts["cuboid_priority"] += 1
         else:
-            if solid.get("pose") is not None:
+            if solid.get("state") == "facets":
+                self.reset()
+                request = "facet_preview"
+            elif solid.get("pose") is not None:
                 self.reset()
                 request = "cuboid_check"
             if isinstance(request, tuple):

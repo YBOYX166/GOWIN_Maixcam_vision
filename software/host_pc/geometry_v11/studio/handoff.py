@@ -35,7 +35,7 @@ def safe_transition(a, b):
     if left.get("pose") or right.get("pose"):
         return False
     l, r = left["state"], right["state"]
-    if l == r == "live":
+    if l == r and l in ("live", "facets"):
         return left["initial"] == right["initial"]
     return (l in ("discovering", "waiting") and r in ("discovering", "waiting")
             and not x["tracking"]["stable"] and not y["tracking"]["stable"]

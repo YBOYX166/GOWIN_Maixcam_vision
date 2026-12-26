@@ -158,7 +158,8 @@ class Stream:
                 # Registered refined poses need independent support in each
                 # half of the burst. A single good half can hide a moving box.
                 self.auto = Automatic(geom, registration_grid, refinement=refinement,
-                                      temporal_guard=refinement == "refine", kernels=kernels)
+                                      temporal_guard=refinement == "refine", kernels=kernels,
+                                      open_faces=bool(split_surface and cadence.speed(geom) == 42))
         self.optical = None
         if diagnostics:
             from .rect_quality import Watch
@@ -243,7 +244,8 @@ class Stream:
                 planes = () if low else m.planes(f)
                 before_tracker = time.perf_counter()
                 if self.side:
-                    request = self.side.start(f, meta, planes, occupied=self.auto.live is not None)
+                    occupied = self.auto.live is not None or self.auto.preview is not None
+                    request = self.side.start(f, meta, planes, occupied=occupied)
                 else:
                     outcome = self.tracker.update(meta, planes)
                 before_auto = time.perf_counter()
@@ -295,7 +297,7 @@ class Stream:
                     break
                 self.ready.wait(remaining)
             item = latest = self.output
-            if self.handoff and with_points:
+            if with_points and self.handoff:
                 item = self.handoff.choose(latest, after, time.perf_counter())
         if not item or self.rx.closed or self.fault:
             return dict(live=False, origin="hardware", fault=bool(self.fault)), None

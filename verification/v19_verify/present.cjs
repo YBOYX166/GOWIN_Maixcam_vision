@@ -177,12 +177,25 @@ function describe(trace) {
         let first=window.studioStatus(), last=first.id, current=first;
         const out={view,duration,raf:0,ids:[],models:[],poses:[],times:[],keys:[],stale:0,mismatched:0,
           thread:first.threaded,pipeline:first.prefetch,lead:first.lead,client:[],start:t,before};
+        const observesFacets=Object.hasOwn(first,'facetsFrame');
+        if(observesFacets)out.facets=[];
         const start=t;
         if(scene!=='focus')out.cloud={scene,standalone,draws:[]};
         let lastHealthy=t;
         while((t=await next())-start<duration){
           out.raf++;
           current=window.studioStatus();
+          // The UI sets this token only when ink belongs to the current
+          // exposure. Zero is a valid camera ID after uint32 wrap.
+          const facet=observesFacets&&current.facetsFrame!==null;
+          if(Object.hasOwn(current,'facetsFrame')!==observesFacets||
+             (facet&&(standalone||!Number.isInteger(current.facetsFrame)||
+              current.facetsFrame!==current.id||current.cube||current.plane||current.pose!==undefined||
+              current.poseCRC!==undefined||current.poorLight||current.source!=='hardware'||
+              current.frozen||current.snapshot||current.archive||current.hidden||!(current.age<250)||
+              parseInt(current.keys.slice(-8),16)!==current.crc))){
+            out.mismatched++;continue;
+          }
           if(t-lastHealthy>2000){
             // A quiet camera may recover. A gone server cannot. Do not spend
             // the rest of a ten minute test polling a process that exited.
@@ -212,6 +225,7 @@ function describe(trace) {
           }
           lastHealthy=t;
           if(!current.threaded)out.client.push(current.lastFrameTimes);
+          if(facet)out.facets.push(current.id);
           if(current.cube)out.models.push(current.id);
           if(current.pose!==undefined){
             if(current.pose!==current.id||current.poseCRC!==current.crc||current.cube||current.plane)

@@ -205,7 +205,73 @@
    }
    return center.every((v,j)=>Math.abs(v-p.xyz[j])<.1)?p:null;
  }
+ // An open fold is a drawing, never a box, a measured center or a pose.
+ // Decode has already checked the complete Q6 and XYZ payloads. Bind this
+ // additional hint to the same exposure before rendering either eye.
+ function currentFacet({m,xyz}){
+   const f=m.solid?.facet,t=m.frame,c=m.cam;
+   if(!f||m.solid.state!=='facets'||m.solid.pose||m.solid.box||m.box||
+      m.live!==true||m.origin!=='hardware'||m.accuracy_verified!==false||
+      !m.loc_ok||m.loc_error||!Number.isFinite(m.dt)||Math.abs(m.dt)>1||
+      !Array.isArray(m.luma)||m.luma.length!==2||poorLight(m)||
+      t?.epoch!==99||!xyz||xyz.frame!==t.id||xyz.crc!==m.xyz8?.crc||m.xyz8.raw_crc!==t.crc||
+      m.confidence_layout!=='axes_r4_q6_v11'||f.method!=='observed_facets'||
+      f.accuracy_verified!==false||!Number.isSafeInteger(f.lines)||f.lines<4||
+      !Array.isArray(f.measured)||f.measured.length!==2||!f.measured.every(n=>Number.isSafeInteger(n)&&n>0)||
+      !Array.isArray(f.uncertainty_mm)||f.uncertainty_mm.length!==2||
+      !f.uncertainty_mm.every(n=>Number.isFinite(n)&&n>0)||
+      Object.keys(f).some(k=>!['frame','left','right','corners','method','measured','lines',
+                                'uncertainty_mm','accuracy_verified'].includes(k)))return null;
+   if(!f.frame||Object.keys(f.frame).length!==Object.keys(t).length||
+      Object.keys(t).some(k=>t[k]!==f.frame[k]&&JSON.stringify(t[k])!==JSON.stringify(f.frame[k]))||
+      !['id','crc','cal','generation'].every(k=>Number.isSafeInteger(t[k])&&t[k]>=0)||
+      typeof t.tick!=='string'||!/^\d{1,20}$/.test(t.tick)||
+      m.key!==[t.id.toString(16).padStart(8,'0'),BigInt(t.tick).toString(16).padStart(16,'0'),
+               t.crc.toString(16).padStart(8,'0')].join('-'))return null;
+   const rows=(a,n)=>Array.isArray(a)&&a.length===6&&a.every(r=>
+     Array.isArray(r)&&r.length===n&&r.every(Number.isFinite));
+   if(!rows(f.corners,3)||!rows(f.left,2)||!rows(f.right,2))return null;
+   for(const eye of [0,1]){
+     const poly=eye?f.right:f.left;
+     for(const [i,[x,y,z]] of f.corners.entries()){
+       const [u,v]=poly[i];
+       if(z<=0||u<0||u>=640||v<0||v>=480||
+          !(Math.hypot(c.cx-eye*c.d_cx+c.fx*(x-eye*c.baseline_mm)/z-u,c.cy+c.fy*y/z-v)<.1))return null;
+     }
+     // Both visible quadrilaterals must be convex, on opposite sides of
+     // the shared edge, with each bottom/top pair in image order.
+     if([0,2,4].some(i=>poly[i][1]<=poly[i+1][1]))return null;
+     let side=0;
+     for(const edge of [2,4]){
+       const q=[poly[0],poly[1],poly[edge+1],poly[edge]];
+       for(let i=0;i<4;i++){
+         const [x,y]=q[i],[a,b]=q[(i+1)%4],[u,v]=q[(i+2)%4];
+         const turn=Math.sign((a-x)*(v-y)-(b-y)*(u-x));
+         if(!side)side=turn;
+         if(!turn||turn!==(edge===2?side:-side))return null;
+       }
+     }
+   }
+   return f;
+ }
+ let facetInk=null;
  function annotate(shot){
+   if(shot.facet&&overlay&&view!=='raw'){
+     const poly=view==='right'?shot.facet.right:shot.facet.left;
+     for(const [i,j,color] of Space.facetEdges){
+       line(poly[i],poly[j],'#04131dcc',3.8,[6,4]);
+       line(poly[i],poly[j],color,1.9,[6,4]);
+     }
+     for(const [x,y] of poly){
+       g.fillStyle='#071820';g.fillRect(x-3,y-3,6,6);
+       g.fillStyle='#fff';g.fillRect(x-1.5,y-1.5,3,3);
+     }
+     const top=Math.min(...poly.map(v=>v[1]));
+     caption(Math.min(...poly.map(v=>v[0])),top>42?top-15:Math.max(...poly.map(v=>v[1]))+15,
+             '双面候选 · 尺寸待核','#ffd38b');
+     facetInk=shot.m.frame.id;
+     return;
+   }
    const obj=shot.box||shot.pose||shot.plane;
    if(!obj||!overlay||view==='raw')return;
    const poly=obj[view==='right'?'right':'left'],closed=!!(shot.box||shot.pose);
@@ -244,7 +310,7 @@
  }
  function surfaceMark(shot){
    const p=shot.xyz?.surface;
-   if(!p||shot.pose||!overlay||view==='raw')return;
+   if(!p||shot.pose||shot.facet||!overlay||view==='raw')return;
    const [u,v]=view==='right'?p.right:p.uv,color='#e7acff';
    const rim=shot.m.surface?.rim;
    if(rim){
@@ -306,6 +372,7 @@
  }
  $('exhibit').onclick=()=>layout(!exhibit);
  function draw(){
+   facetInk=null;
    if(!shown||cloud)return;
    if(exhibit)frameBox();
    const {raw:d,m}=shown,depth=view==='depth'||view==='disp';
@@ -460,7 +527,7 @@
    }
    return '请照亮纸盒和桌面。保留片上预警，当前无法确认障碍距离。';
  }
- function geometry(m,box,plane,pose){
+ function geometry(m,box,plane,pose,facet){
    const score=m?.compare?.[selected];
    const distanceError=score?.rel_pct?.[4];
    $('rangeError').hidden=!(exhibit&&box&&Number.isFinite(distanceError));
@@ -470,7 +537,7 @@
      $('rangeError').classList.toggle('warn',distanceError>=goal);
    }
    const surface=m?.origin==='inspection'?m.face:null;
-   const point=!poorLight(m)&&!pose&&m?.live&&['standing','patch'].includes(m.surface?.source)?shown?.xyz?.surface:null;
+   const point=!poorLight(m)&&!pose&&!facet&&m?.live&&['standing','patch'].includes(m.surface?.source)?shown?.xyz?.surface:null;
    const xyz=box?.xyz||plane?.xyz||point?.xyz_mm;
    let range;
    if(box){
@@ -520,6 +587,12 @@
      set('modelTitle','姿态跟随');badge('等待静止','wait');
      set('pointCaption','箱心 XYZ');set('rangeCaption','箱心距');
      set('reason','第 '+pose.frame+' 帧双目核对 '+pose.evidence.lines+' 条边。金色线框表示当前位置，静止确认后再显示尺寸。');
+   }else if(facet){
+     ['长 L','宽 W','高 H','体积 / L'].forEach((s,i)=>row(i,s,'—'));
+     set('modelTitle','双面重建');badge('尺寸待核','wait');
+     set('pointCaption','箱心 XYZ');set('rangeCaption','箱心距');
+     set('reason','第 '+facet.frame.id+' 帧两面分别有 '+facet.measured.join('、')+
+       ' 个深度点支持。虚线为候选边，背面未观测，暂不报告三边和体积。');
    }else if(plane){
      const ext=surface?.observed_median_mm||plane.observed;
      row(0,'横向 A',number(ext[0]));row(1,'纵向 B',number(ext[1]));row(2,'厚度','—');row(3,'体积 / L','—');
@@ -571,14 +644,16 @@
      throw Error('实时量测与当前帧不一致');
    const support=archive?selected==='support':snapshot&&trialView;
    const low=poorLight(m);
-   const box=low?null:support?m.contact?.model:archive?m[selected==='combined'?'box':selected]:now?m.solid.box:m.box;
+   const partial=m.live&&m.solid?.state==='facets';
+   const facet=partial&&!archive&&!snapshot&&!low?currentFacet(pkt):null;
+   const box=low||partial?null:support?m.contact?.model:archive?m[selected==='combined'?'box':selected]:now?m.solid.box:m.box;
    if(snapshot){
      $('checkContact').hidden=!(m.contact?.applied&&m.contact.model&&m.box);
      set('checkContact',trialView?'返回主解':m.contact?.kind==='contact'?'接地对照':'双立面对照');
      active('checkContact',trialView);
    }
    const pose=low||box||archive||snapshot?null:currentPose(m);
-   const plane=low||box||pose||m.solid?.pose?null:m.tracking?.plane||m.face?.plane;
+   const plane=low||box||pose||partial||m.solid?.pose?null:m.tracking?.plane||m.face?.plane;
    const restored=shown?.poorLight&&!low;
    if(!shown){
      clearTimeout(gapMessage);
@@ -587,7 +662,7 @@
      clearProbe();
    }
    if(!low)darkView=false;
-   shown={...pkt,box,plane,pose,poorLight:low};$('emptyView').hidden=true;
+   shown={...pkt,box,plane,pose,facet,poorLight:low};$('emptyView').hidden=true;
    if(low){
      pin=null;$('clearProbe').hidden=true;
      set('probe','光照不足 · 暂停测距，保留原始图像与硬件预警');
@@ -626,7 +701,7 @@
      set('caseStatus',verdict);
    }
    set('invalid',nicePercent(m.invalid,2));set('trusted',nicePercent(m.trusted,2));
-   stats(m);geometry(m,box,plane,pose);draw();Space.show(shown);
+   stats(m);geometry(m,box,plane,pose,facet);draw();Space.show(shown);
    rendered++;document.body.dataset.source=m.origin;
    document.body.dataset.frame=m.frame?.id??m.sample?.ref??'';
  }
@@ -640,7 +715,7 @@
    }
    darkView=false;$('darkView').hidden=true;
    heightView=false;above=null;heatLock=null;$('heatBar').hidden=true;
-   shown=null;pin=null;clearProbe();$('groundProof').hidden=true;
+   shown=null;facetInk=null;pin=null;clearProbe();$('groundProof').hidden=true;
    if(exhibit){frameBox();set('methodNote','')}
    // Withdraw every observation immediately. Delay only the visual dimming
    // and the central message, so a short break doesn't flash the preview.
@@ -1435,6 +1510,8 @@
    hasGround:!!shown?.m.ground,groundPoint:!!shown?.m.ground?.accepted,registeredFit:!!shown?.m.registered_check?.applied,
    method:archive?selected:undefined,cube:!!shown?.box,points:Number($('space').dataset.points),type:shown?.m.outcome,
    pose:shown?.pose?.frame,poseCRC:shown?.pose?.crc,
+   facetsFrame:shown?.facet&&currentLive()&&age()<withdrawAt&&
+     (facetInk===shown.m.frame.id||Space.facetsFrame()===shown.m.frame.id)?shown.m.frame.id:null,
    cloudOnly:cloud,renderID:Space.projection()?.id,renderCRC:Space.projection()?.crc,
    hidden:document.hidden,age:age(),view,tour:tour?[tour.position,tour.phase,tour.queue.length]:null});
  async function init(){
