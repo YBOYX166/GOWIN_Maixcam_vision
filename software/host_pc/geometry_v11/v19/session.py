@@ -65,6 +65,12 @@ class Automatic:
         self.job = self.pending = None
         self.serial = 0
         self.stats = Counter()
+        if open_faces:
+            # This session owns its Rays instance. Only the fixed geometry
+            # may survive a reset; live proposals, masks and votes may not.
+            from . import calibration_only
+            prepared = calibration_only.prepare(self.rays)
+            self.stats["calibration_tables" if prepared else "portable_geometry"] += 1
         self.elapsed = deque(maxlen=5000)
         self.warmup = deque(maxlen=500)
         self.delay = deque(maxlen=500)
@@ -258,7 +264,7 @@ class Automatic:
                 self.stages[name[:-3]].append(value)
             elif name in ("source", "review", "method", "scope", "walls_error", "floor_error",
                           "compact_error", "facets_error", "motion_backend",
-                          "evidence_backend", "witness_backend"):
+                          "evidence_backend", "witness_backend", "probe_layout"):
                 self.routes[name+"_"+str(value)[:72]] += 1
         if pending.serial != self.serial or now-pending.submitted > 2.0 or stop.requested is not None:
             self.stats["orphaned"] += 1

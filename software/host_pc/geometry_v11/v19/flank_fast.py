@@ -123,6 +123,41 @@ def contest(eyes, cam, base, vertical, ends, outside, filled, background, local)
     return scores
 
 
+# Keep joint/facets.py byte-identical for the sealed E97 historical control.
+# The fast path takes precomputed observations; test_flank_fast compares
+# the entire control result against facets.flat_challenge.
+def challenge_interior(cam, corners, points):
+    """Run both flat-wall controls on the exact Interior of these corners."""
+    keep = points.ray[:, 3] > .5
+    idx = points.ray[keep, 3].astype(int)
+    axes = lines.basis(corners)[0]
+    rays = points.ray[keep, :3]
+    design, observed = rays@axes[1:].T, points.code[keep]
+    depth_error = points.error(corners, cam)[keep]
+    weight = points.inverse_sigma[keep].copy()
+    band = np.zeros(len(idx), bool)
+    for plane in (1, 2):
+        ids = np.flatnonzero(idx == plane)
+        need(len(ids) >= 4, "short_face_unresolved")
+        order = ids[np.argsort(rays[ids]@axes[0])]
+        band[order[:len(order)//2]] = True
+        weight[ids] /= np.linalg.norm(weight[ids])
+    scores = []
+    for check in (band, ~band):
+        x, y = design[~check], observed[~check]
+        w = weight[~check].copy()
+        for _ in range(4):
+            plane, _, rank, _ = np.linalg.lstsq(x*w[:, None], y*w, rcond=None)
+            need(rank == 2, "degenerate_wall")
+            w = weight[~check]/np.sqrt(1.+((x@plane-y)/.18)**2)
+        err = design@plane-observed
+        for k in (1, 2):
+            test = check & (idx == k)
+            scores.append([np.median(abs(err[test])), np.median(abs(depth_error[test]))])
+    flat, corner = np.mean(scores, axis=0)
+    return dict(flat_px=float(flat), solid_px=float(corner), gain_px=float(flat-corner))
+
+
 def depths(raw, x, y):
     """Lower median on the original eight raw exposures, including weak Q6."""
     if (not isinstance(x, np.ndarray) or not isinstance(y, np.ndarray) or x.shape != y.shape

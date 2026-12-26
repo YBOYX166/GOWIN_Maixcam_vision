@@ -277,7 +277,7 @@ def solve(ev, cam, frames, *, checkpoint=uninterrupted, trace=None, wall_cache=N
     box = dict(measure.geometry(lines.basis(corners)[1][[1, 2, 0]], corners, cam), method="facets")
     raw = bundle.quantized_observations(cam, corners, *ev.observed)
     need(min(raw.counts[1:]) >= 6, "sparse_side")
-    flat = facets.challenge_interior(cam, corners, raw)
+    flat = flank_fast.challenge_interior(cam, corners, raw)
     need(flat["gain_px"] > 2.0 / 64.0, "printed_panel")
     checks = facets.outlines(chart, ev.eyes, box)
     need(
@@ -296,7 +296,16 @@ def solve(ev, cam, frames, *, checkpoint=uninterrupted, trace=None, wall_cache=N
     solid_evidence.outside(box, cam, ev.observed)
     checkpoint("fold_refit")
     eyes = lightcurve(ev.eyes)
-    engine = current.Refit(chart, eyes, *ev.observed, box)
+    if timing is None:
+        engine = current.Refit(chart, eyes, *ev.observed, box)
+    else:
+        # Only the opt-in open preview uses spatial quotas. Neither the
+        # closed metrology solver nor standalone paired controls inherit it.
+        from . import probe_strata
+        def select(x,y,take):
+            return probe_strata.choose(x,y,take,ev,policy="blocks")
+        engine = current.Refit(chart, eyes, *ev.observed, box, sampler=select)
+        timing["probe_layout"] = "blocks"
     acquire.half_check(trace, ev, engine)
     solid_evidence.check(box, cam, eyes, ev.observed, refit=engine)
     trace.update(
@@ -374,8 +383,15 @@ class TapCoverage:
     """
 
     def __init__(self, rays):
-        from .tracked_motion import SHAPE, HALO
+        from .tracked_motion import SHAPE, HALO, reference
 
+        if type(rays) is reference.Rays and "_calibration_only" in vars(rays):
+            from . import calibration_only
+            table = calibration_only.lookup(rays)
+            if table is not None:
+                self.mask = table.masks()
+                self.max_samples = table.max_samples
+                return
         self.mask = []
         for eye in range(2):
             direct = np.zeros(SHAPE, "u1")

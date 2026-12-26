@@ -227,7 +227,7 @@ class Comparison(unittest.TestCase):
             for mirror in (False, True):
                 ev, wall, face, corners = cuboid(angle, mirror)
                 ref = facets.flat_challenge(CAM, corners, *ev.observed)
-                reused = facets.challenge_interior(CAM, corners, bundle.quantized_observations(CAM, corners, *ev.observed))
+                reused = fast.challenge_interior(CAM, corners, bundle.quantized_observations(CAM, corners, *ev.observed))
                 self.assertEqual(ref, reused)
                 for fault in ("contrast", "none", "split", "dark", "empty"):
                     if fault == "none":

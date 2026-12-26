@@ -124,11 +124,6 @@ def flat_challenge(cam, corners, q, mask):
     independent validation set. The solid has already seen the same rays.
     """
     points = bundle.quantized_observations(cam, corners, q, mask)
-    return challenge_interior(cam, corners, points)
-
-
-def challenge_interior(cam, corners, points):
-    """Run both flat-wall controls on the exact Interior of these corners."""
     keep = points.ray[:, 3] > .5
     idx = points.ray[keep, 3].astype(int)
     axes = lines.basis(corners)[0]

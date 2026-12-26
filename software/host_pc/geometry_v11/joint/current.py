@@ -80,7 +80,7 @@ class Stroke:
 
 class Patches:
     """Uniform, embedded probes. No depth interpolation or filling across a face."""
-    def __init__(self, chart, start, q, stable, family):
+    def __init__(self, chart, start, q, stable, family, *, sampler=None):
         cam = chart.cam
         self.fb = cam["fx"]*cam["baseline_mm"]
         self.cx_delta = cam["d_cx"]
@@ -113,7 +113,19 @@ class Patches:
                 continue
             # Distribute the probes along the whole face even on a close object.
             take = np.flatnonzero(accept)
-            ids = take[np.rint(np.linspace(0, len(take)-1, min(600, len(take)))).astype(int)]
+            if sampler is None:
+                ids = take[np.rint(np.linspace(0, len(take)-1, min(600, len(take)))).astype(int)]
+            else:
+                # An alternative anchor distribution cannot enlarge the
+                # candidate mask or silently lower the witness count.
+                need(family == "facets", "open_preview_only")
+                # Keep original coordinates private when validating an
+                # experimental distribution, even if its workspace mutates.
+                ids = np.asarray(sampler(x.copy(), y.copy(), take.copy()))
+                need(ids.shape == (min(600, len(take)),) and ids.dtype.kind in "iu"
+                     and (ids >= 0).all() and (ids < len(x)).all()
+                     and (ids[1:] > ids[:-1]).all() and accept[ids].all(),
+                     "invalid_probe_address")
             probes.append(np.c_[x[ids], y[ids], np.full(len(ids), k)])
             self.supported.append(k)
         if family == "top":
@@ -194,7 +206,7 @@ class Signature:
 
 
 class Refit:
-    def __init__(self, chart, eyes, q, stable, box):
+    def __init__(self, chart, eyes, q, stable, box, *, sampler=None):
         self.cam = dict(chart.cam)
         self.family = box["method"]
         need(self.family in ("top", "walls", "facets"), "unsupported_method")
@@ -203,7 +215,7 @@ class Refit:
         self.model = Shape(self.start, chart.cam)
         self.signature = Signature(eyes, self.start, self.cam)
         self.edges = Stroke(eyes, self.start, self.cam)
-        self.patch = Patches(chart, self.start, q, stable, self.family)
+        self.patch = Patches(chart, self.start, q, stable, self.family, sampler=sampler)
 
         def value(x):
             current = self.model.vertices(x)

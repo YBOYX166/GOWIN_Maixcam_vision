@@ -25,6 +25,12 @@ class Address:
 
     def __init__(self, rays):
         self.rays = rays
+        if type(rays) is reference.Rays and "_calibration_only" in vars(rays):
+            from . import calibration_only
+            table = calibration_only.lookup(rays)
+            if table is not None:
+                self.maps = table.maps()
+                return
         self.maps = []
         for eye in (0, 1):
             index = rays.index[..., eye]
