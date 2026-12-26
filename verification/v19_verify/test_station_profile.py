@@ -90,7 +90,8 @@ class Profiles(unittest.TestCase):
 
     def test_one_decision_for_live_and_bench(self):
         for family in FAMILIES:
-            for default, request, enabled in [(False, None, False), (False, True, True), (True, None, True)]:
+            for default, request, enabled in [(False, None, False), (False, True, True), (True, None, True),
+                                              (True, False, False), (True, True, True)]:
                 with self.subTest(family=family, default=default, request=request), \
                         patch.object(policy, "ENHANCED_DEFAULT", default):
                     self.select(family)
@@ -108,6 +109,15 @@ class Profiles(unittest.TestCase):
                         pipeline=True, lead=enabled, split_surface=enabled, nic=True, query_com9=True,
                         station_entry=enabled)
                     self.assertEqual(before, self.active.read_bytes())
+
+    def test_default_uses_the_verified_direct_entry(self):
+        for family in FAMILIES:
+            self.select(family)
+            entry = station.selected()
+            self.assertTrue(station.profile_for(entry).enhanced)
+            self.assertFalse(station.profile_for(entry, False).enhanced)
+            self.assertEqual(station.profile_for(entry).view, "depth-xyz")
+            self.assertEqual(station.profile_for(entry, False).view, "depth")
 
     def test_legacy_is_not_promoted(self):
         for family in ("guard42", "osr1"):

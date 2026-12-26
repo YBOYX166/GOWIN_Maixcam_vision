@@ -219,16 +219,20 @@ if __name__ == "__main__":
     action.add_argument("--recheck",action="store_true")
     action.add_argument("--bench",type=int,choices=(60,600))
     parser.add_argument("--view",choices=("depth","depth-xyz","depth-full","xyz","full"))
-    parser.add_argument("--enhanced",action="store_true",default=None,
-                        help="Use the E99/42 split surface and header-led client for live or bench")
+    display = parser.add_mutually_exclusive_group()
+    display.add_argument("--enhanced",dest="enhanced",action="store_true",
+                         help="Require the E99/42 split surface and header-led client")
+    display.add_argument("--basic",dest="enhanced",action="store_false",
+                         help="Use the original depth view and single-lane presentation")
+    parser.set_defaults(enhanced=None)
     parser.add_argument("--worker-cores", help="Logical CPUs for this process only, e.g. 1-7")
     args=parser.parse_args()
     if args.worker_cores is not None and not (args.live or args.bench):
         parser.error("--worker-cores requires --live or --bench")
     if args.view and not args.bench:
         parser.error("--view requires --bench")
-    if args.enhanced and not (args.live or args.bench):
-        parser.error("--enhanced requires --live or --bench")
+    if args.enhanced is not None and not (args.live or args.bench):
+        parser.error("display profile requires --live or --bench")
     if args.select:
         choose(args.select)
     elif args.live or args.bench:

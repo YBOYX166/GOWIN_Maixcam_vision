@@ -3,15 +3,16 @@
 param([switch]$CheckOnly, [switch]$Program, [switch]$IsolatedCable, [switch]$Recheck,
       [switch]$Bench, [ValidateSet(60,600)][int]$Seconds=60,
       [ValidateSet('depth','depth-xyz','depth-full','xyz','full')][string]$View,
-      [switch]$Enhanced, [string]$WorkerCores)
+      [switch]$Enhanced, [switch]$Basic, [string]$WorkerCores)
 $ErrorActionPreference="Stop"
 Set-StrictMode -Version Latest
 if($PSBoundParameters.ContainsKey('WorkerCores') -and
     ($Program -or $CheckOnly -or $IsolatedCable -or $Recheck -or $WorkerCores -notmatch '^[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*$')){
     throw 'Use -WorkerCores with an explicit CPU list only for live or -Bench.'
 }
-if($Enhanced -and ($Program -or $CheckOnly -or $IsolatedCable -or $Recheck)){
-    throw 'Use -Enhanced only for a live station or -Bench.'
+if($Basic -and $Enhanced){throw 'Select only one display profile.'}
+if(($Basic -or $Enhanced) -and ($Program -or $CheckOnly -or $IsolatedCable -or $Recheck)){
+    throw 'Use -Basic or -Enhanced only for a live station or -Bench.'
 }
 if($Program -ne $IsolatedCable -or ($Program -and $CheckOnly)){throw "Specify -Program -IsolatedCable together for SRAM"}
 if($Recheck -and ($CheckOnly -or $Program -or $Bench -or $IsolatedCable)){
@@ -44,6 +45,7 @@ if($Recheck){
 }
 $displayArgs=@()
 if($Enhanced){$displayArgs+='--enhanced'}
+if($Basic){$displayArgs+='--basic'}
 if($PSBoundParameters.ContainsKey('WorkerCores')){$displayArgs+=@('--worker-cores',$WorkerCores)}
 if($Bench){
     if(Get-NetUDPEndpoint -LocalPort 52010 -ErrorAction SilentlyContinue){throw 'Close the active receiver first'}

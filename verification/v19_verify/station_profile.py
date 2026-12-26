@@ -6,7 +6,9 @@ Choosing a presentation never grants measurement or hardware approval.
 from dataclasses import dataclass
 import re
 
-ENHANCED_DEFAULT = False  # Promote only after the full hardware presentation trial.
+# Selected E99 42 Hz families have a measured FPGA-XYZ presentation path.
+# Explicit basic mode and all previous families retain the original profile.
+ENHANCED_DEFAULT = True
 ENHANCED_VIEW = "depth-xyz"
 _RUN = re.compile(r"(osr2_guard42|osr3_guard42|dim42)_[0-9]{8}_[0-9]{6}_[0-9]{6}_s([123])")
 

@@ -604,6 +604,21 @@
    const reason=m?.solid?.reason||m?.evidence?.combined;
    return ['side_reaches_border','occluding_layer','object_continues','unresolved_silhouette','unresolved_outer_edge','too_few_optical_lines','no_roof_range','missing_wall_range'].includes(reason)?reason:null;
  }
+ function facetAdvice(f,cam){
+   // Guidance for THIS exposure only. Does not publish dimensions or change a verdict.
+   const spans=[2,4].map(side=>Math.min(...[f.left,f.right].flatMap(poly=>{
+     const ax=poly[1][0]-poly[0][0],ay=poly[1][1]-poly[0][1],height=Math.hypot(ax,ay);
+     return [0,1].map(end=>Math.abs(ax*(poly[side+end][1]-poly[end][1])-
+       ay*(poly[side+end][0]-poly[end][0]))/height);
+   })));
+   const short=Math.min(...spans),up=f.corners[1].map((x,j)=>x-f.corners[0][j]);
+   const above=([x,y,z],eye)=>up[0]*(x-eye*cam.baseline_mm)+up[1]*y+up[2]*z;
+   const level=[0,1].every(eye=>above(f.corners[0],eye)<0&&above(f.corners[1],eye)>0);
+   // Two matching-window widths are a positioning cue, never a confidence threshold.
+   const steer=short<22?'将窄面多转向镜头。':'';
+   const lift=level?'抬高整副双摄，向下看见箱顶。':'';
+   return '窄面投影约 '+Math.round(short)+' px。'+(lift+steer||'让箱底和四周地面清晰可见。');
+ }
  function guideText(m){
    if(blocked(m))return why(blocked(m));
    const hint=m?.tracking?.view||m?.face?.view;
@@ -697,8 +712,8 @@
      ['长 L','宽 W','高 H','体积 / L'].forEach((s,i)=>row(i,s,'—'));
      set('modelTitle','双面重建');badge('尺寸待核','wait');
      set('pointCaption','箱心 XYZ');set('rangeCaption','箱心距');
-     set('reason','第 '+facet.frame.id+' 帧两面分别有 '+facet.measured.join('、')+
-       ' 个深度点支持。虚线为候选边，背面未观测，暂不报告三边和体积。');
+     set('reason','第 '+facet.frame.id+' 帧 · 支持点 '+facet.measured.join(' / ')+
+       '。背面未观测，暂不报尺寸。'+facetAdvice(facet,m.cam));
    }else if(plane){
      const ext=surface?.observed_median_mm||plane.observed;
      row(0,'横向 A',number(ext[0]));row(1,'纵向 B',number(ext[1]));row(2,'厚度','—');row(3,'体积 / L','—');
