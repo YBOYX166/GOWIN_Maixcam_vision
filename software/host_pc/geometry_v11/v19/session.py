@@ -52,6 +52,7 @@ class Automatic:
         self.rate = cadence.speed(geom)
         self.kernels = kernels
         self.pose_kernel = None
+        self.change_kernel = None
         self.refinement, self.uprights = refinement, uprights
         self.compact = compact
         self.temporal_guard = temporal_guard or compact
@@ -160,6 +161,9 @@ class Automatic:
         if self.pose_kernel is not None:
             from . import pose_kernel
             pose_kernel.install_open(probe, self.pose_kernel, self.stats)
+        if self.change_kernel is not None:
+            from . import change_kernel
+            change_kernel.install(probe.lock, self.change_kernel, self.stats)
         self.stats["facets_nominated"] += 1
         self.retry = now+1.5
         return True
@@ -281,6 +285,9 @@ class Automatic:
         if self.pose_kernel is not None:
             from . import pose_kernel
             pose_kernel.install(self.live.lock, self.pose_kernel, self.stats)
+        if self.change_kernel is not None:
+            from . import change_kernel
+            change_kernel.install(self.live.lock, self.change_kernel, self.stats)
         self.anchors = pending.crcs
         self.first_time = pending.start_time
         self.ready_time = now

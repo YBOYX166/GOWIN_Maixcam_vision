@@ -146,8 +146,9 @@ class Automatic(session.Automatic):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         if self.open_faces and self.rate == 42 and self.geom.wire.epoch == 99:
-            from . import pose_kernel
+            from . import change_kernel, pose_kernel
             self.pose_kernel = pose_kernel.connect()
+            self.change_kernel = change_kernel.connect()
 
     def _process(self, ring, meta, data, now):
         before = self.live
@@ -213,4 +214,6 @@ class Automatic(session.Automatic):
         result["accelerated"] = self.kernels is not None
         if self.pose_kernel is not None:
             result["pose_kernel_sha256"] = self.pose_kernel.digest
+        if self.change_kernel is not None:
+            result["change_kernel_sha256"] = self.change_kernel.digest
         return result

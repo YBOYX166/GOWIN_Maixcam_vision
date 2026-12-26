@@ -8,6 +8,7 @@ from dev_roll import require, read, OUT
 from dev_pixels import get, RESULTS, sha, stamp, store
 from prove_live import session
 import dim_receiver
+import station_profile
 
 ACTIVE = OUT/"active_station.json"
 PROOF = re.compile(r"proof19_\d{8}_\d{6}_\d{6}")
@@ -93,14 +94,35 @@ def bench_failures(row, health):
     return problems
 
 
-def bench(entry, seconds, view="depth"):
+def profile_for(entry, enhanced=None):
+    """Read a selected proof only. The receiver still revalidates the session."""
+    try:
+        current_trial(entry)
+    except ValueError as exc:
+        raise ValueError("选定后有新的 SRAM 下载尝试。请先为最后一次成功下载核验并选择新凭证。") from exc
+    folder = RESULTS/entry["proof"]
+    start = get(folder/"start.json")
+    binding = get(folder/"summary.json")["binding"]
+    require(selected() == entry, "本机选择已改变，请重新启动")
+    profile = station_profile.resolve(binding, start, enhanced)
+    if profile.enhanced and entry["transport"] == "OSR3":
+        require(sha(OUT/entry["bridge"]) == entry["witness"], "OSR3 接收见证已改变，请重新核验主机与固件")
+    return profile
+
+
+def bench(entry, seconds, view=None, *, enhanced=None):
     """Validate the selected receiver against the wire, COM9 and one isolated client."""
+    profile = profile_for(entry, enhanced)
+    view = view or profile.view
     from run_view import run
     print("本机链路检查，独占读取网口和 COM9，持续",seconds,"秒。不会写入板卡或保存图像。",flush=True)
-    report = run(entry["proof"],seconds,[view],False,"iocp",18719,
-                 pipeline=True,nic=True,query_com9=True)
+    print("测试视图",view,"  增强模式",profile.enhanced,flush=True)
+    report = run(entry["proof"],seconds,[view],**profile.bench())
     evidence = read(report)
     row, = evidence["measured"]
+    profile.check(view,row,evidence["health"])
+    current_trial(entry)
+    require(selected() == entry, "测速期间本机选择已改变，结果不能代表现有工作站")
     print("所选协议",entry["transport"],"   结果",report)
     for stage, title in (("rx","整帧接收"),("analysis","分析完成"),("browser","浏览器新帧"),
                          ("live_cuboid","本帧模型"),("browser_cuboid","浏览器模型"),
@@ -130,6 +152,22 @@ def bench(entry, seconds, view="depth"):
           ("也达到 40 FPS 挑战线。" if row["min_400"] else "未达到 40 FPS 挑战线。"))
 
 
+def launch(seconds=None, view=None, enhanced=None):
+    if not ACTIVE.is_file():
+        raise SystemExit("未找到已选工作站。请先用本机实板凭证执行 selection.py --select <proof19_...>，不会自动使用旧版。")
+    try:
+        entry = selected()
+        if seconds is not None:
+            return bench(entry, seconds, view, enhanced=enhanced)
+        profile = profile_for(entry, enhanced)
+        from contest_studio import serve
+        serve(trial19=entry["proof"], **profile.live())
+    except (ValueError, KeyError, TypeError, OSError, RuntimeError) as exc:
+        raise SystemExit(f"工作站未通过检查。{exc}\n"
+                         "若仅更新了接收端且板上程序未变，请关闭接收端后运行 OmniStereo.cmd confirm。"
+                         "若已重新下载，请核验最新上板记录。") from exc
+
+
 def refresh(entry):
     """Rebind after receiver code changes, never after another SRAM attempt."""
     from prove_live import run
@@ -152,11 +190,17 @@ if __name__ == "__main__":
     action.add_argument("--recheck",action="store_true")
     action.add_argument("--bench",type=int,choices=(60,600))
     parser.add_argument("--view",choices=("depth","depth-xyz","depth-full","xyz","full"))
+    parser.add_argument("--enhanced",action="store_true",default=None,
+                        help="Use the E99/42 split surface and header-led client for live or bench")
     args=parser.parse_args()
     if args.view and not args.bench:
         parser.error("--view requires --bench")
+    if args.enhanced and not (args.live or args.bench):
+        parser.error("--enhanced requires --live or --bench")
     if args.select:
         choose(args.select)
+    elif args.live or args.bench:
+        launch(args.bench, args.view, args.enhanced)
     else:
         entry = selected()
         if args.inspect:
@@ -167,10 +211,3 @@ if __name__ == "__main__":
             print(entry["bridge"])
         elif args.recheck:
             refresh(entry)
-        elif args.bench:
-            current_trial(entry)
-            bench(entry, args.bench, args.view or "depth")
-        else:
-            current_trial(entry)
-            from contest_studio import serve
-            serve(trial19=entry["proof"], show=True, history=False, reader="iocp", chart=True)

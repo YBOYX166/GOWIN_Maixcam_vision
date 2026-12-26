@@ -2,9 +2,13 @@
 [CmdletBinding()]
 param([switch]$CheckOnly, [switch]$Program, [switch]$IsolatedCable, [switch]$Recheck,
       [switch]$Bench, [ValidateSet(60,600)][int]$Seconds=60,
-      [ValidateSet('depth','depth-xyz','depth-full','xyz','full')][string]$View='depth')
+      [ValidateSet('depth','depth-xyz','depth-full','xyz','full')][string]$View,
+      [switch]$Enhanced)
 $ErrorActionPreference="Stop"
 Set-StrictMode -Version Latest
+if($Enhanced -and ($Program -or $CheckOnly -or $IsolatedCable -or $Recheck)){
+    throw 'Use -Enhanced only for a live station or -Bench.'
+}
 if($Program -ne $IsolatedCable -or ($Program -and $CheckOnly)){throw "Specify -Program -IsolatedCable together for SRAM"}
 if($Recheck -and ($CheckOnly -or $Program -or $Bench -or $IsolatedCable)){
     throw 'Use -Recheck alone. This mode cannot program SRAM.'
@@ -14,6 +18,10 @@ if(($Bench -and ($CheckOnly -or $Program)) -or
     throw 'Use -Bench [-Seconds 60|600] alone. This mode cannot program SRAM.'
 }
 $root=(Resolve-Path -LiteralPath "$PSScriptRoot/../..").Path
+if(!$CheckOnly -and !$Recheck -and !$Program -and
+    !(Test-Path -LiteralPath "$root/.sim_out/v19/active_station.json" -PathType Leaf)){
+    throw 'No selected V19 station. Verify the board and select a matching proof19 receipt first.'
+}
 $cards=@(Get-NetAdapter -Physical | Where-Object {
     $_.Status -eq 'Up' -and $_.FullDuplex -and $_.LinkSpeed -eq '1 Gbps' -and $_.MediaType -eq '802.3' -and
     !(Get-NetRoute -InterfaceIndex $_.ifIndex -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue)
@@ -30,6 +38,8 @@ if($Recheck){
     & python -s -B -X utf8 -u "$PSScriptRoot/selection.py" --recheck
     exit $LASTEXITCODE
 }
+$displayArgs=@()
+if($Enhanced){$displayArgs+='--enhanced'}
 if($Bench){
     if(Get-NetUDPEndpoint -LocalPort 52010 -ErrorAction SilentlyContinue){throw 'Close the active receiver first'}
     # Only the independent display check needs Node, Playwright and Edge.
@@ -37,11 +47,12 @@ if($Bench){
     if(!$env:NODE_PATH -and (Test-Path -LiteralPath "$modules\playwright\package.json" -PathType Leaf)){
         $env:NODE_PATH=$modules
     }
-    & python -s -B -X utf8 -u "$PSScriptRoot/selection.py" --bench $Seconds --view $View
+    if($PSBoundParameters.ContainsKey('View')){$displayArgs+=@('--view',$View)}
+    & python -s -B -X utf8 -u "$PSScriptRoot/selection.py" --bench $Seconds @displayArgs
     exit $LASTEXITCODE
 }
 if(!$Program -and !$CheckOnly){
-    & python -s -B -X utf8 -u "$PSScriptRoot/selection.py" --live
+    & python -s -B -X utf8 -u "$PSScriptRoot/selection.py" --live @displayArgs
     exit $LASTEXITCODE
 }
 $run=& python -s -B -X utf8 -u "$PSScriptRoot/selection.py" --inspect

@@ -29,7 +29,7 @@ def existing(port):
 
 
 def serve(port=18615, seconds=0, review=False, history=True, reader="direct", show=False, chart=False, prefer_reader=False,
-          registered=False, trial19=None, refinement=None, split_surface=False):
+          registered=False, trial19=None, refinement=None, split_surface=False, lead=False):
     from dev_pixels import ROOT, RESULTS, cv2, sha, stamp, store, require
     from geometry_v11.studio import exposure_trigger, server, stream, motion_trial
     from studio_live import sources
@@ -44,6 +44,9 @@ def serve(port=18615, seconds=0, review=False, history=True, reader="direct", sh
     refinement = refinement or ("refine" if trial19 else "seed")
     if split_surface:
         require(trial19 and chart and refinement=="refine","split surface needs a live registered E99 trial")
+    if lead:
+        require(split_surface and reader == "iocp" and not prefer_reader,
+                "--lead requires --split-surface --chart --trial19 --live-only --reader iocp")
     if refinement != "seed" and (not registered or review):
         raise ValueError("Select a registered live solver for refinement")
     if not 1024 <= port <= 65535 or seconds < 0:
@@ -78,6 +81,15 @@ def serve(port=18615, seconds=0, review=False, history=True, reader="direct", sh
             if trial19:
                 from prove_live import session
                 binding, geom, grid = session(trial19)
+                if lead:
+                    # Even a direct CLI launch must use the currently selected
+                    # and revalidated hardware receiver, never an older trial.
+                    from selection import selected, profile_for
+                    entry = selected()
+                    require(entry["proof"] == trial19 and entry["summary"] == binding["receive_proof"]
+                            and geom.wire.epoch == 99 and geom.capture_class == 42,
+                            "enhanced client needs the selected E99/42 proof")
+                    suffix = profile_for(entry, True).suffix
             else:
                 binding, geom, grid = current()
             if geom.wire.epoch == 99:
@@ -113,6 +125,15 @@ def serve(port=18615, seconds=0, review=False, history=True, reader="direct", sh
                     extra.append(fast_track.SOURCE)
                     if fast_track.connect() is not None:
                         extra.extend((fast_track.MODULE, fast_track.STAMP))
+                    if split_surface and geom.wire.epoch == 99 and geom.capture_class == 42:
+                        from geometry_v11.v19 import change_kernel, pose_kernel
+                        for backend in (pose_kernel, change_kernel):
+                            if backend.SOURCE.is_file():
+                                extra.append(backend.SOURCE)
+                            if backend.connect() is not None:
+                                extra.extend((backend.MODULE, backend.STAMP))
+                        extra.extend(ROOT/"verification/v19_verify"/name for name in
+                                     ("station_profile.py", "selection.py", "station.ps1"))
             if geom.wire.epoch == 99:
                 extra.append(ROOT/"software/host_pc/geometry_v11/quality/cloud_verify.cpp")
                 from geometry_v11.studio import cargo_points
@@ -194,6 +215,7 @@ if __name__ == "__main__":
     p.add_argument("--reader", choices=("direct", "wide", "iocp"), default="direct")
     p.add_argument("--chart", action="store_true", help="E99 asynchronous surface discovery")
     p.add_argument("--split-surface", action="store_true", help="Separate E99 auxiliary surface work from automatic boxes")
+    p.add_argument("--lead", action="store_true", help="Open the verified E99/42 depth and FPGA XYZ view with one header-led GET")
     p.add_argument("--prefer-reader", action="store_true", help="above normal for this Windows UDP child only")
     p.add_argument("--registered", action="store_true", help="two-eye registration and current Q6 remeasurement")
     p.add_argument("--trial19", help="Proof19 session bound to this receiver and loaded SRAM. Requires --live-only.")

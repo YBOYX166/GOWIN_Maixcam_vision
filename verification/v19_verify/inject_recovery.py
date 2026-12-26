@@ -211,6 +211,7 @@ def exercise(proof, repeats, limit, spacing=8, sizes=SIZES):
          metric_accuracy=False, natural_losses=False, qualifies_rate=False,
          receiver=binding["receive_proof"], experiment=sha(Path(__file__)),
          controller=sha(Path(controller.__file__)), pose_kernel=evidence.get("pose_kernel_sha256"),
+         change_kernel=evidence.get("change_kernel_sha256"),
          counts=evidence["counts"], **results))
 
 

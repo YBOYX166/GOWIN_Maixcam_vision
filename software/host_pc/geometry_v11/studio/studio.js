@@ -691,9 +691,40 @@
    if(archive)return;
    for(const id of ['hold','alignment','chipCompare','pack'])$(id).disabled=!available;
  }
+ // Explicit station intent. Layout selection never creates an observation.
+ const stationXYZ=!archive&&config.get('view')==='depth-xyz';
+ let stationApplied=false, missingCloud=false;
+ function requireCloud(pkt){
+   if(!stationXYZ||archive||snapshot||frozen)return;
+   const {m,xyz}=pkt, id=m.frame, tag=m.xyz8;
+   missingCloud=!(m.live===true&&m.origin==='hardware'&&id?.epoch===99&&
+                  m.capture_class===42&&Number.isSafeInteger(id.id)&&
+                  Number.isSafeInteger(id.crc)&&xyz&&xyz.frame===id.id&&
+                  Number.isSafeInteger(xyz.crc)&&tag?.crc===xyz.crc&&tag?.raw_crc===id.crc);
+   if(missingCloud)throw Error('缺少同帧硬件 XYZ，暂停显示');
+ }
+ function applyFirstView(){
+   if(!stationXYZ||stationApplied||archive||snapshot||frozen)return;
+   const depth=document.querySelector('[data-view="depth"]');
+   const xyz=document.querySelector('[data-scene="xyz"]');
+   if(!xyz||xyz.hidden||(!cloud&&!depth))throw Error('缺少已验证点云入口');
+   if(!cloud&&view!=='depth')depth.click();
+   if(Space.mode()!=='xyz')xyz.click();
+   if((!cloud&&view!=='depth')||Space.mode()!=='xyz')throw Error('无法启动深度与同帧点云');
+   stationApplied=true;
+ }
+ function secondaryURL(){
+   let url='/?cloud=1';
+   if(archive)return url+'&review=1&n='+String(subset[cursor]?.index||0);
+   if(prefetch)url+='&pipeline=1';
+   if(lead)url+='&lead=1';
+   if(stationXYZ)url+='&view=depth-xyz';
+   return url;
+ }
  function show(pkt){
    const m=pkt.m;
    if(!pkt.raw)throw Error('没有可读取的图像');
+   requireCloud(pkt);
    const now=m.live&&m.solid?.state==='live';
    if(now&&(!m.solid.box?.fresh||m.frame.id!==m.solid.frame||m.frame.crc!==m.solid.crc))
      throw Error('实时量测与当前帧不一致');
@@ -757,6 +788,7 @@
    }
    set('invalid',nicePercent(m.invalid,2));set('trusted',nicePercent(m.trusted,2));
    stats(m);geometry(m,box,plane,pose,facet);draw();Space.show(shown);
+   applyFirstView();
    rendered++;document.body.dataset.source=m.origin;
    document.body.dataset.frame=m.frame?.id??m.sample?.ref??'';
  }
@@ -794,7 +826,11 @@
      if(lastOK||shown||cutPending)newContext();
      if(shown)clear(gap?'上一帧 · 已停更，读数已撤下':'未收到新帧，已撤下读数',gap&&!cloud);
      else if(!canvas.classList.contains('past'))set('emptyView','等待完整双目帧');
-     status('等待硬件','wait');last='';visits.length=0;lastFPS=0;lastOK=0;
+     if(typeof missingCloud!=='undefined'&&missingCloud){
+       set('emptyView','缺少同帧硬件 XYZ，等待完整输入');
+       status('点云未核验','err');
+     }else status('等待硬件','wait');
+     last='';visits.length=0;lastFPS=0;lastOK=0;
    }
  }
  const threaded=config.get('verify')==='worker'&&typeof Worker==='function';
@@ -1209,7 +1245,7 @@
    try{if(document.fullscreenElement)await document.exitFullscreen();else await document.documentElement.requestFullscreen()}
    catch(e){write('浏览器未允许全屏')}
  };
- $('window').onclick=()=>window.open('/?cloud=1'+(archive?'&review=1&n='+String(subset[cursor]?.index||0):''),'_blank','noopener');
+ $('window').onclick=()=>window.open(secondaryURL(),'_blank','noopener');
  function lock(t){
    busy=t;
    for(const id of ['measure','pose','background','archive','repeatView','checkContact','return'])$(id).disabled=t;
@@ -1625,6 +1661,9 @@
      client=(await request('/about')).m;
      if(client.name!=='OmniStereo-Studio')throw Error('绑定错误');
      $('startMotion').hidden=!client.physical||!client.motion||cloud;
+     if(stationXYZ&&!client.physical){
+       clear('增强工作站需要实板输入，当前没有实板服务');status('等待硬件','err');return;
+     }
      archive=archive&&client.catalog||!client.physical;
      archiveControls();
      if(archive)openArchive(Number(config.get('n')||0));
