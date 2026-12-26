@@ -123,12 +123,16 @@ class Rates:
 
 class Stream:
     def __init__(self, rx, geom, observer=None, *, automatic=False, diagnostics=False, chart=False,
-                 registration_grid=None, refinement="seed", profiler=None):
+                 registration_grid=None, refinement="seed", profiler=None, split_surface=False):
         self.rx, self.geom = rx, geom
         self.observer = observer
         self.profiler = profiler
         self.marker = None
         self.chart = chart and geom.wire.epoch == 99
+        self.side = None
+        if split_surface and not (self.chart and automatic and registration_grid is not None
+                                  and refinement == "refine"):
+            raise ValueError("split surface requires registered E99 chart metrology")
         if self.chart:
             from .survey import Proposals, Locator
             self.tracker = Proposals()
@@ -160,6 +164,9 @@ class Stream:
             from .rect_quality import Watch
             self.optical = Watch()
         self.rates = Rates(cadence.speed(geom))
+        if split_surface:
+            from .side_lane import SideLane
+            self.side = SideLane(self.tracker, self.marker)
         self.stop = threading.Event()
         self.worker = threading.Thread(target=self.run, name="panel", daemon=True)
         self.ready = threading.Condition()
@@ -185,9 +192,12 @@ class Stream:
                 gen, ring, rate, counts = self.rx.read(time.perf_counter())
                 if not ring:
                     if prev is not None:
-                        self.tracker.reset()
-                        if self.marker:
-                            self.marker.reset()
+                        if self.side:
+                            self.side.reset()
+                        else:
+                            self.tracker.reset()
+                            if self.marker:
+                                self.marker.reset()
                         if self.auto:
                             self.auto.reset()
                         if self.optical:
@@ -226,15 +236,21 @@ class Stream:
                 # The immutable camera payload is still available to the UI.
                 planes = () if low else m.planes(f)
                 before_tracker = time.perf_counter()
-                outcome = self.tracker.update(meta, planes)
+                if self.side:
+                    request = self.side.start(f, meta, planes, occupied=self.auto.live is not None)
+                else:
+                    outcome = self.tracker.update(meta, planes)
                 before_auto = time.perf_counter()
                 if self.auto:
                     meta["solid"] = self.auto.update(ring, meta, planes)
-                    outcome["volume"] = meta["solid"]["state"] == "live"
+                    if not self.side:
+                        outcome["volume"] = meta["solid"]["state"] == "live"
                 before_surface = time.perf_counter()
-                if outcome.get("stable") and outcome.get("plane") and not outcome.get("volume"):
+                if self.side:
+                    outcome, meta["surface"] = self.side.finish(request, f, meta, planes, start)
+                elif outcome.get("stable") and outcome.get("plane") and not outcome.get("volume"):
                     outcome["view"] = assess_view(outcome["plane"], meta["cam"])
-                if self.marker:
+                if self.marker and not self.side:
                     # Marker also applies tracking.allowed before data access,
                     # resets its proposal history and timestamps the refusal.
                     meta["surface"] = self.marker.update(f, meta, outcome, planes)
@@ -307,6 +323,8 @@ class Stream:
         self.worker.join(8.)
         if self.worker.is_alive():
             raise RuntimeError("panel did not finish")
+        if self.side:
+            self.side.close()
         if self.chart:
             self.tracker.close()
         if self.auto:

@@ -1,0 +1,163 @@
+"""Offline client lifecycle checks. No station, browser, NIC, UART or image."""
+import json
+import io
+from contextlib import redirect_stdout
+from hashlib import sha256
+import os
+from pathlib import Path
+import shutil
+import subprocess as sp
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import Mock, patch
+
+import run_view as viewer
+
+FLAGS = getattr(sp,"CREATE_NO_WINDOW",0)
+CONFIG = (12,["depth-xyz"],False,True,True)
+
+
+class Shutdown(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="pg200-exit-test-")
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.out = self.root/".sim_out/v19"
+        self.enterContext(patch.object(viewer,"OUT",self.out))
+        self.node = shutil.which("node")
+        self.assertTrue(self.node)
+
+    def mock(self, mode, maximum=6):
+        cmd = [self.node, str(Path(__file__).with_name("mock_present.cjs")), str(self.root), mode]
+        self.raw = viewer.supervise(cmd,maximum,FLAGS)
+        self.assertNotIn("private text",self.raw[2])
+        return viewer.check_client(*self.raw,*CONFIG)
+
+    def test_complete(self):
+        audit,capture = self.mock("ok")
+        self.assertIsNotNone(capture,audit)
+        name,payload = capture
+        self.assertEqual(json.loads(payload)["views"][0]["trace"]["duration"],12000)
+        self.assertEqual(len(list(self.out.glob("browser_*.json"))),0)
+        for args in ((13,*CONFIG[1:]),(12,["depth-xyz","xyz"],*CONFIG[2:]),(*CONFIG[:-1],False)):
+            self.assertIsNone(viewer.check_client(*self.raw,*args)[1])
+        self.assertIsNone(viewer.check_client(0,"client_timeout",self.raw[2],*CONFIG)[1])
+        self.assertIsNone(viewer.check_client(1,None,self.raw[2],*CONFIG)[1])
+        self.assertIsNone(viewer.check_client(0,None,self.raw[2].replace("closed",""),*CONFIG)[1])
+        draft = self.out/audit["diagnostic"]
+        data = json.loads(draft.read_bytes())
+        data["report"]["views"][0]["trace"]["after"][0][0] -= 100.
+        changed = json.dumps(data).encode("ascii")
+        draft.write_bytes(changed)
+        self.assertIsNone(viewer.check_client(*self.raw,*CONFIG)[1])
+        output = self.raw[2].replace(audit["diagnostic_sha"],sha256(changed).hexdigest())
+        self.assertIsNone(viewer.check_client(0,None,output,*CONFIG)[1])
+
+    def test_failure_after_capture(self):
+        for mode,reason in (("page","page_close_timeout"),("browser","browser_close_timeout"),
+                            ("rejected","browser_close_failed"),("deadline","browser_close_timeout")):
+            with self.subTest(mode=mode):
+                audit,capture = self.mock(mode,1.5 if mode=="deadline" else 6)
+                self.assertIsNone(capture)
+                self.assertEqual(audit["reason"],reason,audit)
+                data = json.loads((self.out/audit["diagnostic"]).read_bytes())
+                self.assertFalse(data["qualified"] or data["images"])
+                self.assertEqual(data["report"]["views"][0]["trace"]["ids"],[50,51])
+                self.assertEqual(len(list(self.out.glob("browser_*.json"))),0)
+
+    def test_partial(self):
+        for mode in ("short","early"):
+            audit,capture = self.mock(mode)
+            self.assertIsNone(capture)
+            self.assertNotIn("diagnostic",audit)
+        self.assertFalse(self.out.exists())
+
+    def test_denied(self):
+        with patch.object(viewer,"owned_client",side_effect=OSError("private text")):
+            audit,capture = self.mock("ok")
+        self.assertIsNone(capture)
+        self.assertEqual(audit["reason"],"client_isolation")
+        self.assertEqual(audit["client_steps"],[])
+        self.assertFalse(self.out.exists())
+
+    def orchestrate(self, mode, server_code=0):
+        self.mock(mode)
+        station = "contest_20000101_000000_000000"
+        proof = "proof19_20000101_000000_000000"
+        (self.root/station).mkdir()
+        start = dict(trial19=proof, registered=True, history=False, split_surface=True)
+        def station_only(command,stdout,**opts):
+            self.assertIn("--chart",command)
+            self.assertIn("--split-surface",command)
+            stdout.write((station+"\nhttp://127.0.0.1:18719/\n").encode("ascii"))
+            stdout.flush()
+            process = Mock(returncode=server_code)
+            process.poll.return_value = None
+            return process
+        with patch.object(viewer,"RESULTS",self.root), patch.object(viewer,"get",return_value=start), \
+                patch.object(viewer,"supervise",return_value=self.raw), \
+                patch.object(viewer,"save",return_value="abort.json") as save, \
+                patch.object(sp,"Popen",side_effect=station_only), patch.object(sp,"run"), \
+                patch.object(viewer.verify_chain,"run",return_value="checked") as verify, \
+                redirect_stdout(io.StringIO()):
+            def run():
+                return viewer.run(proof,12,["depth-xyz"],False,"iocp",18719,
+                                  pipeline=True,lead=True,split_surface=True)
+            if mode=="ok" and not server_code:
+                self.assertEqual(run(),"checked")
+                verify.assert_called_once()
+                save.assert_not_called()
+                browser = self.out/verify.call_args.args[1]
+                self.assertEqual(json.loads(browser.read_bytes())["views"][0]["trace"]["duration"],12000)
+                self.assertEqual(list(self.out.glob("diagnostic_*")),[])
+            else:
+                with self.assertRaises(ValueError if server_code else viewer.ClientError):
+                    run()
+                verify.assert_not_called()
+                self.assertEqual(list(self.out.glob("browser_*.json")),[])
+                if not server_code:
+                    self.assertEqual(save.call_args.args[0],"aborted_view")
+                    record = save.call_args.args[1]
+                    self.assertTrue(record["split_surface"] and record["lead"])
+                    self.assertFalse(record["qualified"] or record["images"])
+                    self.assertEqual(record["reason"],"browser_close_timeout")
+            self.assertTrue((self.root/station/"stop").exists())
+
+    def test_orchestration(self):
+        self.orchestrate("ok")
+
+    def test_browser_failure(self):
+        self.orchestrate("browser")
+
+    def test_station_failure(self):
+        self.orchestrate("ok",1)
+
+    @unittest.skipUnless(os.name=="nt","Windows anonymous job")
+    def test_child_reaped(self):
+        # A newly created child holds an exclusive test file open longer
+        # than its parent. Job closure must release it promptly.
+        lock = self.root/"isolated.tmp"
+        code = ("import sys,time; f=open(sys.argv[1],'xb'); print('ready',flush=True); time.sleep(8)")
+        owner = ("import sys,subprocess as s; assert sys.stdin.buffer.read()==b'GO\\n';"
+                 "proc=s.Popen([sys.executable,'-I','-S','-c',sys.argv[1],sys.argv[2]],"
+                 "stdout=s.PIPE,creationflags=s.CREATE_NO_WINDOW);"
+                 "print(proc.stdout.readline().decode().strip(),flush=True)")
+        args = [sys.executable,"-I","-S","-c",owner,code,str(lock)]
+        rc,issue,stdout = viewer.supervise(args,5,FLAGS)
+        self.assertEqual((rc,issue,stdout.strip()),(0,None,"ready"))
+        self.assertTrue(lock.exists())
+        end = time.monotonic()+2.
+        while True:
+            try:
+                lock.unlink()
+                break
+            except PermissionError:
+                if time.monotonic()>=end:
+                    raise
+                time.sleep(.02)
+
+
+if __name__=="__main__":
+    unittest.main()

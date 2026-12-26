@@ -148,6 +148,29 @@ def score(item, trace, counters=None, panel=None):
                 metric_accuracy_proof=False)
 
 
+def check_lane(start, report):
+    lane = report.get("surface_lane")
+    require((lane is not None) == bool(start.get("split_surface")), "surface mode mismatch")
+    if lane is None:
+        return
+    counts, commits = lane["counts"], lane["committed"]
+    require(start["chart"] and start["refinement"] == "refine" and
+            all(type(n) is int and n >= 0 for row in (counts,commits) for n in row.values()),
+            "invalid split surface")
+    frames, submitted = counts["frames"], counts.get("submitted",0)
+    paired, discarded = counts.get("paired",0), counts.get("discarded",0)
+    boxes = counts.get("cuboid_priority",0)
+    require(frames == report["totals"]["analysed"] == sum(commits.values())
+            and boxes == report["totals"].get("solids",0)
+            and counts.get("paired_face",0) == report["totals"].get("faces",0) <= paired
+            and counts.get("paired_position",0) <= paired + boxes <= frames
+            and submitted == counts.get("completed",0) == paired+discarded <= frames
+            and counts.get("discarded_position",0) <= discarded
+            and counts.get("discarded_face",0) <= discarded,
+            "unreconciled surface exposure")
+    return lane
+
+
 def run(station, browser, wire=None, panel=None):
     require(re.fullmatch(r"contest_\d{8}_\d{6}_\d{6}",station)
             and re.fullmatch(r"browser_\d{17}\.json",browser), "session names")
@@ -184,6 +207,9 @@ def run(station, browser, wire=None, panel=None):
     rec=report["receiver"]
     health={k:rec.get(k,0) for k in ("late","recoveries","rebinds","max_lag_ms")}
     health.update(omitted=rec.get("relay",{}).get("omitted",0),missing=report["totals"].get("missing",0))
+    lane=check_lane(start,report)
+    if lane is not None:
+        health["surface_lane"]=lane
     if "fragment_gaps" in rec:
         health["fragment_gaps"]=rec["fragment_gaps"]
         health["wire_events"]=report["wire"]

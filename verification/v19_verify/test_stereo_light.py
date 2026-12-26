@@ -62,7 +62,7 @@ def check_frame(engine, e, number, expected):
     return f
 
 
-def run():
+def run(split_surface=False):
     count = boundaries()
     scene = chain.rays.Scene()
     engine = chain.Fixture(scene, "OSR2")
@@ -76,7 +76,8 @@ def run():
     checked = []
     with patch.object(measure, "planes", wraps=measure.planes) as planes:
         with chain.Stream(engine.view, engine.geom, automatic=True, chart=True, diagnostics=True,
-                          registration_grid=engine.grid, refinement="refine") as e:
+                          registration_grid=engine.grid, refinement="refine",
+                          split_surface=split_surface) as e:
             for number, (mask, source) in enumerate(zip(masks, generated, strict=True), 1):
                 n = planes.call_count
                 engine.send(source)
@@ -85,6 +86,10 @@ def run():
             require(not e.fault and e.rates.totals["weak_eye_1"] == 2 and
                     e.rates.totals["weak_eye_2"] == 2 and e.rates.totals["weak_eye_3"] == 1,
                     "unreported low light")
+    if split_surface:
+        c = e.side.report()["counts"]
+        require(c["frames"] == 8 and c["poor_signal"] == 5 and
+                c["submitted"] == c["completed"] <= 3, "dark surface queued")
     for check in (lambda: cadence.frames8(checked, engine.geom),
                   lambda: acquire.verified(engine.geom, checked)):
         try:
@@ -99,8 +104,9 @@ def run():
             native = kernels.scan(frame, measure.planes(frame))
             require(native is not None and cadence.weak_eye(*native.signal[-2:]) == mask, "native eye order")
     print("PASS", count, "light pairs, 8 certified synthetic exposures, 5 refusals,",
-          "3 clear passes, 2 burst vetoes, native", kernels is not None)
+          "3 clear passes, 2 burst vetoes, native", kernels is not None, "split",split_surface)
 
 
 if __name__ == "__main__":
     run()
+    run(True)

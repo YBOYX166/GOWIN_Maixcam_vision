@@ -1,8 +1,8 @@
 // Local, headless client. Count unique verified wire exposures sampled at
 // animation frames. No desktop automation, local storage, video or screenshots.
 'use strict';
-const { chromium } = require('playwright');
 const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
 const fs = require('node:fs'), path = require('node:path');
 const port = Number(process.argv[2]), seconds = Number(process.argv[3]);
 const args = process.argv.slice(4);
@@ -18,6 +18,8 @@ assert(views.length && views.every(v => ['left','right','depth','disp','raw',...
   'depth-xyz','depth-full'].includes(v)));
 const directory = path.resolve(__dirname, '../../.sim_out/v19');
 const file = 'browser_' + new Date().toISOString().replace(/[-.:TZ]/g,'')+'.json';
+const draft = 'diagnostic_'+file;
+const managed = process.env.PG200_CLIENT_GATE==='1';
 
 function describe(trace) {
   let min=Infinity, gap=0, skips=0, bursts=0, dup=0, start=0;
@@ -50,17 +52,40 @@ function describe(trace) {
 }
 
 (async()=>{
+  // Wait for the parent to establish process ownership before Playwright
+  // can create a browser. EOF without permission is a hard failure.
+  if(managed){
+    let signal='';
+    for await(const chunk of process.stdin){
+      signal+=chunk.toString('ascii');assert(signal.length<=3);
+    }
+    assert.equal(signal,'GO\n');
+  }
   const entered=performance.now();
   const step=name=>console.log('client-step',name,Math.round(performance.now()-entered));
+  async function close(kind,action){
+    let blocked=false;
+    const timer=setTimeout(()=>{
+      blocked=true;step(kind+'blocked');
+      // Only the supervised client may exit early. The owning job reaps
+      // its browser tree. Direct CLI callers still await Playwright.
+      if(managed)process.exit(74);
+    },8000);
+    try{await action();assert(!blocked)}
+    catch(error){step(kind+'failed');throw error}
+    finally{clearTimeout(timer)}
+  }
   step('start');
+  const { chromium } = require('playwright');
   const browser=await chromium.launch({channel:'msedge',headless:true,
-    args:['--disable-background-networking','--disable-component-update','--no-first-run']});
+    args:['--disable-background-networking','--disable-component-update','--no-first-run',
+          '--disable-background-mode','--no-default-browser-check']});
   const report={mode:'isolated-headless-animation-frame',images:false,views:[],scriptErrors:0};
   let page;
   try{
     page=await browser.newPage({viewport:{width:1536,height:900},deviceScaleFactor:1,locale:'zh-CN'});
     step('launched');
-    page.on('pageerror',e=>{report.scriptErrors++;console.error(e.name,e.message.slice(0,95))});
+    page.on('pageerror',()=>{report.scriptErrors++});
     const deadline=Date.now()+70000;
     for(;;){
       try {
@@ -151,6 +176,7 @@ function describe(trace) {
           }
           out.times.push(t-start); out.ids.push(current.id); out.keys.push(current.keys);last=current.id;
         }
+        out.elapsed=t-start;
         out.decoded=current.seen-first.seen;
         out.draws=current.rendered-first.rendered;
         out.headerReads=current.headerReads-first.headerReads;
@@ -158,28 +184,40 @@ function describe(trace) {
         out.after=await sync();
         return out;
       },[seconds*1000,view,standalone,image,scene]);
+      assert(sample.view===view&&sample.duration===seconds*1000&&Number.isFinite(sample.elapsed)&&
+        sample.elapsed>=sample.duration&&sample.before.length===8&&sample.after.length===8);
       const summary=describe(sample);
-      step('finished');
       assert.equal(summary.thread, worker);
       assert.equal(sample.pipeline,pipeline);
       assert.equal(sample.lead,lead);
       assert(lead?sample.headerReads>0:sample.headerReads===0);
       console.log(JSON.stringify(summary));
       report.views.push({summary,trace:sample});
+      step('finished');
     }
+    assert.equal(report.views.length,views.length);
+    // This envelope is not a verify_chain input, even if manually renamed.
+    const data=JSON.stringify({qualified:false,images:false,seconds,views,report});
+    fs.mkdirSync(directory,{recursive:true});
+    fs.writeFileSync(path.join(directory,draft),data,{flag:'wx'});
+    console.log('client-draft',draft,createHash('sha256').update(data).digest('hex'));
+    step('captured');
   } finally {
     step('closing');
     try{
-      if(page&&!page.isClosed())await page.close({runBeforeUnload:false});
+      if(page&&!page.isClosed())await close('page',()=>page.close({runBeforeUnload:false}));
       step('detached');
     }finally{
-      await browser.close();
+      await close('browser',()=>browser.close());
     }
     step('closed');
-    fs.mkdirSync(directory,{recursive:true});
-    fs.writeFileSync(path.join(directory,file),JSON.stringify(report),{flag:'wx'});
-    console.log(file);
   }
   assert(report.scriptErrors===0 && report.views.every(({summary:s})=>
     s.frames>0&&!s.dup&&!s.reversed&&!s.mismatched&&!s.verify_errors));
-})().catch(e=>{console.error(e.message.slice(0,340));process.exitCode=1});
+  // In a managed run only the parent can publish after observing exit 0.
+  if(!managed){
+    fs.writeFileSync(path.join(directory,file),JSON.stringify(report),{flag:'wx'});
+    fs.unlinkSync(path.join(directory,draft));
+  }
+  console.log(file);
+})().catch(()=>{console.error('client rejected');process.exitCode=1});

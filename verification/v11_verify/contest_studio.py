@@ -29,7 +29,7 @@ def existing(port):
 
 
 def serve(port=18615, seconds=0, review=False, history=True, reader="direct", show=False, chart=False, prefer_reader=False,
-          registered=False, trial19=None, refinement=None):
+          registered=False, trial19=None, refinement=None, split_surface=False):
     from dev_pixels import ROOT, RESULTS, cv2, sha, stamp, store, require
     from geometry_v11.studio import exposure_trigger, server, stream, motion_trial
     from studio_live import sources
@@ -42,6 +42,8 @@ def serve(port=18615, seconds=0, review=False, history=True, reader="direct", sh
         profiler = Profile()
         registered = True
     refinement = refinement or ("refine" if trial19 else "seed")
+    if split_surface:
+        require(trial19 and chart and refinement=="refine","split surface needs a live registered E99 trial")
     if refinement != "seed" and (not registered or review):
         raise ValueError("Select a registered live solver for refinement")
     if not 1024 <= port <= 65535 or seconds < 0:
@@ -121,7 +123,7 @@ def serve(port=18615, seconds=0, review=False, history=True, reader="direct", sh
             version = sources()
             version.update({p.relative_to(ROOT).as_posix(): sha(p) for p in extra})
             store(destination/"start.json", dict(binding=binding, files=version, reader=reader,
-                                                 seconds=seconds, history=history, chart=chart,
+                                                 seconds=seconds, history=history, chart=chart, split_surface=split_surface,
                                                  registered=registered, prefer_reader=prefer_reader,
                                                  trial19=trial19, refinement=refinement,
                                                  temporal_guard=bool(registered and refinement == "refine")))
@@ -138,7 +140,7 @@ def serve(port=18615, seconds=0, review=False, history=True, reader="direct", sh
             pipe = stack.enter_context(stream.Stream(receiver, geom, observer=trial.observe,
                                                      automatic=True, diagnostics=True, chart=chart,
                                                      registration_grid=grid if registered else None,
-                                                     refinement=refinement, profiler=profiler))
+                                                     refinement=refinement, profiler=profiler, split_surface=split_surface))
             desk = exposure_trigger.Trigger(pipe)
             stack.callback(desk.close)
         srv = stack.enter_context(server.Server(pipe, desk, ledger, port, trial=trial))
@@ -174,6 +176,7 @@ def serve(port=18615, seconds=0, review=False, history=True, reader="direct", sh
             receiver=receiver.details(), complete=receiver.dec.validated, replies=pipe.sent,
             solids=pipe.auto.report(), optical=dict(pipe.optical.stats), motion=trial.reports(),
             surface=pipe.marker.report() if pipe.marker else None,
+            surface_lane=pipe.side.report() if pipe.side else None,
             failure=receiver.failure or pipe.fault, observations=dict(desk.counts),
             stored_images=False, accuracy_verified=False, chart=pipe.chart, prefer_reader=prefer_reader,
             profile=profiler.report() if profiler else None, trace=digest))
@@ -189,6 +192,7 @@ if __name__ == "__main__":
     p.add_argument("--live-only", action="store_false", dest="history", help="Disable the replay endpoints.")
     p.add_argument("--reader", choices=("direct", "wide", "iocp"), default="direct")
     p.add_argument("--chart", action="store_true", help="E99 asynchronous surface discovery")
+    p.add_argument("--split-surface", action="store_true", help="Separate E99 auxiliary surface work from automatic boxes")
     p.add_argument("--prefer-reader", action="store_true", help="above normal for this Windows UDP child only")
     p.add_argument("--registered", action="store_true", help="two-eye registration and current Q6 remeasurement")
     p.add_argument("--trial19", help="Proof19 session bound to this receiver and loaded SRAM. Requires --live-only.")
