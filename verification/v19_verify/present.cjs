@@ -21,6 +21,8 @@ const directory = path.resolve(__dirname, '../../.sim_out/v19');
 const file = 'browser_' + new Date().toISOString().replace(/[-.:TZ]/g,'')+'.json';
 const draft = 'diagnostic_'+file;
 const managed = process.env.PG200_CLIENT_GATE==='1';
+const ack = managed&&process.env.PG200_DRAIN_ACK;
+delete process.env.PG200_DRAIN_ACK; // Never forward the hand-off to Edge.
 
 function describe(trace) {
   let min=Infinity, gap=0, skips=0, bursts=0, dup=0, start=0;
@@ -270,6 +272,17 @@ function describe(trace) {
           // the last frame disappeared and the pause button had no target.
           await page.goto('about:blank',{waitUntil:'networkidle',timeout:3500});
           step('quiesced');
+          if(ack){
+            // Python checks the receipt, ends its own workbench and waits
+            // for a clean process exit. This stays inside the 8 s page bound.
+            let reply='';
+            while(!reply){
+              await new Promise(done=>setTimeout(done,25));
+              if(fs.existsSync(ack))reply=fs.readFileSync(ack,'ascii');
+            }
+            assert.equal(reply,'ok');
+            step('stationstopped');
+          }
         }
         await page.close({runBeforeUnload:false});
       });

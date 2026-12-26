@@ -32,10 +32,27 @@ class Shutdown(unittest.TestCase):
 
     def mock(self, mode, maximum=6):
         cmd = [self.node, str(Path(__file__).with_name("mock_present.cjs")), str(self.root), mode]
-        self.raw = viewer.supervise(cmd,maximum,FLAGS)
-        self.assertNotIn("private text",self.raw[2])
         config=(20,*CONFIG[1:]) if mode=="stream" else CONFIG
-        return viewer.check_client(*self.raw,*config)
+        station=mode in ("edge","stream")
+        if station:
+            folder=self.root/"contest_20000101_000000_000000"
+            folder.mkdir()
+            process=Mock()
+            process.poll.return_value=None
+            def finish(timeout):
+                self.assertTrue((folder/"stop").exists())
+                for name in ("trace.json","summary.json"):
+                    (folder/name).touch()
+                return 0
+            process.wait.side_effect=finish
+            def stop(log,timeout):
+                viewer.stop_session(process,folder,log,timeout,config)
+            with patch.object(viewer,"RESULTS",self.root):
+                self.raw=viewer.supervise(cmd,maximum,FLAGS,stop=stop,minimum=config[0])
+        else:
+            self.raw=viewer.supervise(cmd,maximum,FLAGS)
+        self.assertNotIn("private text",self.raw[2])
+        return viewer.check_client(*self.raw,*config,station=station)
 
     def test_complete(self):
         audit,capture = self.mock("ok")
@@ -135,21 +152,39 @@ class Shutdown(unittest.TestCase):
         self.assertFalse(self.out.exists())
 
     def orchestrate(self, mode, server_code=0):
-        self.mock(mode)
+        self.out.mkdir(parents=True)
         station = "contest_20000101_000000_000000"
         proof = "proof19_20000101_000000_000000"
-        (self.root/station).mkdir()
+        folder = self.root/station
+        folder.mkdir()
         start = dict(trial19=proof, registered=True, history=False, split_surface=True)
+        supervise, popen = viewer.supervise,sp.Popen
+        def synthetic(command,maximum,flags,**kwargs):
+            self.assertEqual(kwargs.pop("minimum"),12)
+            mock = [self.node,str(Path(__file__).with_name("mock_present.cjs")),str(self.root),mode]
+            return supervise(mock,5,flags,**kwargs)
         def station_only(command,stdout,**opts):
+            if command[0]==self.node:
+                return popen(command,stdout=stdout,**opts)
             self.assertIn("--chart",command)
             self.assertIn("--split-surface",command)
             stdout.write((station+"\nhttp://127.0.0.1:18719/\n").encode("ascii"))
             stdout.flush()
             process = Mock(returncode=server_code)
             process.poll.return_value = None
+            def finish(timeout):
+                self.assertTrue((folder/"stop").exists())
+                if mode=="badanchor":
+                    self.assertEqual(timeout,20)  # Final cleanup only.
+                process.poll.return_value = server_code
+                (folder/"summary.json").touch()
+                if mode!="missingtrace":
+                    (folder/"trace.json").touch()
+                return server_code
+            process.wait.side_effect=finish
             return process
         with patch.object(viewer,"RESULTS",self.root), patch.object(viewer,"get",return_value=start), \
-                patch.object(viewer,"supervise",return_value=self.raw), \
+                patch.object(viewer,"supervise",side_effect=synthetic), \
                 patch.object(viewer,"save",return_value="abort.json") as save, \
                 patch.object(sp,"Popen",side_effect=station_only), patch.object(sp,"run"), \
                 patch.object(viewer.verify_chain,"run",return_value="checked") as verify, \
@@ -162,19 +197,23 @@ class Shutdown(unittest.TestCase):
                 verify.assert_called_once()
                 save.assert_not_called()
                 browser = self.out/verify.call_args.args[1]
-                self.assertEqual(json.loads(browser.read_bytes())["views"][0]["trace"]["duration"],12000)
+                result=json.loads(browser.read_bytes())
+                self.assertEqual(result["views"][0]["trace"]["duration"],12000)
+                self.assertGreaterEqual(result["shutdown"]["station_drain_ms"],0)
                 self.assertEqual(list(self.out.glob("diagnostic_*")),[])
             else:
-                with self.assertRaises(ValueError if server_code else viewer.ClientError):
+                with self.assertRaises(viewer.ClientError):
                     run()
                 verify.assert_not_called()
                 self.assertEqual(list(self.out.glob("browser_*.json")),[])
-                if not server_code:
-                    self.assertEqual(save.call_args.args[0],"aborted_view")
-                    record = save.call_args.args[1]
-                    self.assertTrue(record["split_surface"] and record["lead"])
-                    self.assertFalse(record["qualified"] or record["images"])
-                    self.assertEqual(record["reason"],"browser_close_timeout")
+                self.assertEqual(save.call_args.args[0],"aborted_view")
+                record = save.call_args.args[1]
+                self.assertTrue(record["split_surface"] and record["lead"])
+                self.assertFalse(record["qualified"] or record["images"])
+                self.assertEqual(record["reason"],"browser_close_timeout" if mode=="browser" else "station_stop_failed")
+                self.assertEqual("stationstopped" in dict(record["client_steps"]),mode=="browser")
+                if os.name=="nt":
+                    self.assertTrue(record["job_tail"]["node_exited"])
             self.assertTrue((self.root/station/"stop").exists())
 
     def test_orchestration(self):
@@ -185,6 +224,12 @@ class Shutdown(unittest.TestCase):
 
     def test_station_failure(self):
         self.orchestrate("ok",1)
+
+    def test_anchor_not_ready_for_stop(self):
+        self.orchestrate("badanchor")
+
+    def test_missing_trace(self):
+        self.orchestrate("missingtrace")
 
     @unittest.skipUnless(os.name=="nt","Windows anonymous job")
     def test_child_reaped(self):
@@ -197,8 +242,11 @@ class Shutdown(unittest.TestCase):
                  "stdout=s.PIPE,creationflags=s.CREATE_NO_WINDOW);"
                  "print(proc.stdout.readline().decode().strip(),flush=True)")
         args = [sys.executable,"-I","-S","-c",owner,code,str(lock)]
-        rc,issue,stdout = viewer.supervise(args,5,FLAGS)
+        tail = {}
+        rc,issue,stdout = viewer.supervise(args,5,FLAGS,job_tail=tail)
         self.assertEqual((rc,issue,stdout.strip()),(0,"client_descendants","ready"))
+        self.assertGreaterEqual(tail["active"],1)
+        self.assertTrue(tail["node_exited"])
         self.assertTrue(lock.exists())
         end = time.monotonic()+2.
         while True:

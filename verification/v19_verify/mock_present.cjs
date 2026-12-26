@@ -10,6 +10,7 @@ if(process.env.PG200_CLIENT_GATE!=='1'||!path.basename(folder).startsWith('pg200
   throw Error('isolated test directory required');
 const pending=()=>new Promise(()=>{});
 const real=mode==='edge'||mode==='stream';
+const gated=!!process.env.PG200_DRAIN_ACK;
 const page={
   on(){},isClosed:()=>false,
   close:async()=>mode==='page'?pending():null,
@@ -24,7 +25,7 @@ const page={
     let [duration,view]=args;
     if(mode==='short')duration-=1000;
     return {duration,view,start:1600,elapsed:duration+(mode==='early'?-1:1),
-      before:Array(8).fill([1,2,3,4]),after:Array(8).fill([1601+duration,1602+duration,3,4]),
+      before:Array(8).fill([1,2,3,4]),after:Array(8).fill([duration+(mode==='badanchor'?1500:1601),1602+duration,3,4]),
       thread:false,pipeline:true,lead:true,headerReads:1,raf:3,ids:[50,51],times:[22,44],
       stale:0,mismatched:0,errors:0,decoded:2,draws:2};
   }
@@ -97,5 +98,5 @@ vm.runInNewContext(fs.readFileSync(entry,'utf-8'),{
     return require(name);
   },
   setTimeout:(fn,ms)=>setTimeout(fn,mode==='deadline'||real?ms:
-    ms===8000?30:ms===20000?200:ms)
+    ms===8000?(gated?800:30):ms===20000?(gated?1600:200):ms)
 },{filename:entry});
