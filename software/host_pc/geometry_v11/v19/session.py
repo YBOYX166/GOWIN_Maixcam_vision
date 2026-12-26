@@ -293,7 +293,77 @@ class Automatic:
                                     **kwargs)
         self.stats["attempts"] += 1
 
-    def _check(self, frame, meta, data, now):
+    def _received_between(self, ring, previous, key, span, now):
+        """Account for host coalescing, never infer a missing exposure.
+
+        An unconsumed exposure can only protect an in-flight SEARCH, not a
+        measurement. Check its raw binding, timing, light and eye freshness
+        against both endpoints. It supplies no evidence to the pose solver.
+        """
+        if not (self.open_faces and self.rate == 42 and self.pending is not None
+                and self.pending.serial == self.serial
+                and self.pending.continuity == self.continuity
+                and 2 <= span <= 4 and len(ring) > span):
+            return ()
+        from .fast_track import _packed
+        from zlib import crc32
+        try:
+            tail = tuple(ring)[-span-1:]
+            first = tail[0]
+            if (first["frame_id"], first["certificate"]["tick"], first["crc32"]) != (
+                    previous.number, previous.tick, previous.crc):
+                return ()
+            seen = (*self.recent, key)
+            checksums = {r.crc for r in seen}
+            left, right = ({r.eyes[i] for r in seen} for i in range(2))
+            receipts = []
+            views = None
+            alert = (first["certificate"]["global_alert"], first["certificate"]["sectors"])
+            for i, frame in enumerate(tail):
+                self.geom.identity(frame)
+                c = frame["certificate"]
+                if (not c["loc_ok"] or c["loc_error"] or not cadence.line_ok(c)
+                        or not abs(c["skew_lines"]) <= 1.
+                        or (c["global_alert"], c["sectors"]) != alert
+                        or not -.002 <= now-frame["seconds"] <= .16
+                        or (frame["cfg_epoch"], frame["calib_id"], frame["generation"]) != key.session[:3]
+                        or frame["flags"] != first["flags"]
+                        or _packed(frame) is None or frame["crc32"] != crc32(frame["raw"])):
+                    return ()
+                if i:
+                    before = tail[i-1]
+                    ticks = (c["tick"]-before["certificate"]["tick"]) & 0xffffffffffffffff
+                    if (not before["seconds"] < frame["seconds"]
+                            or (frame["frame_id"]-before["frame_id"]) & 0xffffffff != 1
+                            or not cadence.interval(ticks, 1, 42)):
+                        return ()
+                # Fail closed on either motion or a lighting change. Even
+                # when both views agree, two NEW pose checks are mandatory.
+                current = tuple(frame[k][::6, ::6].astype("i2") for k in ("raw_left","raw_right"))
+                if views is not None:
+                    for a, b in zip(views, current):
+                        d = a-b
+                        if abs(d.mean()) > 4. or np.count_nonzero(abs(d) > 24) > d.size//200:
+                            return ()
+                views = current
+                if i in (0, span):
+                    continue
+                value = frame["crc32"]
+                light = measure.describe(frame)
+                if not cadence.binocular(light) or light["glare"] or value in checksums:
+                    return ()
+                eyes = acquire.eye_keys(frame)
+                if eyes[0] in left or eyes[1] in right:
+                    return ()
+                checksums.add(value)
+                left.add(eyes[0])
+                right.add(eyes[1])
+                receipts.append(Receipt(key.session, frame["frame_id"], c["tick"], value, eyes))
+            return receipts
+        except measure.NUMERIC+(KeyError, TypeError, AttributeError, IndexError):
+            return ()
+
+    def _check(self, frame, meta, data, now, ring=()):
         tracking.allowed(meta)
         self.geom.identity(frame)
         cert = frame["certificate"]
@@ -336,11 +406,18 @@ class Automatic:
                 self.stats["new_segment"] += 1
             elif span != 1:
                 self.stats["gaps"] += 1
-                self.continuity += 1
+                received = self._received_between(ring, previous, key, span, now)
+                if received:
+                    # Save only anti-replay identities of verified intervening
+                    # frames. Do not advance votes, publish or run a solver.
+                    self.recent.extend(received)
+                    self.stats["facets_verified_skips"] += len(received)
+                else:
+                    self.continuity += 1
                 if self.preview:
                     # At most three missing IDs, identical generation and
                     # valid hardware cadence. Keep only the immutable search
-                    # template. Never inherit a vote or an in-flight proposal.
+                    # template. Votes restart even when no datagram was lost.
                     self.preview_uv = None
                     self.stats["facets_recheck_gap"] += 1
                 self.votes = 0
@@ -381,7 +458,7 @@ class Automatic:
     def _process(self, ring, meta, data, now):
         try:
             need(bool(ring), "no_exposure")
-            stamp = self._check(ring[-1], meta, data, now)
+            stamp = self._check(ring[-1], meta, data, now, ring)
         except measure.NUMERIC+(KeyError, TypeError, AttributeError, IndexError) as e:
             self.reset()
             self.stats["guard_"+str(e)[:72]] += 1

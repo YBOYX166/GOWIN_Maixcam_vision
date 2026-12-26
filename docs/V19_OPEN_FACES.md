@@ -17,6 +17,8 @@
 ## 丢帧与运动
 
 - 若丢失 1 至 3 个帧号，只有采集代、时钟、标定及曝光间隔都匹配时，才能留下只读搜索模板。清空所有确认票。必须重新取得连续两次通过的当前观测，才画这次观测的几何。缺口之前未完成的提名不能用来计票。
+- 若接收缓冲中实际保留了全部中间帧，但主线程忙到跳过 1 至 3 帧，逐帧证明其连续性后，可以保留后台正在计算的双面搜索。重算整帧 CRC 和独立眼摘要，核对不可变像素排布、行周期、配置、到达顺序和亮度。告警变动、明显运动、重放或任一帧缺失都会放弃该捷径。中间帧只写入防重放记录，绝不增加分析、确认、建模或显示计数。恢复仍需两个新的当帧判定。
+- [缓冲跳帧测试](../verification/v19_verify/test_pending_skips.py) 向接收端提交额外完整曝光，刻意不送给姿态解算器，随后检测投票、重放与撤回。它和真的缺包测试必须同时通过。
 - 单帧运动否决立即清空可见证据。恢复也需要两次新验证。连续否决、换代、长缺口或无法核验的身份一律撤销模板。整箱与双面各自计数，互不继承尺寸。
 - 低光时，原图中处于校正范围以外的像素也可能变化。仅对双面预览，预先从实际标定表把所有输出像素反投影到两路原图，包括双线性四个抽头和运动检测邻域。只有严格证明变化范围不触达任何输出像素，才会解除这一次边缘误告警。全局曝光变化和图内运动仍按原检查执行。
 
@@ -24,6 +26,7 @@
 
 ~~~powershell
 python -s -B -X utf8 verification/v19_verify/test_flank.py
+python -s -B -X utf8 verification/v19_verify/test_pending_skips.py
 python -s -B -X utf8 verification/v19_verify/test_reentry.py
 python -s -B -X utf8 verification/v19_verify/test_auto_v19_expiry.py
 node verification/v19_verify/test_facets_view.cjs
