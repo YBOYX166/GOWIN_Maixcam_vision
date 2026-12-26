@@ -10,8 +10,9 @@ import time
 from dev_roll import require
 from dev_pixels import sha, stamp, get, store, RESULTS
 from geometry_v11.v19 import osr3_live as cloud_input
-from qualification_dim42 import decode
-from dim_receiver import parser_for
+from qualification_mix42 import decode
+from camera_policy import parser_for
+import camera_policy
 import bringup as bench
 
 
@@ -30,6 +31,16 @@ def session(name):
             and start["receiver"] == cloud_input.versions(start["reader"], binding["transport"])
             and timing["start"] == sha(d/"start.json") and timing["evidence"] == sha(d/"numeric.json"),
             "invalid UART and UDP evidence")
+    if re.fullmatch(camera_policy.PATTERN, binding["run"]):
+        require(start["reader"] == "iocp" and start["entry"] == sha(Path(__file__)),
+                "MIX42 audit path changed")
+        evidence = get(d/"numeric.json")
+        require(len(evidence["rows"]) == timing["validated"]
+                and not camera_policy.osr3_issues(evidence["rows"], timing, summary)
+                and summary.get("sensor", {}).get("capture_class") == 42
+                and timing["spool"].get("readers") == start["receiver"]
+                and timing["spool"].get("format") == "OSR3"
+                and timing["spool"].get("bytes_per_packet") == 1424, "changed sensor or reader evidence")
     binding.update(receive_proof=sha(d/"summary.json"), signed_external=False)
     return binding, geom, grid
 
@@ -38,6 +49,8 @@ def run(wired, seconds=16, reader="iocp", uart="COM9"):
     require(8 <= seconds <= 300, "8..300 seconds")
     binding, geom, grid = decode(wired, full=True)
     mode = binding["transport"]
+    if re.fullmatch(camera_policy.PATTERN, binding["run"]):
+        require(reader == "iocp", "MIX42 requires the approved IOCP receiver")
     bench.diagnostic_port(uart)
     d = RESULTS/("proof19_"+stamp())
     require(d.resolve() == d, "evidence path")
@@ -92,6 +105,7 @@ def run(wired, seconds=16, reader="iocp", uart="COM9"):
                   audit_workers=4, audit_pending_peak=audit.high)
     store(d/"timing.json", timing)
     summary = bench.check(binding, rows, samples, packets, parser.counters, problem, timing)
+    camera_policy.audit(binding, rows, timing, summary)
     summary["timing"] = sha(d/"timing.json")
     store(d/"summary.json", summary)
     print("Matched", summary["matched"], "/", summary["validated"], "errors", summary["hardware_errors"],

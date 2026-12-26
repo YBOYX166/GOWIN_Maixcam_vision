@@ -12,7 +12,7 @@ import time
 
 from dev_roll import require, save, np
 from dev_pixels import sha
-import dim_receiver
+import camera_policy as dim_receiver
 import light_repeat as light
 from prove_live import bench, session, cloud_input
 from selection import data, current_trial
@@ -163,7 +163,7 @@ def run(proof, count, deadline, uart):
     report.update(reader_proof=proof, requested=count, elapsed_s=round(elapsed,4),
                   target_met=len(groups)==count, restarts=tap.breaks, faults=dict(faults),
                   exposure_extension=extended, transport=info["transport"],
-                  source=sha(Path(__file__)), tap=sha(Path(light.__file__)), camera=dim_receiver.identity(),
+                  source=sha(Path(__file__)), tap=sha(Path(light.__file__)), camera=dim_receiver.identity(info),
                   sample_count=12288, accuracy_verified=False, full_rate_measured=False, pixels_saved=False)
     print({k:report[k] for k in ("windows","checked","one_setting","frame_settings","mixed_windows",
           "light_ok","stationary","light_and_still","both_weak","restarts","faults","skipped_serial_ids")})

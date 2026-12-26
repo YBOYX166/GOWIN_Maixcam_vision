@@ -1,7 +1,7 @@
 # Explicit SRAM-only local bench. No flash, server, adapter or Windows changes.
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidatePattern('^(guard42|osr[12]|osr[23]_guard42|dim42)_\d{8}_\d{6}_\d{6}_s[123]$')][string]$Run,
+    [Parameter(Mandatory)][ValidatePattern('^(?:(?:guard42|osr[12]|osr[23]_guard42|dim42)_\d{8}_\d{6}_\d{6}_s[123]|mix42_[0-9]{8}_[0-9]{6}_[0-9]{6}_s1)$')][string]$Run,
     [ValidatePattern('^osr3_host_\d{8}_\d{6}_\d{6}\.json$')][string]$Bridge,
     [Parameter(Mandatory)][int]$Interface,
     [Parameter(Mandatory)][string]$LocalAddress,
@@ -27,7 +27,10 @@ function Confirm-DirectPort {
 }
 $env:PG200_LOCAL_MAC=Confirm-DirectPort
 $env:PG200_LOCAL_IP=$LocalAddress
-if($Run.StartsWith('osr3_guard42_')){
+if($Run.StartsWith('mix42_')){
+    if(!$Bridge -or !$Run.EndsWith('_s1')){throw 'MIX42 requires an OSR3 handoff and a qualified seed 1'}
+    $row=python -s -B -X utf8 "$PSScriptRoot/qualification_mix42.py" $Run $Bridge
+}elseif($Run.StartsWith('osr3_guard42_')){
     if(!$Bridge){throw 'OSR3 requires its explicit native/RTL witness'}
     $row=python -s -B -X utf8 "$PSScriptRoot/qualification_osr3.py" $Run $Bridge
 }elseif($Run.StartsWith('dim42_')){
@@ -42,7 +45,11 @@ $data=$row|ConvertFrom-Json
 if($Bridge -and ($data.host.bridge -cne $Bridge -or $data.host.reader.transport -cne 'OSR3' -or
    $data.host.reader.native.variant -cne 'ready3' -or
    $data.host.witness -notmatch '^[a-f0-9]{64}$')){throw 'Invalid OSR3 host/RTL witness'}
-$protocol=if($Run.StartsWith('dim42_')){'OSR2'}elseif($Run.StartsWith('osr')){$Run.Substring(0,4).ToUpperInvariant()}else{'OSC9'}
+if($Run.StartsWith('mix42_') -and ($data.dim_camera.firmware -cne 'OSR3_DIM42' -or
+    ($data.dim_camera.extra_step -join ',') -cne '15680,372' -or
+    $data.dim_camera.parser -cnotmatch '^[a-f0-9]{64}$' -or $data.dim_camera.policy -cnotmatch '^[a-f0-9]{64}$' -or
+    $data.inputs -cnotmatch '^[a-f0-9]{64}$')){throw 'MIX42 receiver or sensor identity is missing'}
+$protocol=if($Run.StartsWith('mix42_')){'OSR3'}elseif($Run.StartsWith('dim42_')){'OSR2'}elseif($Run.StartsWith('osr')){$Run.Substring(0,4).ToUpperInvariant()}else{'OSC9'}
 if($Run.StartsWith('dim42_') -and ($data.dim_camera.firmware -cne 'OSR2_DIM42' -or
     ($data.dim_camera.extra_step -join ',') -cne '15680,372' -or
     $data.dim_camera.parser -cnotmatch '^[a-f0-9]{64}$')){throw 'Unbound DIM42 operating point'}

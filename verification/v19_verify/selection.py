@@ -24,10 +24,16 @@ def data(name):
     require(summary["hardware_matches"] is True and summary["matched"] == summary["validated"] >= 120
             and summary["rate"]["delivered_hz"] >= 30 and not summary["hardware_errors"]
             and summary["accuracy_verified"] is False, "station did not qualify")
-    require(re.fullmatch(r"(?:guard42|osr[12]|osr[23]_guard42|dim42)_\d{8}_\d{6}_\d{6}_s[123]",s["run"])
+    from camera_policy import PATTERN, enabled
+    mix = re.fullmatch(PATTERN, s["run"])
+    require((mix or re.fullmatch(r"(?:guard42|osr[12]|osr[23]_guard42|dim42)_\d{8}_\d{6}_\d{6}_s[123]",s["run"]))
             and re.fullmatch(r"trial19_\d{8}_\d{6}_\d{3}",s["wired"]), "bad local run")
-    mode = "OSR2" if dim_receiver.enabled(s) else (
-        s["run"][:4].upper() if s["run"].startswith("osr") else "OSC9")
+    if mix:
+        require(enabled(s), "camera / transport mismatch")
+        mode = "OSR3"
+    else:
+        mode = "OSR2" if dim_receiver.enabled(s) else (
+            s["run"][:4].upper() if s["run"].startswith("osr") else "OSC9")
     require(s["transport"]==mode and not re.match(r"osr2_\d",s["run"]), "unusable receiver mode")
     entry = dict(proof=name, summary=sha(parent/"summary.json"), run=s["run"],
                  transport=s["transport"], wired=s["wired"], metric_accuracy_proven=False)

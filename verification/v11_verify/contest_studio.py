@@ -81,15 +81,20 @@ def serve(port=18615, seconds=0, review=False, history=True, reader="direct", sh
             if trial19:
                 from prove_live import session
                 binding, geom, grid = session(trial19)
-                if lead:
+                mixed = binding["run"].startswith("mix42_")
+                if lead or mixed:
                     # Even a direct CLI launch must use the currently selected
                     # and revalidated hardware receiver, never an older trial.
-                    from selection import selected, profile_for
+                    from selection import selected, profile_for, current_trial
                     entry = selected()
                     require(entry["proof"] == trial19 and entry["summary"] == binding["receive_proof"]
                             and geom.wire.epoch == 99 and geom.capture_class == 42,
                             "enhanced client needs the selected E99/42 proof")
-                    suffix = profile_for(entry, True).suffix
+                    if mixed:
+                        require(reader == "iocp" and not prefer_reader,
+                                "MIX42 requires its selected, unchanged native receiver")
+                        current_trial(entry)
+                    suffix = profile_for(entry, bool(lead)).suffix
             else:
                 binding, geom, grid = current()
             if geom.wire.epoch == 99:
@@ -109,6 +114,9 @@ def serve(port=18615, seconds=0, review=False, history=True, reader="direct", sh
                      Path(__file__).with_name("guide_history.py"),
                      Path(__file__).with_name("ground_history.py"),
                      server.HERE/"ground_link.py"]
+            if trial19 and mixed:
+                extra.extend(ROOT/"verification/v19_verify"/k for k in
+                             ("camera_policy.py", "qualification_mix42.py", "prove_live.py", "dim_receiver.py"))
             if prefer_reader:extra.append(Path(__file__).with_name("reader_budget.py"))
             extra.extend((ROOT/"software/host_pc/geometry_v11/joint").glob("*.py"))
             extra.extend((ROOT/"software/host_pc/geometry_v11/quality").glob("*.py"))

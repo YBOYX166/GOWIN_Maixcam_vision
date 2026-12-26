@@ -14,7 +14,7 @@ from types import SimpleNamespace
 from dev_roll import require, read, save
 from dev_pixels import RESULTS, sha, get
 import raster_meter as meter
-import dim_receiver
+import camera_policy as dim_receiver
 
 
 def settings(rows, identities, *, binding=None):

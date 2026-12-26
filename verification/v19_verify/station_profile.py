@@ -10,7 +10,7 @@ import re
 # Explicit basic mode and all previous families retain the original profile.
 ENHANCED_DEFAULT = True
 ENHANCED_VIEW = "depth-xyz"
-_RUN = re.compile(r"(osr2_guard42|osr3_guard42|dim42)_[0-9]{8}_[0-9]{6}_[0-9]{6}_s([123])")
+_RUN = re.compile(r"(osr2_guard42|osr3_guard42|dim42|mix42)_[0-9]{8}_[0-9]{6}_[0-9]{6}_s([123])")
 
 
 @dataclass(frozen=True)
@@ -62,13 +62,14 @@ def resolve(binding, start, enhanced=None):
     match = _RUN.fullmatch(binding["run"])
     if enhanced is None:
         enhanced = ENHANCED_DEFAULT and match is not None
-    if not enhanced:
+    mixed = binding["run"].startswith("mix42")
+    if not enhanced and not mixed:
         return Profile(False)
     if not match or binding.get("epoch") != 99 or binding.get("capture_class") != 42:
-        raise ValueError("增强模式只支持已验证的 E99 42 档 OSR2 Guard、DIM42 或 OSR3 Guard")
+        raise ValueError("增强模式只支持已验证的 E99 42 档 OSR2 Guard、DIM42、OSR3 Guard 或 MIX42")
     family, seed = match.groups()
-    osr3 = family == "osr3_guard42"
-    dim = family == "dim42"
+    osr3 = family in ("osr3_guard42", "mix42")
+    dim = family in ("dim42", "mix42")
     mode = "OSR3" if osr3 else "OSR2"
     reader = start["receiver"]
     if (binding["transport"] != mode or reader.get("transport") != mode
@@ -80,4 +81,9 @@ def resolve(binding, start, enhanced=None):
             or ("host_bridge" in binding) != osr3 or ("witness" in binding) != osr3
             or (reader["native"].get("variant") == "ready3") != osr3):
         raise ValueError("相机配置或 OSR3 主机凭证不匹配")
-    return Profile(True)
+    if mixed:
+        import camera_policy as camera
+        if (not camera.enabled(binding) or
+                reader != camera.host_proof(binding["run"], binding["host_bridge"], replay=False)["reader"]):
+            raise ValueError("组合版需要本次 IOCP 接收器与实板见证一致")
+    return Profile(bool(enhanced))
