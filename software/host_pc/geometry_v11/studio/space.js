@@ -365,8 +365,127 @@ const Space = (() => {
     for(const p of poly)dotAt(p,3,neutral);
     if(poly.every(([x,y])=>x>=0&&x<W&&y>=0&&y<H))facetInk=live.m.frame.id;
   }
+  // A grid point, a chip marker and 2-D camera annotations are not proof
+  // that a currently supported model was drawn over the native XYZ layer.
+  let spatialInk=null,inView=true;
+  if(typeof window.IntersectionObserver==='function'){
+    inView=false;
+    new window.IntersectionObserver(entries=>{
+      for(const e of entries){
+        inView=e.isIntersecting&&e.intersectionRatio>=.999;
+        if(!inView)spatialInk=null;
+      }
+    },{threshold:[0,.999]}).observe(canvas);
+  }
+  function sourceFace(c,i,bit){
+    const p=c[i],n=diff(p,c[i^bit]);
+    // Both source eyes must see the outside of this face.
+    const side=dot(p,n);
+    return side<0&&side<n[0]*live.m.cam.baseline_mm;
+  }
+  // Disparity is affine over each planar face in a rectified left image.
+  // Build the tests once per pose, not once per sample. The 0.30 px limit
+  // mirrors the native residual limit in tracked_fit. No samples are added.
+  function supportFaces(obj){
+    const p=obj.left,c=obj.corners;
+    const faces=live.facet?[[0,2,3,1],[0,4,5,1]]:
+      [[0,2,6,4,1],[1,3,7,5,1],[0,1,3,2,4],[4,5,7,6,4],[0,1,5,4,2],[2,3,7,6,2]];
+    const tests=[];
+    for(const [a,b,h,d,k] of faces){
+      if(k&&!sourceFace(c,a,k))continue;
+      const [x,y]=p[a],u=p[b][0]-x,v=p[b][1]-y,r=p[d][0]-x,s=p[d][1]-y;
+      const det=u*s-v*r;
+      if(Math.abs(det)<1e-6)continue;
+      const q=x-obj.right[a][0],t=p[b][0]-obj.right[b][0]-q,z=p[d][0]-obj.right[d][0]-q;
+      const dx=(t*s-z*v)/det,dy=(u*z-r*t)/det;
+      const corners=[p[a],p[b],p[h],p[d]],sign=Math.sign(det);
+      const edges=corners.map(([i,j],l)=>{
+        const [m,n]=corners[(l+1)%4];
+        return [(j-n)*sign,(m-i)*sign,(n*i-m*j)*sign];
+      });
+      tests.push({dx,dy,q:q-dx*x-dy*y,edges});
+    }
+    return tests;
+  }
+  function supported(tests,x,y,q){
+    for(let i=0;i<tests.length;i++){
+      const t=tests[i];
+      if(Math.abs(t.dx*x+t.dy*y+t.q-q)>=.30)continue;
+      let j=0;
+      for(;j<4;j++){
+        const e=t.edges[j];
+        if(e[0]*x+e[1]*y+e[2]<0)break;
+      }
+      if(j===4)return true;
+    }
+    return false;
+  }
+  function objectPoints(f,obj){
+    const tests=supportFaces(obj);
+    if(!tests.length)return 0;
+    const x=obj.left.map(p=>p[0]),y=obj.left.map(p=>p[1]);
+    const l=Math.min(...x),r=Math.max(...x),t=Math.min(...y),b=Math.max(...y);
+    const {center:c,u,v,w,x0,y0}=f,scale=f.scale*S,buf=live.xyz.v,raw=live.raw;
+    const fw=layer.width,fh=layer.height,rad=clamp(Math.round(1.6*scale*3.2),1,3);
+    const hits=new Set();
+    // Slot j selects exactly one of 24 left-image candidates. Restrict the
+    // second pass to rows of the model. Use the native XYZ, never Q6-derived
+    // coordinates. Count only unoccluded centers, once per backing pixel.
+    const first=8*Math.floor(640*Math.ceil(t)/24);
+    const end=Math.min(buf.byteLength,8*Math.ceil(640*(Math.floor(b)+1)/24));
+    for(let k=first;k<end;k+=8){
+      const slot=buf.getUint8(k);
+      if(slot===255||!(buf.getUint8(k+1)&1))continue;
+      const i=(k>>6)*192+slot,px=i%640,py=Math.floor(i/640);
+      if(px<l||px>r||py<t||py>b||!supported(tests,px,py,(raw[7*i+4]+256*raw[7*i+5])/64))continue;
+      const X=buf.getInt16(k+2)*.25-c[0],Y=buf.getInt16(k+4)*.25-c[1],Z=buf.getUint16(k+6)*.25-c[2];
+      const a=Math.trunc(x0*S+scale*(X*u[0]+Z*u[2])),j=Math.trunc(y0*S+scale*(X*v[0]+Y*v[1]+Z*v[2]));
+      if(a<rad||a>=fw-rad||j<rad||j>=fh-rad)continue;
+      const index=j*fw+a;
+      if(Math.fround(X*w[0]+Y*w[1]+Z*w[2])===depth[index])hits.add(index);
+    }
+    return hits.size;
+  }
+  function drawSpatial(f,points){
+    const kind=live.spatialKind;
+    if(!kind||!points||closeup||!chipAxes.checked||!live.spatialReady(live))return null;
+    const obj=live.facet||live.pose||live.box,c=obj.corners,p=c.map(f.project);
+    // Reject clipping or a collapsed edge. Keep the original viewport and
+    // the entire cloud, including when there is no matching object point.
+    for(let i=0;i<p.length;i++){
+      const [x,y]=p[i];
+      if(!(x>=3&&x<=W-3&&y>=3&&y<=H-3))return null;
+      for(let j=0;j<i;j++)if((p[j][0]-x)**2+(p[j][1]-y)**2<1)return null;
+    }
+    if(live.facet){
+      const [dx,dy]=diff(p[1],p[0]);
+      for(const i of [2,4]){
+        const [u,v]=diff(p[i],p[0]);
+        if(Math.abs(dx*v-dy*u)<Math.hypot(dx,dy))return null;
+      }
+    }
+    const onObject=objectPoints(f,obj);
+    if(!onObject||onObject>points)return null;
+    let strokes=0;
+    if(live.facet){
+      for(const [i,j,color] of facetEdges){
+        line(p[i],p[j],color,i===0&&j===1?2.5:1.8,[6,4]);strokes++;
+      }
+    }else{
+      const bits=[1,2,4];
+      for(const bit of bits)for(let i=0;i<8;i++)if(!(i&bit)){
+        const visible=bits.some(k=>bit!==k&&sourceFace(c,i,k)&&dot(diff(c[i],c[i^k]),f.w)<0);
+        const color=live.pose?gold:bit===1?gold:bit===2?ink:blue;
+        line(p[i],p[i^bit],visible?color:color+'b0',visible?1.9:1.25,visible?[]:[4,4]);strokes++;
+      }
+    }
+    for(const q of p){dotAt(q,2.65,'#08121e');dotAt(q,1.6,neutral)}
+    const {id,crc,epoch,cal,generation}=live.m.frame;
+    return Object.freeze({kind,key:live.m.key,id,crc,epoch,cal,generation,rxGeneration:live.m.rx_generation,
+      xyzCRC:live.xyz.crc,corners:p.length,strokes,points,onObject});
+  }
   function render(){
-    projection=null;facetInk=null;
+    projection=null;facetInk=null;spatialInk=null;
     const hide=!(mode==='xyz'&&live?.xyz);
     if(chipFilter.hidden!==hide)chipFilter.hidden=hide;
     if(chipFocus){
@@ -398,8 +517,10 @@ const Space = (() => {
     const count=mode==='xyz'?chipLayer(f):mode==='photo'?0:pointLayer(f);
     const painted=mode==='photo'?photo(f):0;
     canvas.dataset.faces=String(painted);
-    if(mode!=='xyz')shapes(f);else chipMark(f);
+    if(mode!=='xyz')shapes(f);
     gridAxes(f,n);
+    const overlay=mode==='xyz'?drawSpatial(f,count):null;
+    if(mode==='xyz')chipMark(f);
     canvas.dataset.points=String(count);
     if(mode==='full'||mode==='xyz'){
       projection={id:live.m.frame.id,crc:live.m.frame.crc,mode};
@@ -407,12 +528,14 @@ const Space = (() => {
     $('cloudLabel').textContent=live.poorLight?'低光诊断 · 投影 '+count.toLocaleString('en-US')+' 点 · 距离未知':
       live.pose&&mode!=='xyz'?'同帧姿态 · 静止后测量':closeup?
       '片上 XYZ · 半径 '+Math.round(closeup.radius)+' mm · 投影 '+count.toLocaleString('en-US')+' 点':
-      mode==='xyz'?
+      overlay?'片上 XYZ · '+({facets:'双面候选 · 不补背面',pose:'姿态跟随 · 尺寸待核',cuboid:'同帧箱体 · 虚线为推断'})[overlay.kind]+
+      ' · 目标 '+overlay.onObject+' 点':mode==='xyz'?
       '片上 XYZ · '+(chipAxes.checked?live.xyz.supported.toLocaleString('en-US')+' / ':'')+
       live.xyz.count.toLocaleString('en-US')+' 点 · 0.25 mm 编码':mode==='photo'?
       (painted?'左目贴图 · '+painted+' 个可见面':'该视角无可贴图面')+
       (thin?' · '+thin+' 面采样不足':''):mode==='shape'?(live.box?(f.basis?'三维尺寸图 · mm · 虚线为推断':'正交包围盒 · 背面为推断'):'实测单面 · 不补厚度'):
       ((mode==='full'?'全场采样':mode==='axis'?'双轴点云':'同帧点云')+' · '+count.toLocaleString('en-US')+' 点');
+    if(inView&&overlay&&live.spatialReady(live))spatialInk=overlay;
   }
   function resize(){
     const r=canvas.getBoundingClientRect();W=Math.max(1,r.width);H=Math.max(1,r.height);
@@ -455,7 +578,7 @@ const Space = (() => {
     const r=target?1.1*Math.max(...target.corners.map(c=>mag(diff(c,center)))):
       1.35*Math.hypot(b[2]-b[0],b[3]-b[1])*center[2]/live.m.cam.fx;
     const {epoch,cal,generation}=live.m.frame;
-    closeup={center,radius:clamp(r,120,1200),epoch,cal,generation};
+    closeup={center,radius:clamp(r,120,1200),epoch,cal,generation,rx:live.m.rx_generation};
     zoom=1;render();
   };
   chipAxes.onchange=()=>{if(mode==='xyz'&&live?.xyz)render()};
@@ -467,7 +590,8 @@ const Space = (() => {
   new ResizeObserver(resize).observe(canvas);
   resize();
   return {show(frame){
-    if(closeup&&(!frame?.xyz||['epoch','cal','generation'].some(k=>frame.m.frame[k]!==closeup[k]))){
+    if(closeup&&(!frame?.xyz||frame.m.rx_generation!==closeup.rx||
+                 ['epoch','cal','generation'].some(k=>frame.m.frame[k]!==closeup[k]))){
       closeup=null;zoom=1;
     }
     live=frame;
@@ -485,6 +609,11 @@ const Space = (() => {
     }
     render();
   }, facetEdges,facetsFrame(){return facetInk},
+  ink3D(frame){
+    return spatialInk&&frame===live&&inView&&chipAxes.checked&&live.spatialReady(live)?spatialInk:null;
+  },
+  revokeInk(){spatialInk=null},
+  refreshInk(){if(mode==='xyz'&&live?.spatialKind)render()},
   mode(){return mode}, projection(){return projection}, near(){return !!closeup}, resize, inspect(fraction){
     if(drag||!live||live.m.origin!=='development')return;
     // Camera orbit only, with actual calibrated points or the fitted pose.

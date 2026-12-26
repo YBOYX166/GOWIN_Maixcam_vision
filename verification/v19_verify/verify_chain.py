@@ -9,6 +9,7 @@ from geometry_v11.v19.throughput import distinct
 import wire_watch
 import panel_watch
 from flow_account import account
+import spatial_audit
 
 
 def align(series, start):
@@ -176,6 +177,7 @@ def score(item, trace, counters=None, panel=None):
     require(0<elapsed<1<<63 and trace["frequency_hz"]==27000000,"invalid clock")
     rate = trace["frequency_hz"]*((ticks[-1][1]-ticks[0][1])&0xffffffff)/elapsed
     scene=cloud_rate(v,rows,metric)
+    spatial=spatial_audit.measure(v,trace,rows,metric)
     required=["rx","analysis","browser"]
     stream_floor=min(metric[k]["min_count"] or 0 for k in required)
     if scene:
@@ -196,7 +198,8 @@ def score(item, trace, counters=None, panel=None):
     return dict(view=v["view"], worker=v["thread"], pipeline=v.get("pipeline", False), client_ms=client,
                 lead=lead, header_schedules=headers,
                 exposure_flow=funnel,
-                stages=metric, sensor_hz=round(rate,5),cloud=scene,
+                stages=metric, sensor_hz=round(rate,5),cloud=scene, spatial=spatial,
+                entry=v.get("entry"), strict_gt40=limit>400,
                 stream_floor_count_10s=stream_floor,
                 nic=wire_watch.inside(counters,a,b,trace["rx"]) if counters else None,
                 panel=panel_watch.compare(panel,a,b,trace["rx"],seen) if panel else None,
@@ -276,7 +279,8 @@ def run(station, browser, wire=None, panel=None):
         health["wire_events"]=report["wire"]
     print("Entire receiver session, including warm-up",health)
     return save("chain", dict(station=station,browser=browser,health=health,
-                             tool=sha(Path(__file__)),source=sha(f),
+                             tool=sha(Path(__file__)),spatial_tool=sha(Path(spatial_audit.__file__)),
+                             source=sha(f),
                              station_proof=sha(d/"summary.json"),start=sha(d/"start.json"),
                              wire=wire,wire_sha=sha(OUT/wire) if wire else None,
                              panel=panel,panel_sha=sha(OUT/panel) if panel else None,measured=values))

@@ -8,9 +8,12 @@ const fs = require('node:fs'), path = require('node:path');
 const port = Number(process.argv[2]), seconds = Number(process.argv[3]);
 const args = process.argv.slice(4);
 const worker = args[0] === '--worker';
-const lead = args[0] === '--lead';
+const stationEntry = args[0] === '--station-depth-xyz';
+const lead = args[0] === '--lead'||stationEntry;
+const startup = '?pipeline=1&lead=1&view=depth-xyz';
 const pipeline = args[0] === '--pipeline'||lead;
 const views = worker || pipeline ? args.slice(1) : args;
+assert(!stationEntry||(views.length===1&&views[0]==='depth-xyz'));
 const base = 'http://127.0.0.1:' + port;
 assert(Number.isInteger(port) && port >= 1024 && port < 65536);
 assert(Number.isInteger(seconds) && seconds >= 10 && seconds <= 900);
@@ -149,13 +152,27 @@ function describe(trace) {
       const scene=standalone?view:view.startsWith('depth-')?view.slice(6):'focus';
       if(activeLayout!==standalone){
         const setting=worker?'verify=worker':pipeline?'pipeline=1&lead='+Number(lead):'pipeline=0';
-        await page.goto(base+'/?'+setting+(standalone?'&cloud=1':''),{waitUntil:'domcontentloaded'});
+        const url=stationEntry?base+'/'+startup:base+'/?'+setting+(standalone?'&cloud=1':'');
+        await page.goto(url,{waitUntil:'domcontentloaded'});
         await page.waitForFunction(()=>window.studioStatus?.().source==='hardware',null,{timeout:18000});
         step('first');
         activeLayout=standalone;
       }
-      if(!standalone)await page.locator('[data-view="'+image+'"]').click();
-      await page.locator('[data-scene="'+scene+'"]').click();
+      if(stationEntry){
+        // No implicit click repair. Verify the URL and actual first-view state.
+        assert.equal(page.url(),base+'/'+startup);
+        await page.waitForFunction(()=>{
+          const s=window.studioStatus();
+          return s.source==='hardware'&&Number.isInteger(s.id)&&s.renderID===s.id&&
+                 s.renderCRC===s.crc&&s.view==='depth'&&s.mode==='xyz'&&s.chipFilter&&
+                 !s.cloudOnly&&!s.archive&&!s.hidden&&!s.frozen&&!s.snapshot&&
+                 s.lead&&s.prefetch&&s.epoch===99&&s.chipFrame===s.id&&
+                 Object.hasOwn(s,'spatialInk');
+        },null,{timeout:12000});
+      }else{
+        if(!standalone)await page.locator('[data-view="'+image+'"]').click();
+        await page.locator('[data-scene="'+scene+'"]').click();
+      }
       step('measuring');
       const sample=await page.evaluate(async([duration,view,standalone,image,scene])=>{
         const next=()=>new Promise(done=>requestAnimationFrame(()=>done(performance.now())));
@@ -179,6 +196,8 @@ function describe(trace) {
           thread:first.threaded,pipeline:first.prefetch,lead:first.lead,client:[],start:t,before};
         const observesFacets=Object.hasOwn(first,'facetsFrame');
         if(observesFacets)out.facets=[];
+        const inspect3D=view==='depth-xyz'&&Object.hasOwn(first,'spatialInk');
+        if(inspect3D)out.spatial=[];
         const start=t;
         if(scene!=='focus')out.cloud={scene,standalone,draws:[]};
         let lastHealthy=t;
@@ -194,6 +213,28 @@ function describe(trace) {
               current.poseCRC!==undefined||current.poorLight||current.source!=='hardware'||
               current.frozen||current.snapshot||current.archive||current.hidden||!(current.age<250)||
               parseInt(current.keys.slice(-8),16)!==current.crc))){
+            out.mismatched++;continue;
+          }
+          const ink=current.spatialInk;
+          if(ink!==undefined&&ink!==null){
+            const kind=facet?'facets':current.cube?'cuboid':current.pose!==undefined?'pose':null;
+            const uint=x=>Number.isSafeInteger(x)&&x>=0&&x<=0xffffffff;
+            if(!inspect3D||!kind||ink.kind!==kind||ink.key!==current.keys||
+               !uint(ink.id)||ink.id!==current.id||!uint(ink.crc)||ink.crc!==current.crc||
+               !uint(ink.xyzCRC)||ink.xyzCRC!==current.chipCRC||ink.epoch!==99||
+               !uint(ink.cal)||ink.cal!==current.cal||!uint(ink.generation)||
+               ink.generation!==current.generation||!uint(ink.rxGeneration)||
+               ink.rxGeneration!==current.rxGeneration||ink.corners!==(facet?6:8)||
+               ink.strokes!==(facet?7:12)||!uint(ink.points)||ink.points!==current.points||
+               !uint(ink.onObject)||!ink.onObject||ink.onObject>ink.points||
+               !current.chipFilter||current.cloudOnly||current.mode!=='xyz'||
+               current.renderID!==current.id||current.renderCRC!==current.crc||
+               current.chipFrame!==current.id||current.epoch!==99||current.source!=='hardware'||
+               current.frozen||current.hidden||current.archive||current.snapshot||
+               current.poorLight||!(current.age<250)){
+              out.mismatched++;continue;
+            }
+          }else if(inspect3D&&ink!==null){
             out.mismatched++;continue;
           }
           if(t-lastHealthy>2000){
@@ -225,6 +266,8 @@ function describe(trace) {
           }
           lastHealthy=t;
           if(!current.threaded)out.client.push(current.lastFrameTimes);
+          if(ink)out.spatial.push([ink.id,ink.kind,ink.crc,ink.xyzCRC,ink.cal,ink.generation,
+                                  ink.rxGeneration,ink.corners,ink.strokes,ink.points,ink.onObject]);
           if(facet)out.facets.push(current.id);
           if(current.cube)out.models.push(current.id);
           if(current.pose!==undefined){
@@ -254,6 +297,7 @@ function describe(trace) {
       },[seconds*1000,view,standalone,image,scene]);
       assert(sample.view===view&&sample.duration===seconds*1000&&Number.isFinite(sample.elapsed)&&
         sample.elapsed>=sample.duration&&sample.before.length===8&&sample.after.length===8);
+      if(stationEntry){assert(Array.isArray(sample.spatial));sample.entry=startup;}
       const summary=describe(sample);
       assert.equal(summary.thread, worker);
       assert.equal(sample.pipeline,pipeline);

@@ -38,6 +38,11 @@ def evidence(enabled, view, n=400):
                rx_to_animation_ms=[40, 80])
     if view == "depth-xyz":
         stages["browser_cloud"] = rates.copy()
+        if enabled:
+            row.update(entry="?pipeline=1&lead=1&view=depth-xyz",
+                       spatial=dict(painted=0,withheld=0,candidates=0))
+            for kind in ("xyz_facets","xyz_pose","xyz_cuboid"):
+                stages[kind] = dict(average_hz=0, min_count=0)
         row["cloud"] = dict(empty=0, source="FPGA_XYZ_dual_axis", standalone=False)
     health = dict(recoveries=0, rebinds=0, omitted=0)
     if enabled:
@@ -100,7 +105,8 @@ class Profiles(unittest.TestCase):
                     self.serve.assert_called_with(trial19=PROOF, show=True, history=False, reader="iocp",
                         chart=True, registered=True, refinement="refine", lead=enabled, split_surface=enabled)
                     self.run.assert_called_with(PROOF, 60, [view], worker=False, reader="iocp", port=18719,
-                        pipeline=True, lead=enabled, split_surface=enabled, nic=True, query_com9=True)
+                        pipeline=True, lead=enabled, split_surface=enabled, nic=True, query_com9=True,
+                        station_entry=enabled)
                     self.assertEqual(before, self.active.read_bytes())
 
     def test_legacy_is_not_promoted(self):
@@ -163,6 +169,7 @@ class Profiles(unittest.TestCase):
     def test_no_unobserved_promotion(self):
         self.select("osr2_guard42")
         for edit in (dict(view="depth"), dict(lead=False), dict(header_schedules=0),
+                     dict(entry="?pipeline=1&lead=1"), dict(spatial=None),
                      dict(worker=True), dict(cloud=None), dict(cloud=dict(source="Q6_stride2", standalone=False))):
             trial = evidence(True, "depth-xyz")
             trial["measured"][0].update(edit)

@@ -46,6 +46,9 @@ class Profile:
                 if (cloud.get("source") != "FPGA_XYZ_dual_axis" or cloud.get("standalone") is not False
                         or "browser_cloud" not in row["stages"]):
                     raise ValueError("深度与 FPGA 双轴点云未在同一页面核验")
+                if (row.get("entry") != self.suffix or row.get("spatial") is None
+                        or not {"xyz_facets","xyz_pose","xyz_cuboid"} <= row["stages"].keys()):
+                    raise ValueError("增强入口或空间模型的同帧核验缺失")
 
 
 def resolve(binding, start, enhanced=None):

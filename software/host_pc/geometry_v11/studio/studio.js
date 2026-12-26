@@ -309,6 +309,55 @@
    }
    return f;
  }
+ // Only the decoded hardware packet can authorize ink over the FPGA cloud.
+ // A 2-D annotation, historical box or pose from another packet cannot.
+ function spatialKind({m,xyz},box,pose,facet){
+   const t=m.frame,s=m.solid;
+   if(cloud||archive||snapshot||!xyz||!s||!(box||pose||facet)||
+      !m.live||m.origin!=='hardware'||m.accuracy_verified!==false||t?.epoch!==99||
+      !m.loc_ok||m.loc_error||!Number.isFinite(m.dt)||Math.abs(m.dt)>1||
+      !Array.isArray(m.luma)||m.luma.length!==2||m.confidence_layout!=='axes_r4_q6_v11'||
+      m.xyz8?.raw_crc!==t.crc||m.xyz8?.frame!==t.id||xyz.frame!==t.id||xyz.crc!==m.xyz8.crc||
+      ![t.id,t.crc,xyz.crc,t.cal,t.generation,m.rx_generation].every(n=>Number.isInteger(n)&&n>=0&&n<=0xffffffff)||
+      (s.frame!=null&&s.frame!==t.id)||(s.crc!=null&&s.crc!==t.crc)||
+      m.tracking?.volume!==(s.state==='live')||
+      typeof t.tick!=='string'||!/^\d{1,20}$/.test(t.tick)||BigInt(t.tick)>0xffffffffffffffffn||
+      m.key!==[t.id.toString(16).padStart(8,'0'),BigInt(t.tick).toString(16).padStart(16,'0'),
+               t.crc.toString(16).padStart(8,'0')].join('-')||
+      ['box','pose','volume','dims','volume_cm3'].some(k=>m[k]!=null))return null;
+   // Even a self-consistent reprojection can leave the sensor. Check both
+   // eyes before projecting a model or indexing rows of the native slots.
+   const target=facet||pose||box;
+   for(const poly of [target.left,target.right]){
+     if(!Array.isArray(poly)||poly.length!==(facet?6:8)||!poly.every(v=>
+       Array.isArray(v)&&v.length===2&&v.every(Number.isFinite)&&
+       v[0]>=0&&v[0]<640&&v[1]>=0&&v[1]<480))return null;
+   }
+   // currentFacet and currentPose have already checked both projections.
+   if(facet)return facet===s.facet?'facets':null;
+   if(s.facet)return null;
+   if(pose)return pose===s.pose&&pose.method!=='observed_facets'&&!('facet' in pose)?'pose':null;
+   if(s.state!=='live'||s.pose||s.box!==box||box.fresh!==true||box.hidden_inferred!==true||
+      s.frame!==t.id||s.crc!==t.crc||!Number.isSafeInteger(s.support)||s.support<2||
+      box.method==='observed_facets'||'facet' in box||box.accuracy_verified!==false||
+      !Array.isArray(box.dims)||box.dims.length!==3||!box.dims.every(d=>Number.isFinite(d)&&d>0)||
+      !Number.isFinite(box.volume_cm3)||box.volume_cm3<=0||
+      !Array.isArray(box.corners)||box.corners.length!==8||!box.corners.every(v=>
+        Array.isArray(v)&&v.length===3&&v.every(Number.isFinite)))return null;
+   const c=m.cam;
+   for(const [i,[x,y,z]] of box.corners.entries()){
+     if(z<=0)return null;
+     for(const eye of [0,1]){
+       const [u,v]=(eye?box.right:box.left)[i];
+       if(!(Math.hypot(c.cx-eye*c.d_cx+c.fx*(x-eye*c.baseline_mm)/z-u,c.cy+c.fy*y/z-v)<.1))return null;
+     }
+   }
+   return 'cuboid';
+ }
+ function spatialReady(frame){
+   return frame===shown&&frame.owner===generation&&overlay&&view!=='raw'&&
+     currentLive()&&!$('sheet').open&&!frame.poorLight&&age()<withdrawAt;
+ }
  let facetInk=null;
  function annotate(shot){
    if(shot.facet&&overlay&&view!=='raw'){
@@ -504,15 +553,17 @@
  for(const b of $('viewButtons').children)b.onclick=()=>{
    if(heightView)clearProbe();
    heightView=false;above=null;
+   const wasRaw=view==='raw';
    view=b.dataset.view;
    for(const el of b.parentNode.children)el.classList.toggle('active',el===b);
    $('palette').hidden=!(view==='disp'||view==='depth');
    $('layers').hidden=view==='raw';
    if(!pin)clearProbe();
    draw();
+   if(wasRaw!==(view==='raw'))Space.refreshInk();
  };
  $('palette').onclick=()=>{palette=(palette+1)%colors.length;draw()};
- $('layers').onclick=()=>{overlay=!overlay;set('layers',overlay?'测量线':'已隐藏');active('layers',overlay);draw()};
+ $('layers').onclick=()=>{overlay=!overlay;set('layers',overlay?'测量线':'已隐藏');active('layers',overlay);draw();Space.refreshInk()};
  function badge(t,c=''){
    set('state',t);$('state').className='badge '+c;
  }
@@ -748,7 +799,9 @@
      clearProbe();
    }
    if(!low)darkView=false;
-   shown={...pkt,box,plane,pose,facet,poorLight:low};$('emptyView').hidden=true;
+   shown={...pkt,box,plane,pose,facet,poorLight:low,owner:generation,
+          spatialKind:low?null:spatialKind(pkt,box,pose,facet),spatialReady};
+   $('emptyView').hidden=true;
    if(low){
      pin=null;$('clearProbe').hidden=true;
      set('probe','光照不足 · 暂停测距，保留原始图像与硬件预警');
@@ -913,6 +966,7 @@
    stopReader();
    clearTimeout(expiryTimer);observedAt=null;lastFrameTimes=null;
    generation++;last='';lastOK=0;lastOpen=when();lastFPS=0;visits.length=0;
+   if(shown?.spatialKind)Space.revokeInk();
    for(const [abort,path] of ctrl)if(path.startsWith('/live')||path.startsWith('/sample'))abort.abort();
  }
  function freeze(value){
@@ -1638,9 +1692,15 @@
      [['四档巡览 · 约 1 分钟',()=>beginTour()],['完整 27 组 · 约 4 分半',()=>beginTour(true)]]);
  };
  // The diagnostic probe exposes counts and identifiers, never an unbounded frame history.
- window.studioStatus=()=>({archive,snapshot,frozen,seen,accepted,rendered,lastFPS,mode:Space.mode(),
+ window.studioStatus=()=>{
+   // The legacy marker must not expire a few microseconds before a 3-D
+   // token already sampled from the same exposure in this readback.
+   const elapsed=age();
+   return {archive,snapshot,frozen,seen,accepted,rendered,lastFPS,mode:Space.mode(),
    threaded,verifyFailures,prefetch,lead,headerReads,lastFrameTimes,transport:{...transport},
    id:shown?.m.frame?.id,crc:shown?.m.frame?.crc,epoch:shown?.m.frame?.epoch,
+   cal:shown?.m.frame?.cal,generation:shown?.m.frame?.generation,rxGeneration:shown?.m.rx_generation,
+   spatialInk:Space.ink3D(shown),
    chipSupport:shown?.xyz?.supported,chipFilter:!$('chipFilter').hidden?$('chipAxes').checked:undefined,
    poorLight:shown?.poorLight,hasMetric:!!shown?.xyz?.surface&&!shown?.poorLight,metricSource:shown?.m.surface?.source,metricRim:shown?.m.surface?.rim?.edge,
    metricFrame:shown?.m.surface?.token?.id,metricOrdinal:shown?.xyz?.surface?.ordinal,
@@ -1650,10 +1710,11 @@
    hasGround:!!shown?.m.ground,groundPoint:!!shown?.m.ground?.accepted,registeredFit:!!shown?.m.registered_check?.applied,
    method:archive?selected:undefined,cube:!!shown?.box,points:Number($('space').dataset.points),type:shown?.m.outcome,
    pose:shown?.pose?.frame,poseCRC:shown?.pose?.crc,
-   facetsFrame:shown?.facet&&currentLive()&&age()<withdrawAt&&
+   facetsFrame:shown?.facet&&currentLive()&&elapsed<withdrawAt&&
      (facetInk===shown.m.frame.id||Space.facetsFrame()===shown.m.frame.id)?shown.m.frame.id:null,
    cloudOnly:cloud,renderID:Space.projection()?.id,renderCRC:Space.projection()?.crc,
-   hidden:document.hidden,age:age(),view,tour:tour?[tour.position,tour.phase,tour.queue.length]:null});
+   hidden:document.hidden,age:elapsed,view,tour:tour?[tour.position,tour.phase,tour.queue.length]:null};
+ };
  async function init(){
    document.body.classList.toggle('cloud',cloud);active('layers',true);
    clearProbe();lastOpen=when();

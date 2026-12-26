@@ -118,7 +118,8 @@ def bench(entry, seconds, view=None, *, enhanced=None, receipt=None):
     from run_view import run
     print("本机链路检查，独占读取网口和 COM9，持续",seconds,"秒。不会写入板卡或保存图像。",flush=True)
     print("测试视图",view,"  增强模式",profile.enhanced,flush=True)
-    report = run(entry["proof"],seconds,[view],**profile.bench())
+    report = run(entry["proof"],seconds,[view],**profile.bench(),
+                 station_entry=profile.enhanced and view == profile.view)
     evidence = read(report)
     if receipt is not None:
         receipt["chain"] = report
@@ -139,6 +140,12 @@ def bench(entry, seconds, view=None, *, enhanced=None, receipt=None):
         rate = row["stages"]["browser_cloud"]
         print("本帧非空点云 %.3f FPS"%rate["average_hz"],"任意 10 秒最少",rate["min_count"],
               "帧，空帧",row["cloud"]["empty"])
+    if row.get("spatial") is not None:
+        print("同帧原生点云上可见模型。以下三项互斥，均不代表尺寸精度。")
+        for name,title in (("xyz_facets","双面"),("xyz_pose","待确认姿态"),("xyz_cuboid","完整箱体")):
+            m = row["stages"][name]
+            print(title,"%.3f FPS"%m["average_hz"],"任意 10 秒最少",m["min_count"],"帧")
+        print("模型进入画面",row["spatial"]["painted"],"帧，未绘制",row["spatial"]["withheld"],"帧")
     print("这是实板到本机浏览器的速率检查。屏幕是否可见、箱体尺寸及运动需单独验收。")
     flow=row["exposure_flow"]
     print("首尾显示帧之间，未完整接收",flow["missing_before_accept"],"，未进入分析",flow["skipped_analysis"],
@@ -153,7 +160,8 @@ def bench(entry, seconds, view=None, *, enhanced=None, receipt=None):
     if problems:
         raise SystemExit("综合检查未通过。"+"。".join(problems)+"。")
     print(("十分钟" if row["nominal_10min"] else "一分钟短测")+"通过 30 FPS 速度门槛，"+
-          ("也达到 40 FPS 挑战线。" if row["min_400"] else "未达到 40 FPS 挑战线。"))
+          ("每个十秒窗口均超过 40 FPS。" if row.get("strict_gt40") else
+           "达到 40 FPS，仍有窗口未超过 40。" if row["min_400"] else "未达到 40 FPS 挑战线。"))
 
 
 def launch(seconds=None, view=None, enhanced=None, *, worker_cores=None):

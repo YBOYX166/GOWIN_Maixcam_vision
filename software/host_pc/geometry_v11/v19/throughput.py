@@ -150,6 +150,7 @@ class Profile:
         self.facets = deque(maxlen=40000)
         self.ms = deque(maxlen=40000)
         self.identity = deque(maxlen=40000)
+        self.xyz_identity = deque(maxlen=40000)
         self.begin = self.end = None
 
     def ingest(self, rows):
@@ -162,7 +163,7 @@ class Profile:
         return dict(begin=self.begin, end=self.end, frequency_hz=27000000,
                     rx=[[*r,*identity] for r,identity in zip(self.rx,self.identity,strict=True)],
                     analysed=list(self.pc), cuboid=list(self.cube), pose=list(self.pose),
-                    facets=list(self.facets))
+                    facets=list(self.facets), xyz_identity=list(self.xyz_identity))
 
     def result(self, f, meta, marks):
         pair = (marks[-1], f["frame_id"])
@@ -193,6 +194,11 @@ class Profile:
                     or p.get("crc") != f["crc32"]):
                 raise ValueError("invalid pose identity")
             self.pose.append(pair)
+        # Numeric witness for the independent browser overlay audit. A
+        # non-XYZ legacy stream cannot qualify a spatial observation.
+        if "xyz_crc" in f:
+            self.xyz_identity.append((pair[1], f["generation"], meta["rx_generation"],
+                                      f["cfg_epoch"], f["calib_id"], f["xyz_crc"], f["xyz_count"]))
         self.pc.append(pair)
         self.ms.append(tuple((b-a)*1000. for a,b in zip((f["seconds"],)+marks[:-1], marks)))
 

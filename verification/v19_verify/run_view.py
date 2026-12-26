@@ -261,7 +261,8 @@ def check_client(code, issue, output, seconds, views, worker, pipeline, lead, *,
 
 
 def run(proof, seconds, views, worker, reader, port, legacy_surface=False, pipeline=False,
-        nic=False, query_com9=False, lead=False, cores=False, split_surface=False):
+        nic=False, query_com9=False, lead=False, cores=False, split_surface=False,
+        station_entry=False):
     require(not cores or nic, "processor sampling requires NIC counters")
     require(not split_surface or not legacy_surface, "split surface needs the chart")
     require(re.fullmatch(r"proof19_\d{8}_\d{6}_\d{6}", proof), "qualification name")
@@ -282,7 +283,14 @@ def run(proof, seconds, views, worker, reader, port, legacy_surface=False, pipel
     test = [node,str(DRIVER/"present.cjs"),str(port),str(seconds)]
     require(not (worker and pipeline), "choose one client")
     require(not lead or pipeline, "--lead requires --pipeline")
-    if pipeline:
+    if station_entry:
+        require(list(views)==["depth-xyz"] and split_surface and pipeline and lead
+                and not worker and reader=="iocp", "invalid direct station benchmark")
+        # Use exactly the selected user's live entry path, including the
+        # authorisation check in contest_studio and no navigation clicks.
+        command.append("--lead")
+        test.append("--station-depth-xyz")
+    elif pipeline:
         test.append("--lead" if lead else "--pipeline")
     if worker:
         test.append("--worker")
@@ -309,6 +317,10 @@ def run(proof, seconds, views, worker, reader, port, legacy_surface=False, pipel
             start = get(folder/"start.json")
             require(start["trial19"]==proof and start["registered"] and not start["history"], "trial mismatch")
             require(start.get("split_surface",False)==split_surface, "surface mode")
+            if station_entry:
+                from station_profile import Profile
+                target = "http://127.0.0.1:"+str(port)+"/"+Profile(True).suffix
+                require(target in body.splitlines(), "station URL mismatch")
             print("station",station,"local only",flush=True)
             with (core_load.Watch() if cores else nullcontext()) as cpus, \
                     (PanelWatch(start["binding"]) if query_com9 else nullcontext()) as panel, \
