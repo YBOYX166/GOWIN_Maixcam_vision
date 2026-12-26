@@ -76,7 +76,7 @@ def half_check(trace, ev, engine, *, review=False):
 
 
 def cold(frames, cam, *, rays=None, trace=None, uprights=False, compact=False,
-         temporal_guard=False, checkpoint=uninterrupted):
+         temporal_guard=False, checkpoint=uninterrupted, facet_slot=None):
     """The input is exclusively 8 unaltered stereo exposures and the calibration."""
     need(len(frames) == 8 and all(not f.flags.writeable and f.dtype == DTYPE and
          f.shape == (480, 640) for f in frames), "read_only_burst")
@@ -135,15 +135,33 @@ def cold(frames, cam, *, rays=None, trace=None, uprights=False, compact=False,
         need("dims" in proposal, proposal.get("reason", "missing_views"))
     else:
         from . import discover_planes
+        cache = [] if facet_slot is not None else None
         start = perf_counter()
         try:
-            chart, proposal, trace["walls"] = discover_planes.find(ev, cam, frames, checkpoint=checkpoint)
+            kwargs = {} if cache is None else dict(wall_cache=cache)
+            chart, proposal, trace["walls"] = discover_planes.find(
+                ev, cam, frames, checkpoint=checkpoint, **kwargs)
             trace["source"] = trace["walls"]["source"]
         except measure.NUMERIC as exc:
             trace["walls_error"] = str(exc)[:72]
+            # Only unresolved wall extent can yield an *open* preview. A
+            # rejected motion/exposure check, competing solved cuboids, or a
+            # contradictory measured floor must never enter this path.
+            if cache and str(exc) == "unresolved_uprights":
+                from . import flank
+                begin = perf_counter()
+                try:
+                    preview = flank.seed(ev, cam, frames, zones, rays, cache[0], checkpoint)
+                    checkpoint("open_faces")
+                    facet_slot.append(preview)
+                except measure.NUMERIC as refusal:
+                    trace["facets_error"] = str(refusal)[:72]
+                finally:
+                    trace["facets_ms"] = 1000.*(perf_counter()-begin)
+            # Keep the original, closed-box rejection even with a preview.
             raise ValueError(trace["floor_error"]) from exc
         finally:
-            trace["walls_ms"] = 1000.*(perf_counter()-start)
+            trace["walls_ms"] = max(0., 1000.*(perf_counter()-start)-trace.get("facets_ms", 0.))
     checkpoint("proposal")
     start = perf_counter()
     if zones is not None:
@@ -257,7 +275,7 @@ def verified(geom, frames):
 
 
 def initialize(geom, frames, rays=None, *, trace=None, refinement="seed", uprights=True,
-               compact=False, temporal_guard=False, checkpoint=uninterrupted):
+               compact=False, temporal_guard=False, checkpoint=uninterrupted, facet_slot=None):
     t = perf_counter()
     trace = {} if trace is None else trace
     try:
@@ -265,9 +283,17 @@ def initialize(geom, frames, rays=None, *, trace=None, refinement="seed", uprigh
         raw, keys = verified(geom, frames)
         checkpoint("verified")
         trace["decode_ms"] = 1000.*(perf_counter()-t)
-        fitted = cold(raw, measure.camera(geom), rays=rays, trace=trace,
-                      uprights=uprights, compact=compact, temporal_guard=temporal_guard,
-                      checkpoint=checkpoint)
+        if facet_slot is not None:
+            need(not facet_slot and refinement == "refine" and temporal_guard and
+                 cadence.speed(geom) == 42 and rays is not None, "invalid_facet_slot")
+        kwargs = dict(facet_slot=facet_slot) if facet_slot is not None else {}
+        try:
+            fitted = cold(raw, measure.camera(geom), rays=rays, trace=trace,
+                          uprights=uprights, compact=compact, temporal_guard=temporal_guard,
+                          checkpoint=checkpoint, **kwargs)
+        finally:
+            if facet_slot:
+                facet_slot[0].eye_keys = tuple(keys)
         checkpoint("nomination")
         fitted = reviewed(fitted, raw, refinement)
         checkpoint("reviewed")

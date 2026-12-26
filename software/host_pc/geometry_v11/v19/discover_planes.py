@@ -185,7 +185,7 @@ def upright(a, b, cam):
     return native.Chart((up, height), cam)
 
 
-def find(ev, cam, frames, *, checkpoint=uninterrupted):
+def find(ev, cam, frames, *, checkpoint=uninterrupted, wall_cache=None):
     """No rule in this method supplies dimensions except the stereo solver."""
     uv, rays, depth = tiles(ev, cam)
     hypotheses = []
@@ -195,6 +195,10 @@ def find(ev, cam, frames, *, checkpoint=uninterrupted):
             hypotheses.append((ids, confirm(ids, uv, rays, depth, ev, cam)))
         except measure.NUMERIC:
             pass
+    if wall_cache is not None:
+        # Private to the current burst. The preview may inspect the original
+        # supports but must not invent a second independent normal.
+        wall_cache.append((len(uv), tuple(wall for _, wall in hypotheses)))
     if len(hypotheses) == 1:
         # A distinct observed top is another orthogonal surface. Never use
         # it to override a contradictory or ambiguous two-wall hypothesis.
@@ -210,6 +214,8 @@ def find(ev, cam, frames, *, checkpoint=uninterrupted):
         except measure.NUMERIC:
             continue
         options.append((chart, a, b))
+    if wall_cache is not None and len(options) > 1:
+        wall_cache.clear()  # Multiple legitimate pairs cannot be disambiguated here.
     need(len(options) == 1, "unresolved_uprights")
     chart, a, b = options[0]
     q, mask = ev.observed

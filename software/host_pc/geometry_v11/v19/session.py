@@ -39,11 +39,13 @@ class Nomination:
     crcs: frozenset
     trace: dict
     stop: StopWork = field(default_factory=StopWork, compare=False, repr=False)
+    facets: list = field(default_factory=list, compare=False, repr=False)
+    continuity: int = 0
 
 
 class Automatic:
     def __init__(self, geom, grid=None, *, refinement="seed", uprights=True, compact=False,
-                 temporal_guard=False, kernels=None):
+                 temporal_guard=False, kernels=None, open_faces=False):
         need(native.connect(), "native_unavailable")
         need(refinement in acquire.MODES, "unknown_review")
         self.geom = geom
@@ -53,6 +55,10 @@ class Automatic:
         self.compact = compact
         self.temporal_guard = temporal_guard or compact
         self.rays = Rays(grid) if grid is not None else None
+        need(not open_faces or (self.rays is not None and temporal_guard and
+             self.rate == 42 and refinement == "refine"), "invalid_facet_mode")
+        self.open_faces = open_faces
+        self.continuity = 0
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="cuboid")
         self.job = self.pending = None
         self.serial = 0
@@ -85,6 +91,7 @@ class Automatic:
         self.published_at = self.lost_at = None
         self.run = 0
         self.serial += 1
+        self._drop_faces()
         self.live = self.stamp = self.thumbnail = None
         self.anchors = frozenset()
         self.rest_origin = None
@@ -93,6 +100,76 @@ class Automatic:
         self.votes = self.failures = 0
         self.launched = self.retry = 0.
         self.reason = ""
+
+    def _drop_faces(self):
+        self.preview = self.preview_id = self.preview_uv = None
+        self.preview_misses = 0
+
+    def _consider_faces(self, pending, now):
+        if not self.open_faces or not pending.facets:
+            return False
+        if (len(pending.facets) != 1 or pending.continuity != self.continuity
+                or now-pending.submitted > 1.5):
+            self.stats["facets_expired"] += 1
+            return False
+        probe = pending.facets[0]
+        if len(probe.eye_keys) != 8:
+            self.stats["facets_unverified"] += 1
+            return False
+        # A worker can renew an observation, never bypass the confirmation
+        # interval. No inherited votes, boxes or visible results on renewal.
+        self._drop_faces()
+        self.preview, self.preview_id = probe, pending
+        if self.kernels is not None:
+            from .probe_backend import install
+            install(probe.lock.engine, self.kernels, self.stats)
+        self.stats["facets_nominated"] += 1
+        self.retry = now+1.5
+        return True
+
+    def _faces(self, stamp, frame, data):
+        job = self.preview_id
+        start = time.perf_counter()
+        try:
+            count = (stamp.number-job.stamp.number) & 0xffffffff
+            elapsed = (stamp.tick-job.stamp.tick) & 0xffffffffffffffff
+            need(job.serial == self.serial and
+                 job.stamp.session == stamp.session and stamp.crc not in job.crcs and
+                 cadence.interval(elapsed, count, self.rate) and
+                 not any(a == stamp.eyes[0] or b == stamp.eyes[1]
+                         for a, b in self.preview.eye_keys), "not_a_new_frame")
+            need(start-job.submitted <= 4., "preview_expired")
+            guard = self.preview.guard
+            outside = getattr(guard, "outside_changes", 0)
+            face = self.preview.challenge(data, frame)
+            self.stats["facets_outside_roi"] += getattr(guard, "outside_changes", 0)-outside
+            need(face["frame"] == measure.identity(frame) and
+                 time.perf_counter()-frame["seconds"] <= .20, "stale_result")
+            uv = np.asarray((face["left"], face["right"]))
+            need(uv.shape == (2, 6, 2) and np.isfinite(uv).all(), "invalid_facet")
+            old, self.preview_uv = self.preview_uv, uv
+            self.preview_misses = 0
+            if old is None or np.max(np.linalg.norm(uv-old, axis=2)) > 1.5:
+                self.stats["facets_pending"] += 1
+                return dict(state="checking", reason="confirming_facets")
+            self.stats["facet_frames"] += 1
+            return dict(state="facets", initial=job.stamp.number, facet=face)
+        except measure.NUMERIC as exc:
+            # No hold-last. Any veto clears all visible evidence. For one
+            # rejected exposure only, preserve the immutable *search* window
+            # to test two consecutive new exposures from scratch.
+            self.preview_uv = None
+            self.preview_misses += 1
+            reason = str(exc)[:72]
+            self.routes["facets_reject_"+reason] += 1
+            if self.preview_misses >= 2 or reason not in (
+                    "broad_motion", "motion_at_object", "missing_facet_witness",
+                    "lost_second_surface"):
+                self._drop_faces()
+                self.retry = 0.
+            return dict(state="waiting", reason=reason)
+        finally:
+            self.stages["facet_challenge"].append(1000.*(time.perf_counter()-start))
 
     def _advance(self, now):
         if not self.job:
@@ -121,7 +198,7 @@ class Automatic:
             if name.endswith("_ms"):
                 self.stages[name[:-3]].append(value)
             elif name in ("source", "review", "method", "scope", "walls_error", "floor_error",
-                          "compact_error"):
+                          "compact_error", "facets_error"):
                 self.routes[name+"_"+str(value)[:72]] += 1
         if pending.serial != self.serial or now-pending.submitted > 2.0 or stop.requested is not None:
             self.stats["orphaned"] += 1
@@ -130,6 +207,11 @@ class Automatic:
         if candidate is None:
             self.reason = reason
             self.stats["rejected_"+reason] += 1
+            if self._consider_faces(pending, now):
+                return
+            if self.preview:
+                self.retry = now+.6
+                return
             transient = reason in ("moved_surface", "broad_motion", "motion_at_object",
                                    "global_lighting_change", "discontinuity")
             if pending.trace.get("motion", 0.) > 1.:
@@ -141,6 +223,7 @@ class Automatic:
             else:
                 self.retry = now+(.08 if transient else .6)
             return
+        self._drop_faces()
         self.live, self.stamp, self.initial_ms = candidate, pending.stamp, ms
         if self.kernels is not None:
             # Only change the verified anchor owned by this session. Other
@@ -192,12 +275,15 @@ class Automatic:
             return
         self.thumbnail = image[::5, ::5].astype("i2")
         self.launched = now
-        self.pending = Nomination(self.serial, stamp, ring[0]["seconds"], now, crcs, {})
+        self.pending = Nomination(self.serial, stamp, ring[0]["seconds"], now, crcs, {},
+                                  continuity=self.continuity)
+        kwargs = dict(facet_slot=self.pending.facets) if self.open_faces else {}
         self.stages["accumulate"].append(1000.*stamp_time(ring))
         self.job = self.pool.submit(acquire.initialize, self.geom, ring, self.rays,
                                     trace=self.pending.trace, refinement=self.refinement,
                                     uprights=self.uprights, compact=self.compact,
-                                    temporal_guard=self.temporal_guard, checkpoint=self.pending.stop)
+                                    temporal_guard=self.temporal_guard, checkpoint=self.pending.stop,
+                                    **kwargs)
         self.stats["attempts"] += 1
 
     def _check(self, frame, meta, data, now):
@@ -209,7 +295,7 @@ class Automatic:
         need(cert["loc_ok"] and not cert["loc_error"], "unverified_locator")
         need(abs(cert["skew_lines"]) <= 1. and meta["dt"] == cert["skew_lines"], "unsynchronized")
         inspection = None
-        if self.kernels is not None and (self.live or self.job):
+        if self.kernels is not None and (self.live or self.job or self.preview):
             inspection = self.kernels.scan(frame, data)
             self.stats["fast_inputs" if inspection is not None else "portable_inputs"] += 1
         dark, dim, _, luma_l, luma_r = (inspection.signal if inspection is not None else
@@ -227,7 +313,7 @@ class Automatic:
         # certified frame. CRC32 over an unrelated packet cannot establish this.
         if inspection is not None:
             need(inspection.attached, "detached_measurement")
-        elif self.live or self.job:
+        elif self.live or self.job or self.preview:
             need(len(data) == len(measure.PLANES) and
                  all(isinstance(a, np.ndarray) and a.dtype == frame[k].dtype and
                      not a.flags.writeable and np.array_equal(a, frame[k])
@@ -243,6 +329,13 @@ class Automatic:
                 self.stats["new_segment"] += 1
             elif span != 1:
                 self.stats["gaps"] += 1
+                self.continuity += 1
+                if self.preview:
+                    # At most three missing IDs, identical generation and
+                    # valid hardware cadence. Keep only the immutable search
+                    # template. Never inherit a vote or an in-flight proposal.
+                    self.preview_uv = None
+                    self.stats["facets_recheck_gap"] += 1
                 self.votes = 0
                 self.geometry = None
                 self.rest_origin = None
@@ -291,6 +384,8 @@ class Automatic:
         self._advance(time.perf_counter())
         self._launch(ring, stamp, now, ring[-1]["left"])
         if not self.live:
+            if self.preview:
+                return self._faces(stamp, ring[-1], data)
             return dict(state="discovering" if self.job else "waiting", reason=self.reason)
         start = time.perf_counter()
         self.stats["challenged"] += 1
@@ -363,7 +458,7 @@ class Automatic:
                     initialize_ms=quantiles(tuple(self.warmup)), sides_range=quantiles(tuple(self.shapes)),
                     acquisition_window_to_publish_ms=quantiles(tuple(self.delay)), algorithm="registered_v19",
                     capture_class=self.rate, refinement=self.refinement, uprights=self.uprights,
-                    compact=self.compact, temporal_guard=self.temporal_guard,
+                    compact=self.compact, temporal_guard=self.temporal_guard, open_faces=self.open_faces,
                     states=dict(self.states), reasons=dict(self.reasons), routes=dict(self.routes),
                     stages_ms={k: quantiles(tuple(v)) for k, v in self.stages.copy().items()})
 
