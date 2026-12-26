@@ -64,7 +64,7 @@ def evaluate(name, anchor, raw, future, cam, rays):
         contact.append(len(take))
         return probe_strata.choose(x,y,take,ev,policy=name)
     eyes = flank.lightcurve(ev.eyes)
-    guard = flank.PreviewGuard(raw[-1],rays,box,zones) if zones is not None else None
+    guard = flank.PreviewGuard(raw[-1],rays,box,zones)
     try:
         if name=="baseline":
             engine=original

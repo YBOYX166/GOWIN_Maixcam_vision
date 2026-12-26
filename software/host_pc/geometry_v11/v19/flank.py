@@ -414,6 +414,12 @@ class TapCoverage:
 
 class PreviewGuard(Guard):
     def __init__(self, anchor, rays, proposal, zones):
+        # A quiet eight-frame burst has no cold exclusions. It still needs
+        # the raw-eye test on every later frame, including the first vote.
+        from ..quality.scoped_motion import Rays, Zones
+        need(isinstance(rays, Rays), "unverified_motion_grid")
+        if zones is None:
+            zones = Zones(0., 0., np.zeros((480, 640), dtype=bool))
         super().__init__(anchor, rays, proposal, zones)
         self.coverage = TapCoverage(rays) if self.packed is not None else None
         self.outside_changes = 0
@@ -459,5 +465,5 @@ def seed(ev, cam, frames, zones, rays, wall_cache, checkpoint, *, timing=None):
     _, box, engine = solve(ev, cam, frames, checkpoint=checkpoint, wall_cache=wall_cache,
                            zones=zones, timing=timing)
     checkpoint("facets_observed")
-    guard = PreviewGuard(frames[-1], rays, box, zones) if zones is not None else None
+    guard = PreviewGuard(frames[-1], rays, box, zones)
     return Probe(engine, lightcurve(ev.eyes), ev.observed[1], guard, cam)
