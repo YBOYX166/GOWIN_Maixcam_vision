@@ -63,16 +63,59 @@
  const why=k=>explain[k]||('当前证据不足'+(k?' · '+k:''));
  const headers={'X-OmniStereo':'studio-v11'};
  const ctrl=new Map();
+ // Anonymous counters for the direct /live reader. They are independent of
+ // the verified exposure and paint counters, and never contain frame data.
+ const transport={requests:0,headers:0,bodies:0,empty:0,resets:0,failed:0,
+   cancelled:0,headerTimeouts:0,bodyTimeouts:0,withdrawn:0,discarded:0,
+   maxHeaderMs:0,maxBodyMs:0};
+ // Stream.head can hold a long poll for 85 ms. A transfer can no longer
+ // qualify once its own duration reaches the existing withdrawal cutoff.
+ const liveReadLimit=Math.ceil(85+withdrawAt);
  async function request(path,opts={},timeout=3500,advance,reader){
-   const abort=new AbortController(),id=setTimeout(()=>abort.abort(),timeout);
+   const abort=new AbortController();
+   let phase='header',bodyStart=0,timedOut=false,retire=null;
+   const abortError=()=>new DOMException('暂停','AbortError');
+   const cancel=()=>{
+     if(reader)transport[phase==='header'?'headerTimeouts':'bodyTimeouts']++;
+     timedOut=true;
+     abort.abort();
+   };
+   let id=setTimeout(cancel,timeout);
    ctrl.set(abort,path);
-   if(reader)reader.cancel=()=>abort.abort();
+   // An aborted fetch / body stream may settle later. Unblock the one
+   // active read immediately and never decode a late body from that stream.
+   const revoked=reader?new Promise((_,reject)=>{
+     transport.requests++;
+     reader.cancel=()=>abort.abort();
+     retire=()=>{
+       if(!timedOut)transport.cancelled++;
+       if(phase==='header')transport.maxHeaderMs=Math.max(transport.maxHeaderMs,when()-reader.start);
+       if(phase==='body')transport.maxBodyMs=Math.max(transport.maxBodyMs,when()-bodyStart);
+       reject(abortError());
+     };
+     abort.signal.addEventListener('abort',retire,{once:true});
+   }):null;
+   const bound=promise=>revoked?Promise.race([promise,revoked]):promise;
    try{
-     const r=await fetch(path,{...opts,cache:'no-store',headers:{...headers,...opts.headers},signal:abort.signal});
+     const r=await bound(fetch(path,{...opts,cache:'no-store',headers:{...headers,...opts.headers},signal:abort.signal}));
+     const head=when();
+     if(reader){
+       if(abort.signal.aborted)throw abortError();
+       transport.headers++;
+       transport.maxHeaderMs=Math.max(transport.maxHeaderMs,head-reader.start);
+       phase='body';bodyStart=head;
+       clearTimeout(id);
+       id=setTimeout(cancel,Math.ceil(withdrawAt));
+     }
      if(!r.ok)throw Error('HTTP '+r.status);
-     if(r.status===204)return null;
-     if(!r.headers.get('content-type').includes('octet-stream'))return {m:await r.json()};
-     const head=when(),hint=reader?r.headers.get('X-OmniStereo-Frame'):null;
+     if(r.status===204){if(reader)transport.empty++;return null}
+     if(!r.headers.get('content-type').includes('octet-stream')){
+       const m=await bound(r.json());
+       if(reader&&abort.signal.aborted)throw abortError();
+       if(reader&&m?.live===false)transport.resets++;
+       return {m};
+     }
+     const hint=reader?.lead?r.headers.get('X-OmniStereo-Frame'):null;
      if(hint!==null){
        if(!/^[0-9a-f]{8}-[0-9a-f]{16}-[0-9a-f]{8}$/.test(hint)){
          verifyFailures++;abort.abort();throw Error('无效的预读标识');
@@ -81,7 +124,13 @@
        // This header never updates last, timing, pose, measurements or pixels.
        advance({live:true,key:hint},true);
      }
-     const bytes=await r.arrayBuffer(), ready=when();
+     const bytes=await bound(r.arrayBuffer()), ready=when();
+     if(reader){
+       if(abort.signal.aborted)throw abortError();
+       phase='verify';
+       transport.bodies++;
+       transport.maxBodyMs=Math.max(transport.maxBodyMs,ready-head);
+     }
      try{
        const packet=FramePacket.decode(bytes,advance);
        if(hint!==null&&(packet.m.key!==hint||packet.m.frame.epoch!==99||
@@ -93,7 +142,13 @@
        if(path.startsWith('/live?'))verifyFailures++;
        throw error;
      }
-   }finally{clearTimeout(id);ctrl.delete(abort);if(reader)reader.cancel=null}
+   }catch(error){
+     if(reader&&phase!=='verify'&&!abort.signal.aborted)transport.failed++;
+     throw error;
+   }finally{
+     clearTimeout(id);ctrl.delete(abort);
+     if(reader){reader.cancel=null;abort.signal.removeEventListener('abort',retire)}
+   }
  }
  const colors=[], gray=new Uint32Array(256);
  for(let j=0;j<256;j++)gray[j]=(255<<24)|(j<<16)|(j<<8)|j;
@@ -825,7 +880,7 @@
    const start=when(),owner=generation;
    // At most one successor. Never arm it until this response is accepted.
    if(threaded)return {after,start,owner,answer:offThread(after)};
-   const read={after,start,owner,armed};
+   const read={after,start,owner,armed,lead};
    // At most one speculative GET. No speculative packet is painted or
    // used by a tool until its complete CRC and XYZ checks have finished.
    const advance=prefetch?(m,fromHeader=false)=>{
@@ -835,7 +890,7 @@
        read.next=readOne(m.key,false);
      }
    }:undefined;
-   read.answer=request('/live?after='+encodeURIComponent(after)+(lead?'&lead=1':''),{},700,advance,lead?read:null)
+   read.answer=request('/live?after='+encodeURIComponent(after)+(lead?'&lead=1':''),{},liveReadLimit,advance,read)
      .then(packet=>{
        // A header-triggered successor can observe the reset before the
        // preceding image body arrives. Retire that body even on first load.
@@ -849,7 +904,7 @@
    if(!currentLive()||observedAt==null)return;
    const left=withdrawAt-age();
    if(left>0)expiryTimer=setTimeout(expire,left);
-   else offline(true);
+   else{transport.withdrawn++;offline(true)}
  }
  async function tick(pending){
    if(!currentLive())return setTimeout(tick,120);
@@ -888,7 +943,7 @@
        // HTTP 204 long-poll timeout has no packet and retains the age gate.
        offline(true);
        interval=12;
-     }
+     }else if(packet?.m.live)transport.discarded++;
    }catch(e){if(e.name!=='AbortError')interval=85}
    finally{
      // A successor of a bad, expired or invalidated frame must never be
@@ -1499,7 +1554,7 @@
  };
  // The diagnostic probe exposes counts and identifiers, never an unbounded frame history.
  window.studioStatus=()=>({archive,snapshot,frozen,seen,accepted,rendered,lastFPS,mode:Space.mode(),
-   threaded,verifyFailures,prefetch,lead,headerReads,lastFrameTimes,
+   threaded,verifyFailures,prefetch,lead,headerReads,lastFrameTimes,transport:{...transport},
    id:shown?.m.frame?.id,crc:shown?.m.frame?.crc,epoch:shown?.m.frame?.epoch,
    chipSupport:shown?.xyz?.supported,chipFilter:!$('chipFilter').hidden?$('chipAxes').checked:undefined,
    poorLight:shown?.poorLight,hasMetric:!!shown?.xyz?.surface&&!shown?.poorLight,metricSource:shown?.m.surface?.source,metricRim:shown?.m.surface?.rim?.edge,

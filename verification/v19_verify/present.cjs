@@ -239,6 +239,16 @@ function describe(trace) {
         out.draws=current.rendered-first.rendered;
         out.headerReads=current.headerReads-first.headerReads;
         out.errors=current.verifyFailures-first.verifyFailures;
+        // Diagnostic-only snapshots. Never manufacture exposures from HTTP
+        // requests, speculative headers, timeouts, or a retired response.
+        if(first.transport&&current.transport){
+          const names=['requests','headers','bodies','empty','resets','failed',
+            'cancelled','headerTimeouts','bodyTimeouts','withdrawn','discarded',
+            'maxHeaderMs','maxBodyMs'];
+          const pick=t=>Object.fromEntries(names.filter(n=>Number.isFinite(t[n]))
+            .map(n=>[n,t[n]]));
+          out.transport={begin:pick(first.transport),end:pick(current.transport)};
+        }
         out.after=await sync();
         return out;
       },[seconds*1000,view,standalone,image,scene]);
