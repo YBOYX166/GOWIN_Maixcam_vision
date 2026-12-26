@@ -164,9 +164,13 @@ class Stream:
             from .rect_quality import Watch
             self.optical = Watch()
         self.rates = Rates(cadence.speed(geom))
+        self.handoff = None
         if split_surface:
             from .side_lane import SideLane
-            self.side = SideLane(self.tracker, self.marker)
+            self.side = SideLane(self.tracker, self.marker, adaptive=self.rates.kind == 42)
+            if self.rates.kind == 42:
+                from .handoff import Handoff
+                self.handoff = Handoff()
         self.stop = threading.Event()
         self.worker = threading.Thread(target=self.run, name="panel", daemon=True)
         self.ready = threading.Condition()
@@ -176,6 +180,8 @@ class Stream:
 
     def publish(self, value):
         with self.ready:
+            if self.handoff:
+                self.handoff.publish(self.output, value)
             self.output = value
             self.ready.notify_all()
 
@@ -288,12 +294,21 @@ class Stream:
                 if remaining <= 0.:
                     break
                 self.ready.wait(remaining)
-            item = self.output
+            item = latest = self.output
+            if self.handoff and with_points:
+                item = self.handoff.choose(latest, after, time.perf_counter())
         if not item or self.rx.closed or self.fault:
             return dict(live=False, origin="hardware", fault=bool(self.fault)), None
         gen, f, meta = item
         now = time.perf_counter()
         cur, ring, _, _ = self.rx.read(now)
+        if item is not latest and (not ring or d.tag(ring[-1]) != latest[2]["key"]
+                                   or now-f["seconds"] >= self.handoff.max_age):
+            # Another exposure arrived during the handoff. Prefer the most
+            # recent analysed information. Never add a new period of delay.
+            gen, f, meta = latest
+            with self.ready:
+                self.handoff.counts["superseded"] += 1
         if gen != cur or not ring or now-f["seconds"] >= .25:
             return dict(live=False, origin="hardware", fault=False), None
         if meta["key"] == after:

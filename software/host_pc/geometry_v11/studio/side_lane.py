@@ -19,12 +19,14 @@ class SideLane:
     # metadata, copies and the always-on registered geometry update.
     budget_s = .012
 
-    def __init__(self, tracker, marker):
+    def __init__(self, tracker, marker, *, adaptive=False):
         self.tracker, self.marker = tracker, marker
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="current-surface")
         self.job = None
         self.seq = 0
         self.token = self.applied = 0
+        self.adaptive = adaptive
+        self.last_signal = None
         self.counts = Counter()
         self.sources = Counter()
         self.waits = deque(maxlen=18000)
@@ -35,6 +37,7 @@ class SideLane:
         # Only the single worker writes tracker and marker state. Invalidate
         # immediately and reset them on the next use, even after a quick resume.
         self.token += 1
+        self.last_signal = None
 
     def _observe(self, tag, f, meta, data):
         token, _, stamp = tag
@@ -55,6 +58,11 @@ class SideLane:
         tag, outcome, surface, ms = job.result()
         self.elapsed.append(ms)
         self.counts["completed"] += 1
+        if (self.adaptive and tag[0] == self.token
+                and (outcome.get("stable") or surface.get("available"))):
+            # A late positive may only request a time budget for an upcoming
+            # independent exposure. No position, measurement or image is kept.
+            self.last_signal = tag[2]
         if expected is None:
             self.counts["discarded"] += 1
             self.counts["discarded_face"] += int(bool(outcome.get("stable")))
@@ -113,7 +121,15 @@ class SideLane:
                     need(self.job is not None, "missing_surface_ticket")
                     remaining = started+self.budget_s-perf_counter()
                     if not self.job.done() and remaining > 0.:
-                        wait((self.job,), timeout=remaining)
+                        # Keep searching while the main geometry work runs.
+                        # Reserve the remainder only for a recently observed
+                        # surface in this camera generation (at most 10 frames).
+                        gap = survey.intervals(request[2], self.last_signal)
+                        if not self.adaptive or (gap is not None and gap <= 10):
+                            self.counts["waited"] += 1
+                            wait((self.job,), timeout=remaining)
+                        else:
+                            self.counts["overlap_only"] += 1
                     if not self.job.done():
                         request = "surface_deadline"
             if isinstance(request, str):
@@ -146,6 +162,6 @@ class SideLane:
 
     def report(self):
         from .stream import quantiles
-        return dict(budget_ms=self.budget_s*1000., counts=dict(self.counts),
+        return dict(budget_ms=self.budget_s*1000., adaptive=self.adaptive, counts=dict(self.counts),
                     committed=dict(self.sources), worker_ms=quantiles(tuple(self.elapsed)),
                     join_ms=quantiles(tuple(self.waits)))

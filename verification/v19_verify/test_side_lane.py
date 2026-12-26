@@ -149,6 +149,28 @@ class TestLane(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "mutable_survey"):
             self.send(message(37))
 
+    def test_hot_hint_changes_wait_only(self):
+        self.lane.adaptive = True
+        for n in (11, 12, 23, 24):
+            self.tracker.release.clear()
+            self.tracker.entered.clear()
+            m = dict(message(n, generation=(4 if n == 24 else 3)), capture_class=42)
+            req = self.send(m)
+            self.assertTrue(self.tracker.entered.wait(2))
+            with patch.object(side_lane, "wait") as wait:
+                out, pos = self.lane.finish(req, self.f, m, self.data, perf_counter())
+            self.assertEqual(wait.called, n == 12)
+            self.assertEqual(out["reason"], "surface_deadline")
+            self.assertFalse(pos["available"])
+            self.tracker.release.set()
+            self.lane.job.result(2)
+        self.lane.reset()
+        self.assertIsNone(self.lane.last_signal)
+        self.lane.close()
+        self.assertIsNone(self.lane.last_signal)
+        self.assertEqual(self.lane.counts["overlap_only"], 3)
+        self.assertEqual(self.lane.counts["discarded_position"], 4)
+
 
 if __name__ == "__main__":
     unittest.main()

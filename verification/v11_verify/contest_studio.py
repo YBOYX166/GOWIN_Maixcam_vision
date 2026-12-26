@@ -177,6 +177,7 @@ def serve(port=18615, seconds=0, review=False, history=True, reader="direct", sh
             solids=pipe.auto.report(), optical=dict(pipe.optical.stats), motion=trial.reports(),
             surface=pipe.marker.report() if pipe.marker else None,
             surface_lane=pipe.side.report() if pipe.side else None,
+            handoff=dict(pipe.handoff.counts) if pipe.handoff else None,
             failure=receiver.failure or pipe.fault, observations=dict(desk.counts),
             stored_images=False, accuracy_verified=False, chart=pipe.chart, prefer_reader=prefer_reader,
             profile=profiler.report() if profiler else None, trace=digest))
