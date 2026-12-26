@@ -126,8 +126,11 @@ def serve(port=18615, seconds=0, review=False, history=True, reader="direct", sh
                     if fast_track.connect() is not None:
                         extra.extend((fast_track.MODULE, fast_track.STAMP))
                     if split_surface and geom.wire.epoch == 99 and geom.capture_class == 42:
-                        from geometry_v11.v19 import change_kernel, pose_kernel
-                        for backend in (pose_kernel, change_kernel):
+                        from geometry_v11.v19 import change_kernel, cold_extra, pose_kernel, tracked_kernel
+                        extra.append(tracked_kernel.SOURCE)
+                        if tracked_kernel.library() is not None:
+                            extra.extend((tracked_kernel.MODULE, tracked_kernel.STAMP))
+                        for backend in (pose_kernel, change_kernel, cold_extra):
                             if backend.SOURCE.is_file():
                                 extra.append(backend.SOURCE)
                             if backend.connect() is not None:

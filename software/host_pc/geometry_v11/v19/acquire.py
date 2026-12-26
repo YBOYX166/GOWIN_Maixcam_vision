@@ -82,13 +82,22 @@ def cold(frames, cam, *, rays=None, trace=None, uprights=False, compact=False,
          f.shape == (480, 640) for f in frames), "read_only_burst")
     trace = {} if trace is None else trace
     before = perf_counter()
-    moving = burst.check([(f["raw_left"].copy(), f["raw_right"].copy()) for f in frames])
+    # Only the opt-in E99 split lane has an audited packed motion kernel.
+    # Keep the original offline, replay and single-lane call graph untouched.
+    scan = None
+    if facet_slot is not None:
+        from . import cold_extra
+        scan = cold_extra.motion(frames)
+        moving = scan.score
+        trace["motion_backend"] = scan.backend
+    else:
+        moving = burst.check([(f["raw_left"].copy(), f["raw_right"].copy()) for f in frames])
     zones = None
     trace["motion"] = float(moving)
     checkpoint("motion")
     if moving > 1.:
         need(rays is not None, "moved_surface")
-        zones = scoped_motion.inspect(frames, rays)
+        zones = scan.inspect(rays) if scan is not None else scoped_motion.inspect(frames, rays)
         trace["zones"] = zones.trace()
         ev = zones.evidence(frames)
     else:

@@ -250,7 +250,7 @@ class Automatic:
             if name.endswith("_ms"):
                 self.stages[name[:-3]].append(value)
             elif name in ("source", "review", "method", "scope", "walls_error", "floor_error",
-                          "compact_error", "facets_error"):
+                          "compact_error", "facets_error", "motion_backend"):
                 self.routes[name+"_"+str(value)[:72]] += 1
         if pending.serial != self.serial or now-pending.submitted > 2.0 or stop.requested is not None:
             self.stats["orphaned"] += 1
