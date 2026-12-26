@@ -33,7 +33,7 @@ class ClientError(RuntimeError):
 def owned_client(child):
     """Scope the kill-on-close limit to one blocked, self-created Node child."""
     if os.name != "nt":  # Offline synthetic tests don't need Win32.
-        yield
+        yield lambda deadline: time.monotonic() <= deadline
         return
     size, u32 = ct.c_size_t, ct.c_uint32
 
@@ -43,6 +43,10 @@ def owned_client(child):
 
     class Extended(ct.Structure):
         _fields_ = [("basic",Basic),("io",ct.c_uint64*6),("memory",size*4)]
+
+    class Accounting(ct.Structure):
+        _fields_ = [("times",ct.c_int64*4),("page_faults",u32),("total",u32),
+                    ("active",u32),("limited",u32)]
 
     win = ct.WinDLL("kernel32",use_last_error=True)
     win.CreateJobObjectW.restype = ct.c_void_p
@@ -56,7 +60,19 @@ def owned_client(child):
         if not win.SetInformationJobObject(handle,9,ct.byref(limits),ct.sizeof(limits)) or not (
                 win.AssignProcessToJobObject(handle,ct.c_void_p(int(child._handle)))):
             raise ct.WinError(ct.get_last_error())
-        yield
+        def drained(deadline):
+            # Query only this anonymous job. Closing the last handle can
+            # terminate descendants, so establish quiescence *before* close.
+            end = min(deadline,time.monotonic()+2.)
+            counts = Accounting()
+            while time.monotonic() < end:
+                if not win.QueryInformationJobObject(handle,1,ct.byref(counts),ct.sizeof(counts),None):
+                    raise ct.WinError(ct.get_last_error())
+                if counts.active == 0:
+                    return counts.total >= 1 and counts.limited == 0
+                time.sleep(.02)
+            return False
+        yield drained
     finally:
         if not win.CloseHandle(handle):
             raise ct.WinError(ct.get_last_error())
@@ -72,10 +88,13 @@ def supervise(command, maximum, flags):
         try:
             child = sp.Popen(command,cwd=ROOT,stdin=sp.PIPE,stdout=output,stderr=sp.DEVNULL,
                              env=dict(os.environ,PG200_CLIENT_GATE="1"),creationflags=flags)
-            with owned_client(child):
+            with owned_client(child) as drained:
+                deadline = time.monotonic()+maximum
                 with child.stdin:
                     child.stdin.write(b"GO\n")
                 code = child.wait(timeout=maximum)
+                if code == 0 and not drained(deadline):
+                    issue = "client_descendants"
         except sp.TimeoutExpired:
             issue = "client_timeout"
         except (OSError,ValueError,AttributeError):
@@ -94,6 +113,7 @@ def supervise(command, maximum, flags):
 
 
 STEPS = {"start","launched","connected","first","measuring","finished","captured",
+         "disconnected","exited","drained","abnormal",
          "closing","detached","closed","pageblocked","browserblocked","pagefailed","browserfailed"}
 
 
@@ -103,10 +123,19 @@ def check_client(code, issue, output, seconds, views, worker, pipeline, lead):
     names = [k for k,_ in steps]
     audit = dict(client_steps=steps,returncode=code,requested_seconds=seconds,
                  views=views,worker=worker,pipeline=pipeline,lead=lead)
-    if issue=="client_timeout" or code==74:
-        issue = {"closing":"page_close_timeout","pageblocked":"page_close_timeout",
-                 "detached":"browser_close_timeout","browserblocked":"browser_close_timeout",
-                 "closed":"client_exit_timeout"}.get(names[-1] if names else "", "client_timeout")
+    if "abnormal" in names and not issue:
+        issue = "abnormal_edge_exit"
+    if issue=="client_timeout" or (code==74 and not issue):
+        if "closed" in names:
+            issue = "client_exit_timeout"
+        elif "detached" in names:
+            issue = next((failure for step,failure in (
+                ("disconnected","browser_close_timeout"),("exited","edge_exit_timeout"),
+                ("drained","pipe_drain_timeout")) if step not in names),"browser_cleanup_timeout")
+        elif "closing" in names:
+            issue = "page_close_timeout"
+        else:
+            issue = "client_timeout"
     if not issue and code != 0:
         issue = next((k+"_close_failed" for k in ("page","browser") if k+"failed" in names),
                      "client_rejected")
@@ -118,10 +147,16 @@ def check_client(code, issue, output, seconds, views, worker, pipeline, lead):
     if issue:
         return dict(audit,reason=issue),None
     try:
+        ticks = dict(steps)
         require(len(records)==1 and output.splitlines()[-1]==browser
                 and names[:3]==["start","launched","connected"]
-                and names[-4:]==["captured","closing","detached","closed"]
-                and [k for k in names[3:-4] if k!="first"]==["measuring","finished"]*len(views)
+                and names[-7:-4]==["captured","closing","detached"] and names[-1]=="closed"
+                and sorted(names[-4:-1])==["disconnected","drained","exited"]
+                and names.index("exited") < names.index("drained")
+                and ticks["detached"]-ticks["closing"]<=8000
+                and ticks["disconnected"]-ticks["detached"]<=8000
+                and ticks["closed"]-ticks["detached"]<=20000
+                and [k for k in names[3:-7] if k!="first"]==["measuring","finished"]*len(views)
                 and all(a[1]<=b[1] for a,b in zip(steps,steps[1:])), "client lifecycle")
         draft = OUT/name
         require(draft.resolve(strict=True)==draft,"redirected capture")
@@ -139,6 +174,9 @@ def check_client(code, issue, output, seconds, views, worker, pipeline, lead):
                     and math.isfinite(v["elapsed"]) and v["elapsed"]>=v["duration"]
                     and len(v["before"])==len(v["after"])==8 and v["before"][-1][1]<=v["start"]
                     and v["after"][0][0]>=v["start"]+v["duration"], "incomplete window")
+        result["shutdown"] = dict(page_ms=ticks["detached"]-ticks["closing"],
+            edge_exit_code=0,win_job_empty=True if os.name=="nt" else None,
+            **{k+"_ms":ticks[k]-ticks["detached"] for k in ("disconnected","exited","drained","closed")})
         payload = json.dumps(result,allow_nan=False,separators=(",",":")).encode("ascii")
     except (ValueError,TypeError,KeyError,IndexError,OSError,OverflowError):
         return dict(audit,reason="invalid_client_report"),None

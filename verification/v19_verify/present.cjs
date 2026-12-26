@@ -3,6 +3,7 @@
 'use strict';
 const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
+const { channel } = require('node:diagnostics_channel');
 const fs = require('node:fs'), path = require('node:path');
 const port = Number(process.argv[2]), seconds = Number(process.argv[3]);
 const args = process.argv.slice(4);
@@ -63,26 +64,67 @@ function describe(trace) {
   }
   const entered=performance.now();
   const step=name=>console.log('client-step',name,Math.round(performance.now()-entered));
+  // A disconnected CDP transport does not imply that the OS process exited,
+  // the child pipes drained or the temporary Playwright profile was removed.
+  // Observe only direct children spawned by this Node during this launch.
+  const children=channel('child_process');
+  let roots=0, closingAt=null, disconnected=false, exited=false, drained=false;
+  function watch({process:p}){
+    p.once('spawn',()=>{
+      if(!/(?:^|[\\/])msedge\.exe$/i.test(p.spawnfile)||
+         !p.spawnargs.includes('--remote-debugging-pipe'))return;
+      roots++;
+      p.once('exit',(code,signal)=>{
+        exited=closingAt!==null&&code===0&&signal===null&&!p.killed;
+        step(exited?'exited':'abnormal');
+      });
+      p.once('close',(code,signal)=>{
+        drained=exited&&code===0&&signal===null&&!p.killed;
+        step(drained?'drained':'abnormal');
+      });
+    });
+  }
   async function close(kind,action){
+    const start=performance.now(), browser=kind==='browser';
+    if(browser)closingAt=start;
     let blocked=false;
-    const timer=setTimeout(()=>{
+    const block=()=>{
+      if(blocked)return;
       blocked=true;step(kind+'blocked');
       // Only the supervised client may exit early. The owning job reaps
       // its browser tree. Direct CLI callers still await Playwright.
       if(managed)process.exit(74);
-    },8000);
-    try{await action();assert(!blocked)}
+    };
+    const timer=setTimeout(()=>{if(!browser||!disconnected)block()},8000);
+    // Keep the transport timeout separate from bounded native cleanup.
+    // Fail well before the driver's 30 s force-kill fallback.
+    const cleanup=browser?setTimeout(block,20000):null;
+    try{
+      await action();
+      if(performance.now()-start>(browser?20000:8000))block();
+      assert(!blocked);
+      if(browser)assert(roots===1&&disconnected&&exited&&drained);
+    }
     catch(error){step(kind+'failed');throw error}
-    finally{clearTimeout(timer)}
+    finally{clearTimeout(timer);clearTimeout(cleanup)}
   }
   step('start');
   const { chromium } = require('playwright');
-  const browser=await chromium.launch({channel:'msedge',headless:true,
-    args:['--disable-background-networking','--disable-component-update','--no-first-run',
-          '--disable-background-mode','--no-default-browser-check']});
+  let browser;
+  children.subscribe(watch);
+  try{
+    browser=await chromium.launch({channel:'msedge',headless:true,
+      args:['--disable-background-networking','--disable-component-update','--no-first-run',
+            '--disable-background-mode','--no-default-browser-check']});
+  }finally{children.unsubscribe(watch)}
+  browser.once('disconnected',()=>{
+    disconnected=closingAt!==null&&performance.now()-closingAt<=8000;
+    step(disconnected?'disconnected':'abnormal');
+  });
   const report={mode:'isolated-headless-animation-frame',images:false,views:[],scriptErrors:0};
   let page;
   try{
+    assert.equal(roots,1,'unobserved browser process');
     page=await browser.newPage({viewport:{width:1536,height:900},deviceScaleFactor:1,locale:'zh-CN'});
     step('launched');
     page.on('pageerror',()=>{report.scriptErrors++});

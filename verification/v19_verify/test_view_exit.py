@@ -1,9 +1,10 @@
-"""Offline client lifecycle checks. No station, browser, NIC, UART or image."""
+"""Mock lifecycle checks. PG200_EXIT_SMOKE=1 adds an isolated blank Edge tab."""
 import json
 import io
 from contextlib import redirect_stdout
 from hashlib import sha256
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess as sp
@@ -39,13 +40,20 @@ class Shutdown(unittest.TestCase):
         audit,capture = self.mock("ok")
         self.assertIsNotNone(capture,audit)
         name,payload = capture
-        self.assertEqual(json.loads(payload)["views"][0]["trace"]["duration"],12000)
+        result=json.loads(payload)
+        self.assertEqual(result["views"][0]["trace"]["duration"],12000)
+        self.assertEqual(result["shutdown"]["edge_exit_code"],0)
         self.assertEqual(len(list(self.out.glob("browser_*.json"))),0)
         for args in ((13,*CONFIG[1:]),(12,["depth-xyz","xyz"],*CONFIG[2:]),(*CONFIG[:-1],False)):
             self.assertIsNone(viewer.check_client(*self.raw,*args)[1])
         self.assertIsNone(viewer.check_client(0,"client_timeout",self.raw[2],*CONFIG)[1])
         self.assertIsNone(viewer.check_client(1,None,self.raw[2],*CONFIG)[1])
         self.assertIsNone(viewer.check_client(0,None,self.raw[2].replace("closed",""),*CONFIG)[1])
+        for event in ("exited","drained","disconnected","closed"):
+            self.assertIsNone(viewer.check_client(0,None,self.raw[2].replace(event,""),*CONFIG)[1])
+        for event in ("detached","disconnected","closed"):
+            late = re.sub("client-step "+event+r" \d+","client-step "+event+" 100000",self.raw[2])
+            self.assertIsNone(viewer.check_client(0,None,late,*CONFIG)[1])
         draft = self.out/audit["diagnostic"]
         data = json.loads(draft.read_bytes())
         data["report"]["views"][0]["trace"]["after"][0][0] -= 100.
@@ -57,6 +65,8 @@ class Shutdown(unittest.TestCase):
 
     def test_failure_after_capture(self):
         for mode,reason in (("page","page_close_timeout"),("browser","browser_close_timeout"),
+                            ("exitwait","edge_exit_timeout"),("drainwait","pipe_drain_timeout"),
+                            ("cleanupwait","browser_cleanup_timeout"),
                             ("rejected","browser_close_failed"),("deadline","browser_close_timeout")):
             with self.subTest(mode=mode):
                 audit,capture = self.mock(mode,1.5 if mode=="deadline" else 6)
@@ -66,6 +76,30 @@ class Shutdown(unittest.TestCase):
                 self.assertFalse(data["qualified"] or data["images"])
                 self.assertEqual(data["report"]["views"][0]["trace"]["ids"],[50,51])
                 self.assertEqual(len(list(self.out.glob("browser_*.json"))),0)
+
+    def test_abnormal(self):
+        for mode in ("killed","nonzero","signal","premature","missing"):
+            with self.subTest(mode=mode):
+                audit,capture = self.mock(mode)
+                self.assertIsNone(capture)
+                self.assertNotEqual(audit["returncode"],0)
+                self.assertEqual(audit["reason"],"browser_close_failed" if mode=="missing"
+                                 else "abnormal_edge_exit")
+
+    def test_slow_natural_exit(self):
+        audit,capture = self.mock("slow")
+        self.assertIsNotNone(capture,audit)
+        ticks = dict(audit["client_steps"])
+        self.assertGreater(ticks["exited"]-ticks["disconnected"],30)
+
+    @unittest.skipUnless(os.environ.get("PG200_EXIT_SMOKE")=="1" and os.name=="nt",
+                         "opt-in Windows headless Edge lifecycle only")
+    def test_blank_edge(self):
+        audit,capture = self.mock("edge",maximum=54)
+        self.assertIsNotNone(capture,audit)
+        details=json.loads(capture[1])["shutdown"]
+        self.assertTrue(details["win_job_empty"])
+        print("about:blank shutdown",details,flush=True)
 
     def test_partial(self):
         for mode in ("short","early"):
@@ -146,7 +180,7 @@ class Shutdown(unittest.TestCase):
                  "print(proc.stdout.readline().decode().strip(),flush=True)")
         args = [sys.executable,"-I","-S","-c",owner,code,str(lock)]
         rc,issue,stdout = viewer.supervise(args,5,FLAGS)
-        self.assertEqual((rc,issue,stdout.strip()),(0,None,"ready"))
+        self.assertEqual((rc,issue,stdout.strip()),(0,"client_descendants","ready"))
         self.assertTrue(lock.exists())
         end = time.monotonic()+2.
         while True:
