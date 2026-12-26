@@ -45,6 +45,36 @@ python -s -B -X utf8 verification/v19_verify/test_background_strip_study.py -v
 python -s -B -X utf8 verification/v19_verify/corner_bundle_live.py proof19_本机编号 --count 8
 ```
 
+## 地面交线、有限箱面和双目纹理转移
+
+[开发预测](../verification/v19_verify/finite_compare.py)只看八帧和标定。三种新方法从同一个未经精修的初始观测起步，不能用 `refine` 补答。保存预测和依赖摘要后，另起进程[评分](../verification/v19_verify/finite_score.py)。没有打开盲测集。各列分母包含拒测，早期组没有精确中心距离。
+
+| 方法 | 尺量组出数 / 三边通过 / 五项通过，分母 10 | 早期组出数 / 三边通过，分母 11 | 空地误报，分母 6 |
+|---|---|---|---|
+| 原方法 refine | 10 / 5 / 2 | 9 / 4 | 0 |
+| [地面与墙面交线](../verification/v19_verify/floor_rim_study.py) | 0 / 0 / 0 | 0 / 0 | 0 |
+| [有限面射线](../verification/v19_verify/solid_ray_study.py) | 1 / 0 / 0 | 1 / 0 | 0 |
+| [加左右纹理转移](../verification/v19_verify/solid_ray_geometry.py) | 0 / 0 / 0 | 1 / 0 | 0 |
+
+地面交线方案在 27 组里有 8 组上游拒测，6 组未通过独立地面核验，10 组缺少两侧支撑，2 组顶面不可见，1 组墙面覆盖不足。有限面方案沿[物理投影线](../verification/v19_verify/solid_ray_profile.py)枚举候选，用真实射线检查各可见面的支持范围。只有已测地面和两面证据齐全时才允许从双面分支发起闭合试验。合成箱体能通过，但三种新方法在真机开发数据中均未增加三边通过数。保留实验，不接入默认测量。
+
+05:14 的[独立实板诊断](../verification/v19_verify/finite_live.py)只跟踪六个可见角点。10 组中 4 组初始边界不明确，4 组原生内部测点不足，2 组所有外沿假设均受反证。能检查的 6 组各分两半，12 个半窗的短面投影宽度左右中位约 16.5 / 20.9 px，对照宽面约 283 / 272 px。两条底边都有强对比，宽面外侧竖边在两眼的对比中位数都只有约 0.3 个灰度级，未取得双目边缘配对。短面外侧竖边的配对比例约 11.5%。这能解释为何能跟随主面，仍无法独立确认纵深。对比度统计只适用于这次摆位。没有拿聊天里出现过的尺寸填入模型，也没有把数值诊断当成闭合测量。
+
+| 本机数值记录 | SHA-256 |
+|---|---|
+| `finite_predictions_20261227_051923_151487.json` | `f0b0d0f27b5b369ec95dc1a9d12fe5460494bd04def1a3ae3ed11a428a200fba` |
+| `finite_scores_20261227_051925_467868.json` | `e2d10880b1d6bab93130f57937d5e7645cb05939763ea73b040c7def013fee25` |
+| `finite_live_20261227_051444_775779.json` | `37c240d92422510a4227b3a9654ae9a45b5eef5e1dc0b2761321dbbd4eb31576` |
+
+```powershell
+$v = 'verification/v19_verify'
+python -s -B -X utf8 "$v/test_floor_rim_study.py" -v
+python -s -B -X utf8 "$v/test_solid_ray_study.py" -v
+python -s -B -X utf8 "$v/finite_compare.py"
+python -s -B -X utf8 "$v/finite_score.py" finite_predictions_本次编号.json
+python -s -B -X utf8 "$v/finite_live.py" proof19_本机编号 --count 10
+```
+
 ## 复现
 
 前五个脚本是合成单测，合计 55 项通过。开发比较需要本机已核验的离线数据和光学库。后两行用上一步打印的文件名及本机有效的实板凭证，最后一行独占接收端。新版代码不得套用旧摘要。
