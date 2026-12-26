@@ -59,6 +59,35 @@ class Trials(unittest.TestCase):
         with self.assertRaises(ValueError):
             emit(9)
 
+    def test_real_interruption_cannot_score(self):
+        for second in (False, True):
+            c, emit=settle(2)
+            emit(8,None)
+            emit(9,None)
+            if second:
+                emit(10,"checking")
+            c.record(1,11,11/42,11/42+.001,"waiting")
+            result=c.scores()
+            self.assertTrue(result["finished"])
+            self.assertEqual(result["summary"]["facets2"]["receiver_restarts"],1)
+            row,=result["trials"]
+            self.assertEqual(row["generation_interrupted_at"],11)
+            self.assertFalse(row["recovered"] or row["isolated"])
+            self.assertNotIn("recovery_ms",row)
+        c,_=settle(1)
+        with self.assertRaises(ValueError):
+            c.record(1,10,10/42,10/42+.001,"facets")
+
+    def test_prescribed_spacing(self):
+        c=Campaign(1,(5,),spacing=84)
+        for j in range(83):
+            c.record(0,j,j/42,j/42+.006,"facets")
+        self.assertFalse(c.events)
+        c.record(0,83,83/42,83/42+.006,"facets")
+        self.assertEqual(c.hidden,set(range(84,89)))
+        with self.assertRaises(ValueError):
+            Campaign(1,spacing=5)
+
     def test_no_invented_loss(self):
         class Source:
             def read(self,now):

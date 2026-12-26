@@ -59,8 +59,10 @@ def marker(solid, frame):
 
 
 class Campaign:
-    def __init__(self, repeats, sizes=SIZES):
+    def __init__(self, repeats, sizes=SIZES, spacing=8):
         require(1 <= repeats <= 10 and sizes and all(k in SIZES for k in sizes), "loss plan")
+        require(type(spacing) is int and 8 <= spacing <= 126, "spacing")
+        self.spacing = spacing
         self.plan = tuple(sizes)*repeats
         self.hidden = set()
         self.received = {}
@@ -89,10 +91,19 @@ class Campaign:
         require(i not in self.hidden, "intended loss reached solver")
         self.stats[state] += 1
         stable = state in ("live", "facets")
+        if self.active is not None and self.active["generation"] != gen:
+            # A real decoder/relay restart invalidates the controlled loss.
+            # Charge the attempt to the denominator, never carry a vote or
+            # silently retry until it succeeds.
+            require(not stable, "published on first frame of new generation")
+            self.active.update(interrupted=i)
+            self.active = None
+            self.count = 0
+            if len(self.events) == len(self.plan):
+                self.finished.set()
         if self.active is not None:
             row = self.active
-            require(row["generation"] == gen and
-                    row["size"]+1 <= (i-row["before"]) & MASK < (1<<31), "invalid restart")
+            require(row["size"]+1 <= (i-row["before"]) & MASK < (1<<31), "invalid restart")
             if not row["samples"]:
                 row.update(first=i, first_rx=received, first_state=state)
                 require(not stable, "one-vote or stale release")
@@ -114,7 +125,7 @@ class Campaign:
         else:
             self.count += 1
         self.last, self.tier = i, (gen,state)
-        if self.count >= 8:
+        if self.count >= self.spacing:
             size = self.plan[len(self.events)]
             self.hidden.update((i+n+1)&MASK for n in range(size))
             self.active = dict(kind=state, generation=gen, size=size, before=i,
@@ -128,10 +139,12 @@ class Campaign:
         for x in self.events:
             report = {k:x[k] for k in ("before","kind","size","samples","states")}
             report.update(recovered="done" in x, isolated=False)
+            if "interrupted" in x:
+                report["generation_interrupted_at"] = x["interrupted"]
             if "first" in x:
                 a, n = x["before"], x["size"]
                 first = x["first"]
-                ok = (first-a)&MASK == n+1
+                ok = (first-a)&MASK == n+1 and "interrupted" not in x
                 cover = [(a+j)&MASK for j in range(n+2)]
                 ok = ok and all(i in self.received for i in cover)
                 if ok:
@@ -151,6 +164,7 @@ class Campaign:
             delays = [r["recovery_ms"] for r in cases if r["recovered"]]
             good = [r["recovery_ms"] for r in cases if r["isolated"] and r["recovered"]]
             return dict(attempted=len(cases), recovered=len(delays),
+                        receiver_restarts=sum("generation_interrupted_at" in r for r in cases),
                         isolated=sum(r["isolated"] for r in cases),
                         isolated_recovered=len(good),
                         within_100ms=sum(t<=100. for t in delays),
@@ -160,13 +174,13 @@ class Campaign:
 
         by_type = {kind+str(n):summary([r for r in rows if r["kind"]==kind and r["size"]==n])
                    for kind,n in sorted({(r["kind"],r["size"]) for r in rows})}
-        return dict(planned=list(self.plan), finished=self.finished.is_set(),
+        return dict(planned=list(self.plan), spacing=self.spacing, finished=self.finished.is_set(),
                     received=len(self.received), states=dict(self.stats), masked=len(self.hidden),
                     actually_received=len(self.hidden.intersection(self.received)),
                     summary=by_type, trials=rows)
 
 
-def exercise(proof, repeats, limit):
+def exercise(proof, repeats, limit, spacing=8, sizes=SIZES):
     from selection import data, current_trial
     from prove_live import session, cloud_input
     from geometry_v11.studio.stream import Stream
@@ -177,7 +191,7 @@ def exercise(proof, repeats, limit):
     current_trial(data(proof))
     binding, geom, grid = session(proof)
     require(cadence.speed(geom)==42 and geom.wire.epoch==99, "use E99 42 mode")
-    campaign = Campaign(repeats)
+    campaign = Campaign(repeats, sizes=sizes, spacing=spacing)
     with cloud_input.live(geom, grid, reader="iocp", transport=binding["transport"],
                           on_frame=campaign.receipt) as rx:
         with Stream(Masked(rx, campaign.hidden), geom, campaign.observe, automatic=True, chart=True,
@@ -205,5 +219,7 @@ if __name__=="__main__":
     parser.add_argument("proof")
     parser.add_argument("--repeats",type=int,default=3)
     parser.add_argument("--limit",type=int,default=45)
+    parser.add_argument("--spacing",type=int,default=8,help="required consecutive observations before loss")
+    parser.add_argument("--sizes",nargs="+",type=int,choices=SIZES,default=SIZES)
     args=parser.parse_args()
-    exercise(args.proof,args.repeats,args.limit)
+    exercise(args.proof,args.repeats,args.limit,args.spacing,args.sizes)

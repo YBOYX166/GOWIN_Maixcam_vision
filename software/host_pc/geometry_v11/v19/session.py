@@ -105,6 +105,36 @@ class Automatic:
     def _drop_faces(self):
         self.preview = self.preview_id = self.preview_uv = None
         self.preview_misses = 0
+        self.preview_veto = None
+        self.recheck_left = 0
+        self.recheck_used = False
+
+    def _isolate_preview(self, previous, span, now, frame):
+        """For the same receiver only, quarantine previously confirmed facets.
+
+        No restart on a partial proposal, a real clock interruption or a
+        second such gap. All downstream states are withdrawn. A new cold
+        search will also start as soon as eight complete frames exist.
+        """
+        veto = self.preview_veto
+        if (self.live is not None or not self.preview or self.recheck_used
+                or self.preview_uv is None or veto is None or not veto.ready
+                or previous.number != veto.number or not 5 <= span <= 9
+                or not 0. < now-veto.time <= .245
+                or not -.002 <= now-frame["seconds"] <= .070
+                or now-self.preview_id.submitted > 3.65):
+            return False
+        if self.pending is not None and self.pending.stop.request():
+            self.stats["withdrawal_requested"] += 1
+        self.continuity += 1
+        self.votes = 0
+        self.geometry = self.rest_origin = self.thumbnail = None
+        self.retry = 0.
+        self.preview_uv = None
+        self.recheck_left = 4
+        self.recheck_used = True
+        self.stats["facets_quarantine"] += 1
+        return True
 
     def _consider_faces(self, pending, now):
         if not self.open_faces or not pending.facets:
@@ -153,9 +183,20 @@ class Automatic:
             need(uv.shape == (2, 6, 2) and np.isfinite(uv).all(), "invalid_facet")
             old, self.preview_uv = self.preview_uv, uv
             self.preview_misses = 0
+            if self.recheck_left:
+                need(self.preview_veto.matches(frame,uv,data)
+                     and (old is None or np.linalg.norm(uv-old,axis=2).max() <= 1.5),
+                     "changed_after_gap")
+                self.recheck_left -= 1
+                if self.recheck_left:
+                    self.stats["facets_quarantine_votes"] += 1
+                    return dict(state="checking", reason="confirming_facets")
+                self.stats["facets_revalidated"] += 1
             if old is None or np.max(np.linalg.norm(uv-old, axis=2)) > 1.5:
                 self.stats["facets_pending"] += 1
                 return dict(state="checking", reason="confirming_facets")
+            from .face_veto import Veto
+            self.preview_veto = Veto.record(frame, uv, data, self.preview_veto)
             self.stats["facet_frames"] += 1
             return dict(state="facets", initial=job.stamp.number, facet=face)
         except measure.NUMERIC as exc:
@@ -166,7 +207,7 @@ class Automatic:
             self.preview_misses += 1
             reason = str(exc)[:72]
             self.routes["facets_reject_"+reason] += 1
-            if self.preview_misses >= 2 or reason not in (
+            if self.recheck_left or self.preview_misses >= 2 or reason not in (
                     "broad_motion", "motion_at_object", "missing_facet_witness",
                     "lost_second_surface"):
                 self._drop_faces()
@@ -401,9 +442,15 @@ class Automatic:
             elapsed = (key.tick-previous.tick) & 0xffffffffffffffff
             if key.session == previous.session:
                 need(cadence.interval(elapsed, span, self.rate), "nonmonotonic_exposure")
-            if key.session != previous.session or span > 4:
+            if key.session != previous.session or (span != 1 and self.recheck_left):
                 self.reset()
                 self.stats["new_segment"] += 1
+            elif span > 4:
+                if not self._isolate_preview(previous, span, now, frame):
+                    self.reset()
+                    self.stats["new_segment"] += 1
+                else:
+                    self.stats["gaps"] += 1
             elif span != 1:
                 self.stats["gaps"] += 1
                 received = self._received_between(ring, previous, key, span, now)

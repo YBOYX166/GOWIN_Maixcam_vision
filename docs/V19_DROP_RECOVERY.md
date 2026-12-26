@@ -24,11 +24,27 @@
 | 3 | 3 / 3 | 48.063 ms | 48.626 ms | 3 / 3 |
 | 5 | 3 / 3 | 995.118 ms | 1510.829 ms | 0 / 3 |
 
-33 个屏蔽曝光全部由真实接收回调见证。12 次均未混入额外缺口。当前限制在 4 帧以上会强制重新进行整套搜索。另有更早一次试验，在 [完整位姿求解器误接到窄面预览](V19_POSE_KERNEL.md) 时 21 个提名全部拒绝，导致一次都没触发，无法评价恢复时间。
+33 个屏蔽曝光全部由真实接收回调见证。12 次均未混入额外缺口。当时的版本遇到 4 帧以上的缺口会重新执行完整搜索。另有更早一次试验，在 [完整位姿求解器误接到窄面预览](V19_POSE_KERNEL.md) 时 21 个提名全部拒绝，导致一次都没触发，无法评价恢复时间。
 
 - 初次未触发的数值回执 SHA-256 为 `287caf39e7bea239abbeb03820128a48eef289ffaa2d0d354d48341a970e1155`。
 - 分开求解器后的 12 次回执 SHA-256 为 `6cfed1a2afd30bec7dc7baad2b5cd923f5393253e31bf3a8580a2e62a4ee2cfc`。
 - 并发压力下的历史网页试验 `chain_20261227_023149_192419.json` 有 2.797 s 的停顿，期间 116 个曝光全部收到，只有 1 个未分析，余下 115 个没有绘制。该试验缺少新的 HTTP 诊断，不能凭这次数据单独认定驱动、网络或 JS 为根因。
+
+## 第二轮，静止目标经过较长的软件缺口
+
+这轮仍用同一块实板、DIM42 和固定纸盒。缺口前已连续确认双面，控制器才允许保留一个短期搜索窗口。恢复时不取历史角点填画面，每个新曝光都独立求解。四次新观测均通过才能再次绘制。具体判据见[双面恢复说明](V19_OPEN_FACES.md)。
+
+| 试验 | 次数 | 恢复 | 100 ms 内 | 恢复耗时中位数 | 最慢成功 |
+|---|---:|---:|---:|---:|---:|
+| 等 8 个连续结果，扣 1 帧 | 6 | 6 | 6 | 48.686 ms | 50.192 ms |
+| 同上，扣 2 帧 | 6 | 5 | 5 | 48.861 ms | 56.658 ms |
+| 同上，扣 3 帧 | 6 | 6 | 6 | 45.020 ms | 49.661 ms |
+| 同上，扣 5 帧 | 6 | 6 | 4 | 96.225 ms | 1000.600 ms |
+| 每次至少等 48 个连续结果，单独扣 5 帧 | 10 | 10 | 9 | 94.756 ms | 911.149 ms |
+
+- 密集试验中 66 个被扣的帧号都到达了接收器。第二档有一次真实接收代变化，计入 6 次尝试且不计成功。分位数仅针对成功事件。回执 `injected_recovery_20261227_031646_711631.json`，SHA-256 为 `d7d89bf25b13b1f9e7fb7a18241bab390ad9b9c73b424e1ac4d0ff788b195c74`。
+- 单独试验 50 个被扣的帧号全部到达。9 次通过四个独立曝光复核，1 次重新发现。回执 `injected_recovery_20261227_031750_254246.json`，SHA-256 为 `4fcdf893b3ed10bc56b20d86ccd0402c264fbc0d5fb625254131fc03ba84fca6`。
+- 和初轮相比，5 帧组的典型等待从接近一秒下降到约 0.1 秒，但两轮各自的样本少、并发负载不同。再次中断或换代仍会重搜。不能据此宣布真实网线丢包、整箱测量或最慢等待已达标。早期用单次深度作对照的版本在 5 次里只有 1 次回到 250 ms 内，现已淘汰。
 
 ## 运行
 
@@ -38,5 +54,6 @@
 python -s -B -X utf8 verification/v19_verify/test_drop_recovery.py -v
 python -s -B -X utf8 verification/v19_verify/test_inject_recovery.py -v
 python -s -B -X utf8 verification/v19_verify/drop_recovery.py chain_时间戳.json
-python -s -B -X utf8 verification/v19_verify/inject_recovery.py proof19_时间戳 --repeats 3 --limit 35
+python -s -B -X utf8 verification/v19_verify/inject_recovery.py proof19_时间戳 --repeats 6 --limit 65
+python -s -B -X utf8 verification/v19_verify/inject_recovery.py proof19_时间戳 --repeats 10 --limit 65 --spacing 48 --sizes 5
 ```

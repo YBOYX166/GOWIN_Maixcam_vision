@@ -78,11 +78,25 @@ def run(split_surface=False):
         with chain.Stream(engine.view, engine.geom, automatic=True, chart=True, diagnostics=True,
                           registration_grid=engine.grid, refinement="refine",
                           split_surface=split_surface) as e:
+            # The split pipeline has an alternate native unpacker. Count
+            # completed copies on either path AND reject any attempt at
+            # unpacking a weak exposure, even if the fast path returns None.
+            attempts = []
+            if e.unpack is not None:
+                unpack = e.unpack
+                def observed(f):
+                    attempts.append(f["frame_id"])
+                    return unpack(f)
+                e.unpack = observed
             for number, (mask, source) in enumerate(zip(masks, generated, strict=True), 1):
-                n = planes.call_count
+                n, fast, calls = planes.call_count, e.rates.totals["planar_copy"], len(attempts)
                 engine.send(source)
                 checked.append(check_frame(engine, e, number, mask))
-                require(planes.call_count-n == int(mask == 0), "unexpected geometry copies")
+                successful = e.rates.totals["planar_copy"]-fast
+                require((planes.call_count-n, successful) in
+                        (((1, 0), (0, 1)) if not mask else ((0, 0),)), "unexpected geometry copies")
+                require(attempts[calls:] == ([number] if not mask and e.unpack else []),
+                        "unexpected native unpack request")
             require(not e.fault and e.rates.totals["weak_eye_1"] == 2 and
                     e.rates.totals["weak_eye_2"] == 2 and e.rates.totals["weak_eye_3"] == 1,
                     "unreported low light")
