@@ -24,6 +24,23 @@ def owner(differential):
 
 
 class Portable(unittest.TestCase):
+    def test_two_planes_do_not_require_an_invisible_third_span(self):
+        from test_flank import make_controller, offer, keep
+        with patch.object(pk, "install", side_effect=AssertionError("metric solve on an open face")):
+            driver, ctrl, pixels, scene = make_controller()
+            try:
+                # This is the actual controller path with the metric kernel
+                # available. Never pass a preview to its nine-parameter check.
+                ctrl.pose_kernel = object()
+                offer(driver, ctrl, pixels, scene)
+                result = ctrl.update(*driver.emit(pixels[8], 8))
+                self.assertEqual(result["state"], "checking")
+                keep(ctrl.update(*driver.emit(pixels[9], 9)), driver.ring[-1])
+                self.assertEqual(ctrl.stats["published"], 0)
+                self.assertEqual(ctrl.stats["rejected_pose_steps"], 0)
+            finally:
+                ctrl.close()
+
     def test_unsupported_never_loads_or_builds(self):
         with patch.object(pk, "supported", return_value=False), \
                 patch.object(pk.ct, "CDLL", side_effect=AssertionError), \

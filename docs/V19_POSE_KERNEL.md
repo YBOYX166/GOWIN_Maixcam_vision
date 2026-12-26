@@ -29,7 +29,7 @@ python -s -B -X utf8 -u verification/v19_verify/test_pose_kernel.py -v
 
 [跟踪入口](../software/host_pc/geometry_v11/v19/track_session.py) 在 `open_faces`、42 帧档、E99 同时满足时连接一次。普通 30 帧档、未开双面模式的 42 帧档和原有审计路径不自动加载。工作站的 `open_faces` 还受既有注册、精化和时域检查约束。内核独立于 `fast_track`。
 
-[会话](../software/host_pc/geometry_v11/v19/session.py) 在确认新候选属于当前段后，分别调用以下接口安装本会话私有锁。其他会话和原始 Differential 类不受影响。
+[会话](../software/host_pc/geometry_v11/v19/session.py) 只在完整关键帧提名属于当前段时，为本会话私有锁安装求解器。其他会话和原始 Differential 类不受影响。
 
 ```python
 from . import pose_kernel
@@ -40,18 +40,25 @@ self.pose_kernel = pose_kernel.connect()
 # 接受完整关键帧时
 pose_kernel.install(self.live.lock, self.pose_kernel, self.stats)
 
-# 接受局部双面候选时
-pose_kernel.install(probe.lock, self.pose_kernel, self.stats)
+# 只看到两面的候选保留原有的可见面求解器
 ```
 
 `connect()` 返回空时安装函数保持原样。对已安装、没有 Differential 或自定义替代对象的锁不会重复安装。Follow 和 Measure 共用同一把完整锁。局部双面 Probe 始终仅输出当前帧六个可见角点和对应支持信息，无法凭求解器输出获得尺寸发布权。
+
+## 真机发现的可观测性问题
+
+初次接入时，合成双面场景能通过完整九参数求解。真实低机位双面场景却不同。两个独立时间窗、16 次新观察都在九参数阶段返回状态 5。两组首个新观察分别有 1,201 和 1,238 个正权重样本。点数不能保证所有形状参数都可观测。仅依赖该状态码还不能区分秩不足与其他数值失败。
+
+又用两组新曝光对同一求解步骤测奇异谱。首帧有 1,251 与 1,196 个正权重样本。加权观测矩阵的数值秩都是 9，但最小与最大奇异值的比值分别只有约 1.9×10⁻¹¹ 与 2.0×10⁻¹¹。换成正规矩阵，这个比值还会平方。已证实是极度病态的数值问题，不能据此把样本当成足以确定箱体厚度的独立约束。
+
+因此在构造候选时就把两条路径分开。可见双面只使用原来的局部观测器，仍需两次新鲜观测，不生成体积。完整三边、移动及重新确认保留原生核的拒绝检查。不会在九参数核拒绝后再切另一个解算器寻求通过。安装回归同时检查强制启用加速库时的分离，以及完整形状锁的拒绝行为。
 
 ## 统计与验收
 
 | 统计字段 | 解释 |
 | --- | --- |
 | `pose_kernel_sha256` | 会话成功连接的 DLL 摘要。证明加载，不能说明命中次数 |
-| `counts.fast_pose_steps` | 原生计算九参数返回成功次数，包含局部、移动、静止和双面内部调用 |
+| `counts.fast_pose_steps` | 完整锁上九参数求解成功次数，包括移动和静止，双面预览不计入 |
 | `counts.portable_pose_steps` | 计算结果距离原门槛 0.31 或 3 不超过 10⁻⁸ 时，重新用原始 NumPy 计算再交原判据的次数 |
 | `counts.rejected_pose_steps` | 输入失效、旧标定、非有限、秩亏或底层拒绝次数。拒绝后不会通过 NumPy 重新尝试同一个失效解 |
 

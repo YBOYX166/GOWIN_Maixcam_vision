@@ -124,9 +124,9 @@ class Automatic:
         if self.kernels is not None:
             from .probe_backend import install
             install(probe.lock.engine, self.kernels, self.stats)
-        if self.pose_kernel is not None:
-            from . import pose_kernel
-            pose_kernel.install(probe.lock, self.pose_kernel, self.stats)
+        # Two measured planes can leave one span unobservable, even with
+        # thousands of valid taps. Never attach the full-rank metric step to
+        # the open six-corner preview. Do not retry a rejected metric step.
         self.stats["facets_nominated"] += 1
         self.retry = now+1.5
         return True
