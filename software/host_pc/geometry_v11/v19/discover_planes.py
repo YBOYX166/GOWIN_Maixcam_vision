@@ -18,6 +18,7 @@ from ..joint import facets, lines, uprights
 from ..optics import native, bootstrap
 from ..panels import need
 from . import track_seed
+from .work_cut import uninterrupted
 
 
 @dataclass(frozen=True)
@@ -184,11 +185,12 @@ def upright(a, b, cam):
     return native.Chart((up, height), cam)
 
 
-def find(ev, cam, frames):
+def find(ev, cam, frames, *, checkpoint=uninterrupted):
     """No rule in this method supplies dimensions except the stereo solver."""
     uv, rays, depth = tiles(ev, cam)
     hypotheses = []
     for ids in candidates(uv, rays, depth):
+        checkpoint("wall_candidate")
         try:
             hypotheses.append((ids, confirm(ids, uv, rays, depth, ev, cam)))
         except measure.NUMERIC:
@@ -199,6 +201,7 @@ def find(ev, cam, frames):
         from . import discover_roof
         return discover_roof.find(hypotheses[0][1], uv, rays, depth, ev, cam)
     need(2 <= len(hypotheses) <= 12, "unresolved_uprights")
+    checkpoint("wall_partition")
     walls = partition(hypotheses, uv, rays, depth, ev, cam)
     options = []
     for a, b in combinations(walls, 2):
@@ -215,6 +218,7 @@ def find(ev, cam, frames):
     hits = []
     fitted = 0
     for row in proposals:
+        checkpoint("wall_fit")
         try:
             # The independent wall measurements already exist. Apply their
             # association test before spending a full nonlinear fit on an
@@ -225,7 +229,7 @@ def find(ev, cam, frames):
         except measure.NUMERIC:
             continue
         hits.append((box, info))
-    model, proof, work = track_seed.adjudicate(hits, frames, cam)
+    model, proof, work = track_seed.adjudicate(hits, frames, cam, checkpoint=checkpoint)
     association(model, a, b, cam)
     return chart, dict(model, method="facets"), dict(
         source="walls_only", support_counts=[len(a.xyz), len(b.xyz)],

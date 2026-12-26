@@ -14,6 +14,7 @@ import numpy as np
 
 from .. import field_corner, field_solve, measure, panels
 from ..joint import facets, lines, uprights
+from .work_cut import uninterrupted
 from ..optics import bootstrap
 from ..panels import need
 
@@ -315,7 +316,7 @@ def temporal_conflict(ev, engine):
     return measurements
 
 
-def find(chart, ev, frames, trace):
+def find(chart, ev, frames, trace, *, checkpoint=uninterrupted):
     """Compact nomination has no authority to publish or to remove a veto."""
     _, x, _, d, rise = component(chart, ev)
     columns, mode = profile_columns(chart, x, d, rise)
@@ -326,6 +327,7 @@ def find(chart, ev, frames, trace):
     original = uprights.accumulate(chart, q, mask)
     solutions = []
     for row in rows:
+        checkpoint("compact_fit")
         try:
             candidate, checks = bootstrap.evaluate(chart, q, mask, ev.eyes, original, row)
             witness = field_solve.witness(candidate["corners"], frames, chart.cam)

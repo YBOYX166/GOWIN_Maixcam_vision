@@ -14,6 +14,8 @@ const cam={fx:600,fy:600,cx:320,cy:240,baseline_mm:30,d_cx:0};
 let suspended=false;
 const pipeline=process.argv.includes('--pipeline');
 const lead=process.argv.includes('--lead');
+const dropout=process.argv.includes('--dropout');
+if(dropout)assert(process.argv.includes('--xyz')&&process.argv.includes('--loopback'));
 if(lead)assert(pipeline&&process.argv.includes('--xyz'));
 let injection='';
 let frame=200;const useXYZ=process.argv.includes('--xyz');
@@ -224,6 +226,8 @@ async function fixture(r){
    }
    if(injection==='wrong-xyz')m.xyz8.frame--;
    if(poseCase)mockPose(m);
+    if(dropout)m.solid={state:'live',frame:m.frame.id,initial:12,crc,
+       box:{...mockReport().box,fresh:true,evidence:{lines:6,measured:[23,47,11]}}};
    const json=Buffer.from(JSON.stringify(m));
    const len=Buffer.alloc(4);len.writeUInt32LE(json.length);
    return r.fulfill({body:Buffer.concat(useXYZ?[len,json,raw,pts]:[len,json,raw]),headers,contentType:'application/octet-stream'});
@@ -270,10 +274,95 @@ if(process.argv.includes('--loopback')||(trial&&!process.argv.includes('--interc
 
 const page=await ctx.newPage();
 page.on('pageerror',e=>errors.push(e.message));
-await page.goto('http://'+host+'/?pipeline='+(pipeline?'1':'0')+'&lead='+Number(lead));
+const target='http://'+host+'/?pipeline='+(pipeline?'1':'0')+'&lead='+Number(lead);
+await page.goto(target);
 await page.waitForFunction(()=>window.studioStatus?.().seen>0,{},{timeout:16500});
 assert.equal((await page.evaluate(()=>studioStatus())).prefetch,pipeline);
 assert.equal((await page.evaluate(()=>studioStatus())).lead,lead);
+if(dropout){
+ for(const cloud of [false,true]){
+   if(cloud)await page.goto(target+'&cloud=1');
+   await page.waitForFunction(()=>window.studioStatus?.().cube);
+   await page.evaluate(()=>document.querySelector('[data-scene="xyz"]').click());
+   await page.waitForFunction(()=>studioStatus().points>0&&studioStatus().renderID===studioStatus().id);
+   for(const race of lead?[false,true]:[false]){
+     // Sample at the following request, before another response or timer can
+     // hide a stale readout. Keep fetch and CRC real for all image bodies.
+     const {before,polled,cut,resumed,elapsed}=await page.evaluate(race=>new Promise((ok,fail)=>{
+       const get=window.fetch, el=id=>document.getElementById(id);
+       const state=()=>({
+         s:studioStatus(),fields:['key','va','vb','vc','vd','position','range','uv','stamp'].map(id=>el(id).textContent),
+         controls:['hold','chipCompare','pack','alignment'].map(id=>el(id).disabled),
+         retained:el('sensorImage').classList.contains('past'),
+         raw:el('sensorImage').getContext('2d').getImageData(80,80,1,1).data[0],
+         frame:document.body.dataset.frame
+       });
+       let before,polled,cut,release,start,phase=0;
+       const timer=setTimeout(()=>{window.fetch=get;release?.();fail(Error('no response at phase '+phase))},6000);
+       window.fetch=async(url,options)=>{
+         if(!url.startsWith('/live?'))return get(url,options);
+         if(!phase){
+           // When the next GET starts during decoding, wait for the packet
+           // named by its 'after' parameter to become the current view.
+           const key=new URL(url,location.href).searchParams.get('after');
+           if(studioStatus().keys!==key)await new Promise(resolve=>setTimeout(resolve,15));
+           if(studioStatus().keys!==key||!studioStatus().cube||studioStatus().age>95)
+             return get(url,options);
+           before=state();start=performance.now();phase=1;
+           if(!race)return new Response(null,{status:204});
+           const r=await get(url,options),body=await r.arrayBuffer();
+           // A delayed real payload whose successor already knows the
+           // stream was cut. Deliberately resolve even if aborted.
+           return {ok:true,status:200,headers:r.headers,arrayBuffer:()=>new Promise(done=>{
+             release=()=>done(body);
+           })};
+         }
+         if(phase===1){
+           polled=state();phase=2;
+           const response=Response.json({live:false,origin:'hardware',fault:false});
+           if(race){
+             const read=response.json.bind(response);
+             response.json=async()=>{
+               const meta=await read();
+               setTimeout(()=>{cut=state();release()},0);
+               return meta;
+             };
+           }
+           return response;
+         }
+         window.fetch=get;clearTimeout(timer);
+         if(!cut)cut=state();
+         if(!cut.s.source){
+           el('hold').click();
+           el('sensorImage').dispatchEvent(new MouseEvent('click',{clientX:200,clientY:180}));
+         }
+         ok({before,polled,cut,resumed:state(),elapsed:performance.now()-start});
+         return get(url,options);
+       };
+     }),race);
+     assert(before.s.cube&&before.s.id===polled.s.id&&polled.s.cube&&polled.s.points>0);
+     assert(before.fields[1]==='290.0'&&polled.fields[1]==='290.0');
+     assert(before.s.age+elapsed<210,'did not exercise withdrawal ahead of expiry');
+     for(const {s,fields,controls,retained,raw,frame} of [cut,resumed]){
+       assert(!s.source&&!s.id&&!s.crc&&!s.keys&&!s.cube&&!s.plane&&!s.pose&&!s.frozen&&
+              !s.chipFrame&&!s.renderID&&!s.renderCRC&&!s.hasMetric&&s.points===0&&frame==='',
+              JSON.stringify({s,frame,race,elapsed}));
+       assert.equal(s.seen,before.s.seen);
+       assert(fields.every(x=>x==='—')&&controls.every(Boolean));
+       assert.equal(retained,!cloud);
+       if(!cloud)assert(raw===before.raw&&raw>0);
+     }
+     await page.waitForFunction(id=>studioStatus().id>id&&studioStatus().cube,before.s.id);
+     const recovered=await page.evaluate(()=>studioStatus());
+     assert(recovered.points>0&&recovered.chipFrame===recovered.id&&recovered.renderID===recovered.id);
+     assert.deepEqual(await page.evaluate(()=>['hold','chipCompare','pack','alignment']
+        .map(k=>document.getElementById(k).disabled)),[false,false,false,false]);
+     console.log('PASS explicit gap, no stale measurement, recovery',{cloud,race,elapsed});
+   }
+ }
+ assert.deepEqual(errors,[]);
+ return;
+}
 if(lead){
    assert((await page.evaluate(()=>studioStatus())).headerReads>0);
    injection='no-hint';

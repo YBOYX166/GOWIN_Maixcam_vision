@@ -16,6 +16,7 @@ from ..studio import cadence
 from . import cold_seed, track_seed
 from .lock import Lock
 from .tracked_motion import Guard
+from .work_cut import Retired, uninterrupted
 
 
 # Missing spatial coverage can be addressed by an independent pair of
@@ -75,7 +76,7 @@ def half_check(trace, ev, engine, *, review=False):
 
 
 def cold(frames, cam, *, rays=None, trace=None, uprights=False, compact=False,
-         temporal_guard=False):
+         temporal_guard=False, checkpoint=uninterrupted):
     """The input is exclusively 8 unaltered stereo exposures and the calibration."""
     need(len(frames) == 8 and all(not f.flags.writeable and f.dtype == DTYPE and
          f.shape == (480, 640) for f in frames), "read_only_burst")
@@ -84,6 +85,7 @@ def cold(frames, cam, *, rays=None, trace=None, uprights=False, compact=False,
     moving = burst.check([(f["raw_left"].copy(), f["raw_right"].copy()) for f in frames])
     zones = None
     trace["motion"] = float(moving)
+    checkpoint("motion")
     if moving > 1.:
         need(rays is not None, "moved_surface")
         zones = scoped_motion.inspect(frames, rays)
@@ -92,6 +94,7 @@ def cold(frames, cam, *, rays=None, trace=None, uprights=False, compact=False,
     else:
         ev = native.Evidence(frames)
     trace["evidence_ms"] = 1000.*(perf_counter()-before)
+    checkpoint("evidence")
     try:
         chart, plane = support.fit(ev, cam, moving if zones is None else zones.retained)
         trace.update(floor=plane, floor_observed=True)
@@ -101,6 +104,7 @@ def cold(frames, cam, *, rays=None, trace=None, uprights=False, compact=False,
         trace.update(floor_error=str(exc), floor_observed=False)
     trace["floor_ms"] = 1000.*(perf_counter()-before)-trace["evidence_ms"]
     trace["setup_ms"] = 1000.*(perf_counter()-before)
+    checkpoint("floor")
     if trace["floor_observed"]:
         trace["source"] = "measured_floor"
         # Share the accelerated nomination cache only for this measured floor.
@@ -108,7 +112,10 @@ def cold(frames, cam, *, rays=None, trace=None, uprights=False, compact=False,
         nominee = cold_seed.prepare(chart, ev.eyes)
         lid_probes, side_probes = cold_seed.probes(nominee)
         lid = solve.shot(lambda: bootstrap.lid(nominee, ev, probes=lid_probes))
-        sides = solve.shot(lambda: track_seed.pairs(nominee, ev, frames, probes=side_probes))
+        checkpoint("lid")
+        sides = solve.shot(lambda: track_seed.pairs(nominee, ev, frames, probes=side_probes,
+                                                    checkpoint=checkpoint))
+        checkpoint("sides")
         for k, result in (("lid", lid), ("sides", sides)):
             trace[k] = result.get("reason", "ok")
             trace[k+"_ms"] = result["ms"]
@@ -119,7 +126,7 @@ def cold(frames, cam, *, rays=None, trace=None, uprights=False, compact=False,
             from . import discover_compact
             start = perf_counter()
             try:
-                proposal = discover_compact.find(chart, ev, frames, trace)
+                proposal = discover_compact.find(chart, ev, frames, trace, checkpoint=checkpoint)
                 trace["source"] = "measured_compact"
             except measure.NUMERIC as exc:
                 trace["compact_error"] = str(exc)[:72]
@@ -130,19 +137,21 @@ def cold(frames, cam, *, rays=None, trace=None, uprights=False, compact=False,
         from . import discover_planes
         start = perf_counter()
         try:
-            chart, proposal, trace["walls"] = discover_planes.find(ev, cam, frames)
+            chart, proposal, trace["walls"] = discover_planes.find(ev, cam, frames, checkpoint=checkpoint)
             trace["source"] = trace["walls"]["source"]
         except measure.NUMERIC as exc:
             trace["walls_error"] = str(exc)[:72]
             raise ValueError(trace["floor_error"]) from exc
         finally:
             trace["walls_ms"] = 1000.*(perf_counter()-start)
+    checkpoint("proposal")
     start = perf_counter()
     if zones is not None:
         zones.disjoint(proposal)
     engine = current.Refit(chart, ev.eyes, *ev.observed, proposal)
     if temporal_guard or compact:
         half_check(trace, ev, engine)
+    checkpoint("halves")
     visibility.check(frames, cam, proposal)
     solid_evidence.check(proposal, cam, ev.eyes, ev.observed, refit=engine)
     trace["confirm_ms"] = 1000.*(perf_counter()-start)
@@ -248,18 +257,26 @@ def verified(geom, frames):
 
 
 def initialize(geom, frames, rays=None, *, trace=None, refinement="seed", uprights=True,
-               compact=False, temporal_guard=False):
+               compact=False, temporal_guard=False, checkpoint=uninterrupted):
     t = perf_counter()
     trace = {} if trace is None else trace
     try:
+        checkpoint("queue")
         raw, keys = verified(geom, frames)
+        checkpoint("verified")
         trace["decode_ms"] = 1000.*(perf_counter()-t)
         fitted = cold(raw, measure.camera(geom), rays=rays, trace=trace,
-                      uprights=uprights, compact=compact, temporal_guard=temporal_guard)
+                      uprights=uprights, compact=compact, temporal_guard=temporal_guard,
+                      checkpoint=checkpoint)
+        checkpoint("nomination")
         fitted = reviewed(fitted, raw, refinement)
+        checkpoint("reviewed")
         trace["method"] = fitted.proposal.get("method", "unknown")
         result = Confirm(fitted, raw[-1], rays)
         result.eye_keys = tuple(keys)
+        checkpoint("confirmed")
+    except Retired:
+        return None, "withdrawn", 1000.*(perf_counter()-t)
     except measure.NUMERIC as exc:
         return None, str(exc)[:72], 1000.*(perf_counter()-t)
     return result, "", 1000.*(perf_counter()-t)

@@ -11,7 +11,7 @@
  // the next display refresh. Reserve two 60 Hz scans for timer dispatch
  // and the repaint. The independent 250 ms audit stays unchanged.
  const visits=[], maxAge=250, withdrawAt=maxAge-2*1000/60;
- let observedAt=null,expiryTimer=0,lastFrameTimes=null;
+ let observedAt=null,expiryTimer=0,gapMessage=0,lastFrameTimes=null;
  const age=()=>observedAt==null?Infinity:when()-observedAt;
  const when=()=>performance.now();
  const canvas=$('sensorImage'),g=canvas.getContext('2d',{alpha:false});
@@ -559,6 +559,10 @@
    set('position',xyz?xyz.map(v=>fmt(v)).join(' / '):'—');
    set('range',number(range));set('units','mm');
  }
+ function frameTools(available){
+   if(archive)return;
+   for(const id of ['hold','alignment','chipCompare','pack'])$(id).disabled=!available;
+ }
  function show(pkt){
    const m=pkt.m;
    if(!pkt.raw)throw Error('没有可读取的图像');
@@ -576,6 +580,12 @@
    const pose=low||box||archive||snapshot?null:currentPose(m);
    const plane=low||box||pose||m.solid?.pose?null:m.tracking?.plane||m.face?.plane;
    const restored=shown?.poorLight&&!low;
+   if(!shown){
+     clearTimeout(gapMessage);
+     canvas.style.transition='';
+     frameTools(true);
+     clearProbe();
+   }
    if(!low)darkView=false;
    shown={...pkt,box,plane,pose,poorLight:low};$('emptyView').hidden=true;
    if(low){
@@ -621,6 +631,8 @@
    document.body.dataset.frame=m.frame?.id??m.sample?.ref??'';
  }
  function clear(msg,retain=false){
+   clearTimeout(gapMessage);
+   frameTools(false);
    // The brightness aid belongs to one exposure. A retained background
    // must not show transformed pixels after their caption has disappeared.
    if(retain&&shown?.poorLight&&darkView&&['raw','left','right'].includes(view)){
@@ -630,19 +642,26 @@
    heightView=false;above=null;heatLock=null;$('heatBar').hidden=true;
    shown=null;pin=null;clearProbe();$('groundProof').hidden=true;
    if(exhibit){frameBox();set('methodNote','')}
+   // Withdraw every observation immediately. Delay only the visual dimming
+   // and the central message, so a short break doesn't flash the preview.
+   canvas.style.transition=retain?'opacity 180ms ease-in 90ms':'';
    canvas.classList.toggle('past',retain);
    // Retain just the last unannotated pixels across a short gap. No target,
    // geometry, or selectable measurement survives the withdrawn exposure.
    if(retain)g.putImageData(image,0,0);
    else{g.fillStyle='#070d12';g.fillRect(0,0,640,480)}
-   $('emptyView').hidden=false;set('emptyView',msg);
-   set('exposure','—');set('stamp','—');set('invalid','—');set('trusted','—');
+   $('emptyView').hidden=retain;set('emptyView',msg);
+   if(retain){
+     set('probe','已暂停测距，等待新帧');
+     gapMessage=setTimeout(()=>{$('emptyView').hidden=false},150);
+   }
+   set('exposure',retain?'上一帧 · 读数已撤下':'—');set('stamp','—');set('invalid','—');set('trusted','—');
    geometry(null);Space.show(null);stats(null);
    document.body.dataset.source='';document.body.dataset.frame='';
  }
- function offline(gap=false){
+ function offline(gap=false,cutPending=false){
    if(!archive&&!snapshot&&!frozen){
-     if(lastOK||shown)newContext();
+     if(lastOK||shown||cutPending)newContext();
      if(shown)clear(gap?'上一帧 · 已停更，读数已撤下':'未收到新帧，已撤下读数',gap&&!cloud);
      else if(!canvas.classList.contains('past'))set('emptyView','等待完整双目帧');
      status('等待硬件','wait');last='';visits.length=0;lastFPS=0;lastOK=0;
@@ -742,7 +761,13 @@
      }
    }:undefined;
    read.answer=request('/live?after='+encodeURIComponent(after)+(lead?'&lead=1':''),{},700,advance,lead?read:null)
-      .then(packet=>({packet}),error=>({error}));
+     .then(packet=>{
+       // A header-triggered successor can observe the reset before the
+       // preceding image body arrives. Retire that body even on first load.
+       if(!read.armed&&!read.abandoned&&packet?.m.live===false&&
+          owner===generation&&currentLive())offline(true,true);
+       return {packet};
+     },error=>({error}));
    return read;
  }
  function expire(){
@@ -784,18 +809,16 @@
        if(prefetch)void tick(next);else setTimeout(tick,0,next);
        return;
      }else if(packet&&!packet.m.live){
-       if(shown && lastOK && age()<maxAge){
-         status('等待新帧','wait');
-         set('exposure','上一帧 #'+shown.m.frame.id);
-         set('display','—');
-       }else offline(true);
+       // An explicit reset cuts the measurement immediately. A normal
+       // HTTP 204 long-poll timeout has no packet and retains the age gate.
+       offline(true);
        interval=12;
      }
    }catch(e){if(e.name!=='AbortError')interval=85}
    finally{
      // A successor of a bad, expired or invalidated frame must never be
      // promoted into a subsequent request chain.
-     if(read?.next){read.next.armed=false;read.next.cancel?.()}
+     if(read?.next){read.next.abandoned=true;read.next.armed=false;read.next.cancel?.()}
    }
    setTimeout(tick,interval);
  }

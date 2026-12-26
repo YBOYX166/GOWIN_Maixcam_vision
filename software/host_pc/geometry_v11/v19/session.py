@@ -6,7 +6,7 @@ file path. A stalled worker cannot hold the receiver or a queue of old frames.
 """
 from collections import Counter, defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import time
 
 import numpy as np
@@ -18,6 +18,7 @@ from ..quality.scoped_motion import Rays
 from ..studio import cadence, tracking
 from ..studio.stream import quantiles
 from . import acquire
+from .work_cut import StopWork
 
 
 @dataclass(frozen=True)
@@ -37,6 +38,7 @@ class Nomination:
     submitted: float
     crcs: frozenset
     trace: dict
+    stop: StopWork = field(default_factory=StopWork, compare=False, repr=False)
 
 
 class Automatic:
@@ -70,7 +72,14 @@ class Automatic:
         self.run = 0
         self.reset()
 
+    def _retire(self):
+        # Keep the same slot until the worker really returns. Cancelling
+        # a Future alone does not stop an already running native search.
+        if self.job is not None and not self.job.done() and self.pending.stop.request():
+            self.stats["withdrawal_requested"] += 1
+
     def reset(self):
+        self._retire()
         if self.published_at is not None:
             self.stats["reset_live"] += 1
         self.published_at = self.lost_at = None
@@ -86,11 +95,26 @@ class Automatic:
         self.reason = ""
 
     def _advance(self, now):
-        if not self.job or not self.job.done():
+        if not self.job:
+            return
+        if not self.job.done():
+            if now-self.pending.submitted > 2.0:
+                self._retire()
             return
         candidate, reason, ms = self.job.result()
         pending = self.pending
         self.job = self.pending = None
+        stop = pending.stop
+        if stop.observed is not None:
+            # An unfinished pass is neither a slow full fit nor evidence
+            # against the new object. Do not impose the empty-desk retry.
+            self.stats["orphaned"] += 1
+            self.stats["withdrawal_observed"] += 1
+            self.stats["retired_at_"+stop.stage] += 1
+            self.reasons["expired_worker" if pending.serial == self.serial else "old_segment"] += 1
+            self.stages["stop_to_checkpoint"].append((stop.observed-stop.requested)*1000.)
+            self.stages["discarded_search"].append(ms)
+            return
         self.warmup.append(ms)
         self.stages["submit_to_worker_collection"].append((now-pending.submitted)*1000.)
         for name, value in pending.trace.items():
@@ -99,7 +123,7 @@ class Automatic:
             elif name in ("source", "review", "method", "scope", "walls_error", "floor_error",
                           "compact_error"):
                 self.routes[name+"_"+str(value)[:72]] += 1
-        if pending.serial != self.serial or now-pending.submitted > 2.0:
+        if pending.serial != self.serial or now-pending.submitted > 2.0 or stop.requested is not None:
             self.stats["orphaned"] += 1
             self.reasons["expired_worker" if pending.serial == self.serial else "old_segment"] += 1
             return
@@ -173,7 +197,7 @@ class Automatic:
         self.job = self.pool.submit(acquire.initialize, self.geom, ring, self.rays,
                                     trace=self.pending.trace, refinement=self.refinement,
                                     uprights=self.uprights, compact=self.compact,
-                                    temporal_guard=self.temporal_guard)
+                                    temporal_guard=self.temporal_guard, checkpoint=self.pending.stop)
         self.stats["attempts"] += 1
 
     def _check(self, frame, meta, data, now):
@@ -344,8 +368,9 @@ class Automatic:
                     stages_ms={k: quantiles(tuple(v)) for k, v in self.stages.copy().items()})
 
     def close(self):
-        self.pool.shutdown(wait=True, cancel_futures=True)
         self.reset()
+        self.pool.shutdown(wait=True, cancel_futures=True)
+        self.job = self.pending = None
 
 
 def stamp_time(ring):
