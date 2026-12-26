@@ -1,7 +1,7 @@
 # Explicit SRAM-only local bench. No flash, server, adapter or Windows changes.
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidatePattern('^(guard42|osr[12]|osr[23]_guard42)_\d{8}_\d{6}_\d{6}_s[123]$')][string]$Run,
+    [Parameter(Mandatory)][ValidatePattern('^(guard42|osr[12]|osr[23]_guard42|dim42)_\d{8}_\d{6}_\d{6}_s[123]$')][string]$Run,
     [ValidatePattern('^osr3_host_\d{8}_\d{6}_\d{6}\.json$')][string]$Bridge,
     [Parameter(Mandatory)][int]$Interface,
     [Parameter(Mandatory)][string]$LocalAddress,
@@ -30,6 +30,9 @@ $env:PG200_LOCAL_IP=$LocalAddress
 if($Run.StartsWith('osr3_guard42_')){
     if(!$Bridge){throw 'OSR3 requires its explicit native/RTL witness'}
     $row=python -s -B -X utf8 "$PSScriptRoot/qualification_osr3.py" $Run $Bridge
+}elseif($Run.StartsWith('dim42_')){
+    if($Bridge -or !$Run.EndsWith('_s1')){throw 'DIM42 must use its own OSR2 s1 evidence'}
+    $row=python -s -B -X utf8 "$PSScriptRoot/qualification_dim42.py" $Run
 }else{
     if($Bridge){throw 'OSR3 evidence cannot be supplied to another station'}
     $row=python -s -B -X utf8 "$PSScriptRoot/qualification.py" $Run
@@ -39,10 +42,14 @@ $data=$row|ConvertFrom-Json
 if($Bridge -and ($data.host.bridge -cne $Bridge -or $data.host.reader.transport -cne 'OSR3' -or
    $data.host.reader.native.variant -cne 'ready3' -or
    $data.host.witness -notmatch '^[a-f0-9]{64}$')){throw 'Invalid OSR3 host/RTL witness'}
+$protocol=if($Run.StartsWith('dim42_')){'OSR2'}elseif($Run.StartsWith('osr')){$Run.Substring(0,4).ToUpperInvariant()}else{'OSC9'}
+if($Run.StartsWith('dim42_') -and ($data.dim_camera.firmware -cne 'OSR2_DIM42' -or
+    ($data.dim_camera.extra_step -join ',') -cne '15680,372' -or
+    $data.dim_camera.parser -cnotmatch '^[a-f0-9]{64}$')){throw 'Unbound DIM42 operating point'}
 if(!$data.receipt -or $data.epoch -ne 99 -or $data.sensor_class -ne 42 -or
    $data.measurement_verified -ne $false -or !$data.pass_internal -or !$data.private -or
    $data.mode -ne 'sram_only' -or $data.port -ne 52010 -or $data.run -ne $Run -or
-   $data.transport -ne $(if ($Run.StartsWith('osr')){$Run.Substring(0,4).ToUpperInvariant()}else{'OSC9'})){throw 'Unqualified image'}
+   $data.transport -cne $protocol){throw 'Unqualified image'}
 $bit=(Resolve-Path -LiteralPath $data.file).Path.Replace('\','/')
 if ($bit -match '[^\x20-\x7e]|[{}]' -or !$bit.EndsWith('/contest_board_v9.sbit') -or
     (Get-FileHash -LiteralPath $bit).Hash -ne $data.sha){throw 'Unexpected image path or hash'}

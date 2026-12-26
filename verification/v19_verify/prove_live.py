@@ -10,7 +10,8 @@ import time
 from dev_roll import require
 from dev_pixels import sha, stamp, get, store, RESULTS
 from geometry_v11.v19 import osr3_live as cloud_input
-from qualification_osr3 import decode
+from qualification_dim42 import decode
+from dim_receiver import parser_for
 import bringup as bench
 
 
@@ -46,7 +47,7 @@ def run(wired, seconds=16, reader="iocp", uart="COM9"):
                   receiver=cloud_input.versions(reader, mode), entry=sha(Path(__file__)), audit=sha(Path(bench.__file__))))
     stop, ready = threading.Event(), threading.Event()
     packets, problem, rows, samples = [], [], [], []
-    parser = bench.Parser()
+    parser = parser_for(binding)
     thread = threading.Thread(target=bench.read_uart, args=(uart, stop, ready, packets, parser, problem),
                               name="c1_d1", daemon=True)
     fifo = deque()

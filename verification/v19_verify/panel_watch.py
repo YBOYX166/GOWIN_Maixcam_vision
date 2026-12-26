@@ -12,17 +12,20 @@ import time
 from types import SimpleNamespace
 
 from dev_roll import require, read, save
-from dev_pixels import RESULTS, sha
+from dev_pixels import RESULTS, sha, get
 import raster_meter as meter
+import dim_receiver
 
 
-def settings(rows, identities):
+def settings(rows, identities, *, binding=None):
     """Summarize validated C1 commits, including IDs not received via UDP."""
+    extended=dim_receiver.enabled(binding)
     require(rows and len(rows)==len(identities), "C1 illumination records missing")
     for r,i in zip(rows,identities):
         require(len(r)==6 and all(type(n) is int for n in r) and r[0]==i and
-                0<=r[1]<=255*192 and 0<=r[2]<=255*192 and 16<=r[3]<=15680 and
-                16<=r[4]<=248 and 0<=r[5]<256, "invalid C1 illumination record")
+                0<=r[1]<=255*192 and 0<=r[2]<=255*192 and
+                dim_receiver.permitted(r[3],r[4],extended) and 0<=r[5]<256,
+                "invalid C1 illumination record")
     def scale(k):
         v=[r[k] for r in rows]
         return [round(x/192.,3) for x in (min(v),median(v),max(v))]
@@ -34,10 +37,11 @@ def settings(rows, identities):
 
 
 class Watch:
-    def __init__(self):
+    def __init__(self, binding=None):
         self.optics = []
         self.pairs = []
-        self.bus, self.rows = meter.Bus(self.observe, self.observe_pair), []
+        decoder=dim_receiver.decode if dim_receiver.enabled(binding) else meter.camera
+        self.bus, self.rows = meter.Bus(self.observe, self.observe_pair, decoder), []
         self.stop, self.ready = Event(), Event()
         self.failure = None
 
@@ -102,7 +106,8 @@ def load(name, station, browser):
     bus = SimpleNamespace(c1=item["c1"],d1=item["d1"],cnt=Counter(item["counts"]))
     counters = meter.summarize(item["samples"], bus, 42)
     if "illumination" in item:
-        counters["illumination"]=settings(item["illumination"], bus.c1)
+        binding=get(RESULTS/station/"start.json")["binding"]
+        counters["illumination"]=settings(item["illumination"], bus.c1, binding=binding)
     both = set(bus.c1) & set(bus.d1)
     return (item["samples"], counters, both)
 

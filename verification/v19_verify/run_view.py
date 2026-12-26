@@ -61,7 +61,7 @@ def run(proof, seconds, views, worker, reader, port, legacy_surface=False, pipel
             start = get(RESULTS/station/"start.json")
             require(start["trial19"]==proof and start["registered"] and not start["history"], "trial mismatch")
             print("station",station,"local only",flush=True)
-            with (PanelWatch() if query_com9 else nullcontext()) as panel, \
+            with (PanelWatch(start["binding"]) if query_com9 else nullcontext()) as panel, \
                     (Watch() if nic else nullcontext()) as counters:
                 try:
                     cp = sp.run(test, cwd=ROOT, capture_output=True, encoding="utf-8", errors="replace",
