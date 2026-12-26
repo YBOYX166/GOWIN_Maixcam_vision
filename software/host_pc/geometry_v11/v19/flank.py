@@ -296,7 +296,8 @@ def profile(ev, cam, face, *, side):
     )
 
 
-def solve(ev, cam, frames, *, checkpoint=uninterrupted, trace=None, wall_cache=None, zones=None):
+def solve(ev, cam, frames, *, checkpoint=uninterrupted, trace=None, wall_cache=None,
+          zones=None, timing=None):
     """Calculate a hypothesis and require spatial, temporal and optical agreement."""
     trace = {} if trace is None else trace
     wall = dominant(ev, cam, checkpoint, wall_cache)
@@ -327,7 +328,11 @@ def solve(ev, cam, frames, *, checkpoint=uninterrupted, trace=None, wall_cache=N
     checkpoint("fold_witness")
     if zones is not None:
         zones.disjoint(box)
-    field_solve.witness(corners, frames, cam)
+    if timing is None:
+        field_solve.witness(corners, frames, cam)
+    else:
+        from . import burst_fast
+        burst_fast.witness(corners, frames, cam, trace=timing)
     visibility.check(frames, cam, box)
     solid_evidence.outside(box, cam, ev.observed)
     checkpoint("fold_refit")
@@ -473,10 +478,11 @@ class Probe:
         return visible(model, self.cam, self.lock.engine.patch.supported, frame)
 
 
-def seed(ev, cam, frames, zones, rays, wall_cache, checkpoint):
+def seed(ev, cam, frames, zones, rays, wall_cache, checkpoint, *, timing=None):
     """Uses evidence from the same immutable eight-frame burst. No extra captures."""
     checkpoint("facets")
-    _, box, engine = solve(ev, cam, frames, checkpoint=checkpoint, wall_cache=wall_cache, zones=zones)
+    _, box, engine = solve(ev, cam, frames, checkpoint=checkpoint, wall_cache=wall_cache,
+                           zones=zones, timing=timing)
     checkpoint("facets_observed")
     guard = PreviewGuard(frames[-1], rays, box, zones) if zones is not None else None
     return Probe(engine, lightcurve(ev.eyes), ev.observed[1], guard, cam)

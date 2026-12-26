@@ -99,9 +99,13 @@ def cold(frames, cam, *, rays=None, trace=None, uprights=False, compact=False,
         need(rays is not None, "moved_surface")
         zones = scan.inspect(rays) if scan is not None else scoped_motion.inspect(frames, rays)
         trace["zones"] = zones.trace()
-        ev = zones.evidence(frames)
+    if facet_slot is not None:
+        # Only the explicitly enabled, verified E99 path uses the optional
+        # vector reduction. Masks and split-half evidence are unchanged.
+        from . import burst_fast
+        ev = burst_fast.evidence(frames, zones, trace=trace)
     else:
-        ev = native.Evidence(frames)
+        ev = zones.evidence(frames) if zones is not None else native.Evidence(frames)
     trace["evidence_ms"] = 1000.*(perf_counter()-before)
     checkpoint("evidence")
     try:
@@ -160,7 +164,8 @@ def cold(frames, cam, *, rays=None, trace=None, uprights=False, compact=False,
                 from . import flank
                 begin = perf_counter()
                 try:
-                    preview = flank.seed(ev, cam, frames, zones, rays, cache[0], checkpoint)
+                    preview = flank.seed(ev, cam, frames, zones, rays, cache[0], checkpoint,
+                                         timing=trace)
                     checkpoint("open_faces")
                     facet_slot.append(preview)
                 except measure.NUMERIC as refusal:

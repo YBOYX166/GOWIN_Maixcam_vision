@@ -317,7 +317,7 @@ def exercise(proof, sizes, repeats, spacing, limit):
     from selection import data, current_trial
     from prove_live import session
     from geometry_v11.studio import cadence, stream
-    from geometry_v11.v19 import cold_extra
+    from geometry_v11.v19 import cold_extra, burst_fast
     import inject_recovery
     require(8 <= limit <= 240 and 1 <= repeats <= 8, "trial budget")
     current_trial(data(proof))
@@ -326,6 +326,7 @@ def exercise(proof, sizes, repeats, spacing, limit):
     require(cadence.speed(geom)==42 and mode in ("OSR2","OSR3"), "unsupported timing")
     def sources():
         return version(Path(__file__),Path(inject_recovery.__file__))
+    fast_burst = burst_fast.connect()
     start = sources()
     ctx = get_context("spawn")
     campaign = Campaign(ctx.Value("Q",0), tuple(sizes)*repeats, spacing)
@@ -352,6 +353,7 @@ def exercise(proof, sizes, repeats, spacing, limit):
          injection_site="host_IOCP_before_assembly", simulated_hardware=False, real_camera=True, natural=False,
          qualifies_rate=False, metric_accuracy=False, decoder=dict(view.dec.counts),
          rebinds=info["rebinds"], relay_omitted=info["relay"]["omitted"],
+         burst=fast_burst.digest if fast_burst is not None else None,
          cold=fast.digest if fast is not None else None, change=report.get("change_kernel_sha256"),
          pose=report.get("pose_kernel_sha256"), counts=report["counts"], routes=report["routes"],
          stages_ms=report["stages_ms"], **result))

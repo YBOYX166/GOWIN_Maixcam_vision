@@ -125,7 +125,7 @@ def confirm(group, uv, rays, d, ev, cam):
     return Wall(n, dmm, xyz, sigma)
 
 
-def partition(hypotheses, uv, rays, depth, ev, cam):
+def partition(hypotheses, uv, rays, depth, ev, cam, *, verify=None):
     """Return corner cells to their nearest face after greedy plane peeling.
 
     At long range the disparity separation of two orthogonal faces can
@@ -133,6 +133,8 @@ def partition(hypotheses, uv, rays, depth, ev, cam):
     assign those samples before testing the independently measured spans.
     A wall cannot annex cells outside its original local neighbourhood.
     """
+    if verify is None:
+        verify = confirm
     eligible = []
     x, y = (uv//8).T
     for ids, _ in hypotheses:
@@ -154,7 +156,7 @@ def partition(hypotheses, uv, rays, depth, ev, cam):
         for i in range(len(walls)):
             group = np.flatnonzero(nearest == i)
             need(len(group) >= 10, "unsupported_secondary")
-            walls[i] = confirm(group, uv, rays, depth, ev, cam)
+            walls[i] = verify(group, uv, rays, depth, ev, cam)
     return walls
 
 
@@ -187,12 +189,18 @@ def upright(a, b, cam):
 
 def find(ev, cam, frames, *, checkpoint=uninterrupted, wall_cache=None):
     """No rule in this method supplies dimensions except the stereo solver."""
-    uv, rays, depth = tiles(ev, cam)
+    # The enhanced preview has its own hot path. The offline reference
+    # and callers without a per-burst cache retain the original kernels.
+    grid, peel, verify = tiles, candidates, confirm
+    if wall_cache is not None:
+        from . import wall_fast
+        grid, peel, verify = wall_fast.tiles, wall_fast.candidates, wall_fast.confirm
+    uv, rays, depth = grid(ev, cam)
     hypotheses = []
-    for ids in candidates(uv, rays, depth):
+    for ids in peel(uv, rays, depth):
         checkpoint("wall_candidate")
         try:
-            hypotheses.append((ids, confirm(ids, uv, rays, depth, ev, cam)))
+            hypotheses.append((ids, verify(ids, uv, rays, depth, ev, cam)))
         except measure.NUMERIC:
             pass
     if wall_cache is not None:
@@ -206,7 +214,7 @@ def find(ev, cam, frames, *, checkpoint=uninterrupted, wall_cache=None):
         return discover_roof.find(hypotheses[0][1], uv, rays, depth, ev, cam)
     need(2 <= len(hypotheses) <= 12, "unresolved_uprights")
     checkpoint("wall_partition")
-    walls = partition(hypotheses, uv, rays, depth, ev, cam)
+    walls = partition(hypotheses, uv, rays, depth, ev, cam, verify=verify)
     options = []
     for a, b in combinations(walls, 2):
         try:

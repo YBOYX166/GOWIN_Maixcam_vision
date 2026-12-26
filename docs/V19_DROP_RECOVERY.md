@@ -117,6 +117,31 @@ python -s -B -X utf8 verification/v19_verify/test_impaired_wire.py -v
 python -s -B -X utf8 verification/v19_verify/impaired_wire.py proof19_本机编号 --sizes 1 2 3 5 --repeats 4 --spacing 12 --limit 62
 ```
 
+## 先复验等价性，再量现场收敛时间
+
+增强 E99 的新一代搜索仍只使用自己的 8 对完整曝光。旧代提供的空间尺寸、投票和观察区域全部作废。
+
+- [墙面搜索](../software/host_pc/geometry_v11/v19/wall_fast.py)只缓存不可写的 640 × 480 网格地址。保持 intp 排序、相等 Q6 的取点次序、128 行 float32 求分、候选抽样、拆分面复核和拒绝顺序。原实现继续服务常规路径。
+- [八帧证据](../software/host_pc/geometry_v11/v19/burst_fast.py)对只读连续的 8 帧像素进行可选 AVX2 归约，同时保留全部、前四、后四三窗的原生掩码和中位取值。两面复核仍在每个半窗单独检查支持面积、可用单元和冲突。缺少可选库时走参考算法，装了一半、源码变化或 DLL 摘要不符时拒绝加载。
+- [数值核对](../verification/v19_verify/test_burst_fast.py)和[墙面核对](../verification/v19_verify/test_wall_fast.py)各 6 项通过。单核合成双面搜索中位从 30.49 到 22.69 ms。独立 700 mm 合成案例八帧归约从 9.61 到 3.48 ms，面内复核从 13.89 到 5.79 ms。这组数据不包括等相机、操作系统调度、重复提名或网页绘制。
+
+| 现场批次 | 计划 / 隔离 / 重新确认双面 | 500 ms 内 | P50 / P95 / 最大 ms | 单项计算中位 ms |
+|---|---|---:|---|---|
+| 04:24 原路径 | 16 / 16 / 16 | 0 | 586 / 1094 / 1273 | 搜墙 82.15，证据 34.69 |
+| 04:26 优化搜墙 | 16 / 16 / 16 | 1 | 542 / 978 / 1083 | 搜墙 61.40 |
+| 04:31 再加八帧归约 | 20 / 17 / 17 | 3 | 711 / 993 / 1084 | 证据 16.99，交付任务 241.73 |
+
+第三轮发生三次额外的实际断流，三次均算未确认，不进入时间分位数。51 次搜索调用走了 AVX2 归约，23 次到达 AVX2 面内复核，15 次拒绝不稳定墙面。完整耗时还取决于候选是否首轮通过和当时的机器负载。该轮不支持“已解决半秒恢复”的结论。
+
+本机回执按时序为 `impaired_wire_20261227_042655_485548.json` 与 `impaired_wire_20261227_043117_934900.json`。对应 SHA-256 为 `1c0b222aec0b317b8a400ab6806ae79cba6ff31869847919acc245a17336d559` 和 `d2162a3c55105cfb8af25d6d0040e9487004cde34f70d889e16df44516400fe4`。
+
+```powershell
+python -s -B -X utf8 verification/v19_verify/test_wall_fast.py -v
+python -s -B -X utf8 verification/v19_verify/test_burst_fast.py --build --bench -v
+python -s -B -X utf8 verification/v19_verify/test_flank.py
+python -s -B -X utf8 verification/v19_verify/test_epoch_reacquire.py -v
+```
+
 ## 运行
 
 仓库根目录下，前两条只使用构造事件，第三条检查本机已有回执。最后一条需按本机已选定的板测凭证填写，先关闭占用同一个 UDP 接收端的工作站。最后一条命令每次执行后生成一个独立数值回执，缺文件、摘要不符和实际曝光复用均拒绝。
