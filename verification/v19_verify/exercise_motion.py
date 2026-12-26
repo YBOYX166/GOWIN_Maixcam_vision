@@ -179,15 +179,15 @@ def reconcile(pipe,profile,state,events,steps):
                 render_errors=state["errors"])
 
 
-def trial():
+def trial(mode="OSR2", workers=2):
     if not os.environ.get("NODE_PATH"):
         print("Node must be able to resolve playwright.",flush=True)
     scene=rays.Scene(z=1220.)
-    engine=Fixture(scene,"OSR2")
+    engine=Fixture(scene,mode)
     profile=Profile()
     steps=[name for name,count in SCHEDULE for _ in range(count)]
     events={}
-    samples=generated_records(engine,steps,2)
+    samples=generated_records(engine,steps,workers)
     profile.begin=time.perf_counter()
     with SimPanel(engine.view,engine.geom,automatic=True,diagnostics=True,chart=True,
                   registration_grid=engine.grid,refinement="refine",profiler=profile) as pipe:
@@ -206,7 +206,7 @@ def trial():
     record.update(accelerated=pipe.auto.kernels is not None,
                   kernel_counts={name:pipe.auto.stats[name] for name in
                                  ("fast_inputs","fast_patches","portable_inputs","portable_patches")})
-    record.update(type="generated_headless_motion",protocol="OSR2",board=False,blind=False,images=False,
+    record.update(type="generated_headless_motion",protocol=mode,board=False,blind=False,images=False,
                   measured_screen=False,accuracy_verified=False,
                   emulated_hz=round((len(events)-1)/(events[len(events)]-events[1]),3),
                   scheduler_delay_ms=summary([1000.*(t-start-(i-1)*PERIOD) for i,t in events.items()]),
@@ -226,4 +226,8 @@ def trial():
 
 
 if __name__=="__main__":
-    trial()
+    import argparse
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--mode",choices=("OSR2","OSR3"),default="OSR2")
+    p.add_argument("--workers",type=int,choices=(1,2),default=2)
+    trial(**vars(p.parse_args()))

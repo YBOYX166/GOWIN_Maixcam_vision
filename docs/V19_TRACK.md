@@ -4,6 +4,34 @@
 
 本页记录默认运动控制器的接口和离线对照。原有帧契约、测量模式、首建和静态门槛见 [V19 自动建模](V19_AUTOMATIC.md)。目前的转动、平移和故障注入使用独立解析曝光，尚缺同机位实物运动的端到端记录。不能从这里推断板端实测帧率或实物测量精度。
 
+## 用两种传输格式回放同一段动作
+
+[合成双目输入](../verification/v19_verify/exercise_chain.py)每帧独立生成灰度、Q6、支撑位和帧证书。[OSR3 打包器](../verification/v19_verify/osr3_fixture.py)与逐符号参考核对了 2 × 1,067 个报文，另测 10 个非法编码。放置、平移、停稳、遮挡、搬走、放回和单眼异常共 7 种状态，两版解码后的原字节、证书、三维点槽、帧校验和支撑方向逐项相同。
+
+[运动回放](../verification/v19_verify/exercise_motion.py)用独立浏览器绘制 491 个输入，按约 42.02 Hz 的节拍投送。包括 10 帧连续平移、15 帧遮挡、12 帧单眼错误和 64 帧空场。各跑一次，生成过程在内存完成，绕过物理网卡、光学曝光和真实副屏。两次投送均通过节拍检查，但不是相同系统负载。不能把两列之差视为传输协议单独带来的改善。
+
+|本次观测|OSR2|OSR3|
+|---|---:|---:|
+|不同绘制帧数|471|469|
+|绘制平均帧率 / 最差十秒帧数|40.33 / 400|40.14 / 399|
+|首次放置、平移停稳、重新放回到首次三边，ms|1313 / 203 / 820|1142 / 153 / 761|
+|以上三段各扣去一秒后的有效三边绘制率|35.20 / 38.59 / 40.61|36.95 / 39.06 / 39.64|
+|10 个平移输入中独立姿态绘制数|6|8|
+|最长撤销时间，ms|94.02|80.02|
+|错误场景误发完整三边 / 渲染错误|0 / 0|0 / 0|
+
+两版在三段静止的检测窗口都超过 30 帧/秒，但首次放置都未达到一秒内成模。OSR3 的最差十秒差一帧达到 400，不能四舍五入宣称通过。移动轮廓未算入静止三边更新。两次测试都未检验毫米精度。
+
+在能解析 Playwright 且已安装 Edge 的环境，从仓库根目录逐条执行，不要同时运行两个回放。
+
+```powershell
+python -s -B -X utf8 verification/v19_verify/osr3_fixture.py
+python -s -B -X utf8 verification/v19_verify/exercise_motion.py --mode OSR2 --workers 1
+python -s -B -X utf8 verification/v19_verify/exercise_motion.py --mode OSR3 --workers 1
+```
+
+本地两份 `generated_motion` 回执依次为 `20261226_212551_808293`、`20261226_212702_233396`，SHA-256 前 16 位为 `08fc1e77c4331e3c`、`da2be6a3eb82fcce`。
+
 ## 工作站接入
 
 [正式工作站](../verification/v11_verify/contest_studio.py)的 `--trial19` 默认使用 `refine`。当 [Stream](../software/host_pc/geometry_v11/studio/stream.py) 收到正确的注册网格后，已调用 [track_session.Automatic](../software/host_pc/geometry_v11/v19/track_session.py)，同时启用前后半窗检验。选择 `seed` 或 `six` 时仍可用 [session.Automatic](../software/host_pc/geometry_v11/v19/session.py) 做对照。接收、帧证书、活动窗口和关闭方式保持一致。

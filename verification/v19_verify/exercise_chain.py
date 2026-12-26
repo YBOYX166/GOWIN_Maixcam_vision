@@ -96,7 +96,11 @@ class Fixture:
         # Opposite principal-point offsets of one full raw pixel per eye.
         # Keep the production guard that rejects identity/row-only grids.
         self.grid = rays.grid(left=16, right=-16)
-        self.rx = new(self.geom, self.grid, mode)
+        if mode == "OSR3":
+            from test_osr3_input import new as new3
+            self.rx = new3(self.geom, self.grid)
+        else:
+            self.rx = new(self.geom, self.grid, mode)
         self.view = cloud_input.View(self.geom, self.rx.delivery.memory)
         self.link = self.rx.delivery.link
         self.left = scene.render()
@@ -132,14 +136,19 @@ class Fixture:
         # the CRC and the XYZ slots. Do not change a received observation.
         raw["conf"] &= 254
         raw["conf"] |= support_profile.reference(raw["disp_q"], raw["conf"]).astype("u1")
-        pack, _, _ = encode(raw, self.grid, i, TICK*i, self.geom, only=self.mode)
+        base = "OSR2" if self.mode == "OSR3" else self.mode
+        pack, blob, xyz = encode(raw, self.grid, i, TICK*i, self.geom, only=base)
         # Prepare the native socket records BEFORE the timed phase. Lighting
         # simulation and NumPy reference point generation are not camera work.
-        data = pack[self.mode]
+        data = pack[base]
+        if self.mode == "OSR3":
+            from osr3_fixture import datagrams
+            data = datagrams(blob,xyz,data[-1][32:96],i,self.geom.wire)
         length = len(data[0])
         block = np.zeros((len(data), mi.STRIDE), "u1")
         block[:,8:16].view("<u4")[:] = length, 1
-        block[:,16:16+length] = np.frombuffer(b"".join(data), "u1").reshape(len(data),length)
+        block[:,16:16+length] = (data if self.mode == "OSR3" else
+                                 np.frombuffer(b"".join(data), "u1").reshape(len(data),length))
         return block
 
     def send(self, packets):
@@ -230,7 +239,7 @@ def trial(mode="OSR2", refine="refine", z=1220., work=2):
 
 if __name__ == "__main__":
     p=argparse.ArgumentParser()
-    p.add_argument("--mode",choices=("OSR1","OSR2","OSC9"),default="OSR2")
+    p.add_argument("--mode",choices=("OSR1","OSR2","OSR3","OSC9"),default="OSR2")
     p.add_argument("--refine",choices=("seed","six","refine"),default="refine")
     p.add_argument("--z",type=float,default=1220.)
     p.add_argument("--work",type=int,default=2)
