@@ -108,8 +108,14 @@ def cold(frames, cam, *, rays=None, trace=None, uprights=False, compact=False,
         ev = zones.evidence(frames) if zones is not None else native.Evidence(frames)
     trace["evidence_ms"] = 1000.*(perf_counter()-before)
     checkpoint("evidence")
+    floor_args = {}
+    if facet_slot is not None:
+        # The E99 worker still fits and verifies the floor before considering
+        # a wall. Only native cell selection and residual storage differ.
+        from . import support_cold_fast
+        floor_args["numeric"] = support_cold_fast
     try:
-        chart, plane = support.fit(ev, cam, moving if zones is None else zones.retained)
+        chart, plane = support.fit(ev, cam, moving if zones is None else zones.retained, **floor_args)
         trace.update(floor=plane, floor_observed=True)
     except measure.NUMERIC as exc:
         if not uprights or str(exc) not in NO_FLOOR:

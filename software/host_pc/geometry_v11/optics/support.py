@@ -5,7 +5,7 @@ from ..panels import need
 from . import native
 
 
-def seed(evidence, slot, cam):
+def _sample(evidence, slot, cam):
     fb = cam["fx"]*cam["baseline_mm"]
     h,w = evidence.med.shape[1:]
     last = evidence.items[slot]["disp_q"].astype("f")/64.-cam["d_cx"]
@@ -23,6 +23,15 @@ def seed(evidence, slot, cam):
     keys = tops[np.unique(cell[tops],return_index=True)[1]]
     y,x = y[keys],x[keys]
     d = last[y,x].astype(float)
+    return x,y,d,rng
+
+
+def seed(evidence, slot, cam, *, numeric=None):
+    """Share the entire geometric solver, including rank and coverage gates."""
+    fb = cam["fx"]*cam["baseline_mm"]
+    h,w = evidence.med.shape[1:]
+    draw = _sample if numeric is None else numeric.sample
+    x,y,d,rng = draw(evidence,slot,cam)
     rays = panels.rays(np.column_stack([x,y]),cam)
     ids = rng.integers(len(d),size=(5200,3))
     ids = ids[abs(np.linalg.det(rays[ids]))>.01]
@@ -38,8 +47,11 @@ def seed(evidence, slot, cam):
     best = -1.
     for start in range(0,len(norm),192):
         pv = norm[start:start+192]
-        err = (r@pv.T.astype("f")-cols)/errs
-        merit = np.maximum(0.,1.-err*err).T@wt
+        if numeric is None:
+            err = (r@pv.T.astype("f")-cols)/errs
+            merit = np.maximum(0.,1.-err*err).T@wt
+        else:
+            merit = numeric.score(r,pv,cols,errs,wt)
         peak = merit.argmax()
         if merit[peak]>best:
             best = merit[peak]
@@ -61,8 +73,9 @@ def seed(evidence, slot, cam):
     return plane
 
 
-def dense(evidence, slot, cam):
-    start = seed(evidence,slot,cam)
+def dense(evidence, slot, cam, *, numeric=None):
+    start = (seed(evidence,slot,cam) if numeric is None else
+             seed(evidence,slot,cam,numeric=numeric))
     h,w = evidence.med.shape[1:]
     fb = cam["fx"]*cam["baseline_mm"]
     disp = evidence.med[slot].astype("f8")/64.-cam["d_cx"]
@@ -95,10 +108,11 @@ def dense(evidence, slot, cam):
                        normal=(-plane/norm).tolist(), cells=cells, sigma_px=noise)
 
 
-def fit(evidence, cam, motion):
+def fit(evidence, cam, motion, *, numeric=None):
     need(0.<=motion<=1., "moved_surface")
-    plane, description = dense(evidence,0,cam)
-    others = [dense(evidence,i,cam)[0] for i in (1,2)]
+    kwargs = {} if numeric is None else dict(numeric=numeric)
+    plane, description = dense(evidence,0,cam,**kwargs)
+    others = [dense(evidence,i,cam,**kwargs)[0] for i in (1,2)]
     xy = np.array([[x,y] for x in (0.,639.) for y in (240.,479.)])
     rays = panels.rays(xy,cam)
     spread = [float(np.max(abs(rays@(p-plane)))) for p in others]
