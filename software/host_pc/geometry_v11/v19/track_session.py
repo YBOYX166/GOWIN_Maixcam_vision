@@ -143,6 +143,12 @@ class Follow:
 class Automatic(session.Automatic):
     """Same constructor as session.Automatic. A missing pose must be erased."""
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if self.open_faces and self.rate == 42 and self.geom.wire.epoch == 99:
+            from . import pose_kernel
+            self.pose_kernel = pose_kernel.connect()
+
     def _process(self, ring, meta, data, now):
         before = self.live
         if isinstance(before, Follow):
@@ -205,4 +211,6 @@ class Automatic(session.Automatic):
         result = super().report()
         result["algorithm"] = "registered_v19_with_motion_pose"
         result["accelerated"] = self.kernels is not None
+        if self.pose_kernel is not None:
+            result["pose_kernel_sha256"] = self.pose_kernel.digest
         return result

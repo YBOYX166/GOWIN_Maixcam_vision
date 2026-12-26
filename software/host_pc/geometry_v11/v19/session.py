@@ -51,6 +51,7 @@ class Automatic:
         self.geom = geom
         self.rate = cadence.speed(geom)
         self.kernels = kernels
+        self.pose_kernel = None
         self.refinement, self.uprights = refinement, uprights
         self.compact = compact
         self.temporal_guard = temporal_guard or compact
@@ -123,6 +124,9 @@ class Automatic:
         if self.kernels is not None:
             from .probe_backend import install
             install(probe.lock.engine, self.kernels, self.stats)
+        if self.pose_kernel is not None:
+            from . import pose_kernel
+            pose_kernel.install(probe.lock, self.pose_kernel, self.stats)
         self.stats["facets_nominated"] += 1
         self.retry = now+1.5
         return True
@@ -230,6 +234,9 @@ class Automatic:
             # workstations and sealed optical experiments keep their backend.
             from .probe_backend import install
             install(self.live.lock.engine, self.kernels, self.stats)
+        if self.pose_kernel is not None:
+            from . import pose_kernel
+            pose_kernel.install(self.live.lock, self.pose_kernel, self.stats)
         self.anchors = pending.crcs
         self.first_time = pending.start_time
         self.ready_time = now
