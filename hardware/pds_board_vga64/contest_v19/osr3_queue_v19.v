@@ -56,21 +56,17 @@ module osr3_queue_v19 #(
                           CAL_ID!=0 && STEP!=0 && F_B!=0 && PREFIX!=0 &&
                           AW>=2 && DEPTH<1066 && PERIOD>=1490 && PERIOD<=4095 &&
                           HIGH>=3 && HIGH<DEPTH);
-    // Each slot takes 144 pairs, including unused words after the tail.
-    // The slot base (144*i) changes only on a pointer increment.
-    (* syn_ramstyle="block_ram" *) reg [71:0] payload[0:DEPTH*144-1];
+    // Bank42: each slot owns all 144 pairs. Split the 128+16 ranges
+    // before indexing so each true dual-clock array has power-of-two depth.
+    (* syn_ramstyle="block_ram" *) reg [71:0] payload0[0:DEPTH*128-1];
+    (* syn_ramstyle="block_ram" *) reg [71:0] payload1[0:DEPTH*16-1];
     (* syn_ramstyle="block_ram" *) reg [95:0] tags[0:DEPTH-1];
-    function [AW+7:0] block_base;
-        input [AW-1:0] slot;
-        begin block_base={1'b0,slot,7'd0}+{4'd0,slot,4'd0};end
-    endfunction
     reg [AW:0] wp,wg,rp,rg;
     (* ASYNC_REG="TRUE" *) reg [AW:0] rs1,rs2,ws1,ws2;
     wire [AW:0] wn=wp+1'b1,rn=rp+1'b1;
     wire full=wg=={~rs2[AW:AW-1],rs2[AW-2:0]};
     wire empty=rg==ws2;
     wire [AW-1:0] wslot=wp[AW-1:0],rslot=rp[AW-1:0];
-    reg [AW+7:0] wbase,rbase;
     reg [31:0] id,crc;
     reg [15:0] index,skew;
     reg [7:0] addr;
@@ -97,21 +93,21 @@ module osr3_queue_v19 #(
     // and the upstream camera, stats and depth owner now authorizes release.
     wire commit=active && accept && !abort_frame && !open_frame && !valid &&
                 complete && own_tail && !odd && addr==0 && !failed && !full;
-    wire [AW+7:0] write_at=wbase+{{AW{1'b0}},addr};
     always @(posedge clk)begin
-        if(push && odd)payload[write_at]<={encoded,even_word};
+        if(push && odd && !addr[7])payload0[{wslot,addr[6:0]}]<={encoded,even_word};
+        if(push && odd &&  addr[7])payload1[{wslot,addr[3:0]}]<={encoded,even_word};
         if(emit || commit)tags[wslot]<={id,index,skew,commit ? ~crc : 32'd0};
     end
     always @(posedge clk)begin
         if(rst)begin
-            wp<=0;wg<=0;rs1<=0;rs2<=0;wbase<=0;
+            wp<=0;wg<=0;rs1<=0;rs2<=0;
             active<=0;complete<=0;failed<=0;id<=0;skew<=0;have_id<=0;
             index<=0;addr<=0;odd<=0;crc<=32'hffffffff;x<=0;y<=0;
             commits<=0;rejects<=0;overruns<=0;
         end else begin
             rs1<=rg;rs2<=rs1;
             if(emit || commit)begin
-                wp<=wn;wg<=wn^(wn>>1);wbase<=block_base(wn[AW-1:0]);
+                wp<=wn;wg<=wn^(wn>>1);
             end
             if(open_frame)begin
                 if(active)rejects<=rejects+1'b1;
@@ -151,7 +147,9 @@ module osr3_queue_v19 #(
     always @(posedge clk)if(commit)terminal<=certificate;
     always @(posedge tx)begin cert1<=terminal;cert2<=cert1;end
     reg [95:0] meta;
-    reg [71:0] datum;
+    reg [71:0] q0,q1;
+    reg hi_q;
+    wire [71:0] datum=hi_q ? q1 : q0;
     wire [7:0] rd;
     wire busy,done,wire_valid,mac_fault;
     (* syn_preserve=1 *) reg issue;
@@ -161,10 +159,13 @@ module osr3_queue_v19 #(
     wire can_send,pacing_drain;
     osr3_pacer_v19 #(.PERIOD(PERIOD),.HIGH(HIGH),.AW(AW)) pacer(
         tx,trst,start,ws2,rp,can_send,pacing_drain);
-    wire [AW+7:0] read_at=rbase+{{AW{1'b0}},rd};
+    // Both banks and the select bit sample the same TX request.
+    // No additional cycle on either XYZ probes or payload reads.
     always @(posedge tx)begin
         meta<=tags[rslot];
-        datum<=payload[read_at];
+        q0<=payload0[{rslot,rd[6:0]}];
+        q1<=payload1[{rslot,rd[3:0]}];
+        hi_q<=rd[7];
     end
     // Drain tags locally even on link loss, without replay. A new on-wire
     // transaction requires a restored cable, a drained FIFO and ordinal 0.
@@ -178,7 +179,7 @@ module osr3_queue_v19 #(
     wire permitted=armed && cable[2] && (leading || in_sequence);
     always @(posedge tx)begin
         if(trst)begin
-            rp<=0;rg<=0;ws1<=0;ws2<=0;issue<=0;send<=0;cable<=0;rbase<=0;
+            rp<=0;rg<=0;ws1<=0;ws2<=0;issue<=0;send<=0;cable<=0;
             armed<=0;sequence_ok<=0;tx_id<=0;tx_skew<=0;expected<=0;
         end else begin
             ws1<=wg;ws2<=ws1;cable<={cable[1:0],link};
@@ -193,7 +194,7 @@ module osr3_queue_v19 #(
                 tx_id<=meta[95:64];tx_skew<=meta[47:32];expected<=meta[63:48]+1'b1;
             end
             if(done)begin
-                rp<=rn;rg<=rn^(rn>>1);rbase<=block_base(rn[AW-1:0]);
+                rp<=rn;rg<=rn^(rn>>1);
             end
         end
     end
