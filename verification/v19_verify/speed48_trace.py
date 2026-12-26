@@ -17,8 +17,8 @@ import speed48_source as src
 HERE = Path(__file__).resolve().parent
 OUT = HERE.parents[1] / ".sim_out" / "v19"
 PINS = OUT / ("board19_osr3_pins_" + src.PARENT[5:])
-TRIAL = "8266bb397741a9a09e8a038a13ba0fa7b47645fa8491156115dcf9bc6a22f3aa"
-PACKETS = "b855bfc49a478bd6242886900755499a3c9c4ed4a739c8014b0b2bbfed4c9f2d"
+TRIAL = "9da6d07af80a4d15493de2eb5aeba4d3192812ae208c5e84b1fa2f8136ad56d7"
+PACKETS = "5c4eb688514280eea22277049fdd46e21f2e809488681d38964fc62886ba65f4"
 TOP = "tb_dvp_v11"
 CLOCKS = (616000, 133056, 224000, 185625)
 WARM, GUARD, WAIT = 4, 3, 6800
@@ -166,7 +166,7 @@ def fixture():
     scripts = [Path(__file__).resolve(), HERE / "speed48_trace_check.py", HERE / "speed48_source.py",
                HERE / "board19_osr3_packets.py", HERE / "board19_steady.py", HERE / "board19_packets.py",
                HERE / "board19_pacing.py", HERE / "board19_osr3_stage.py", HERE / "board19_pins.py"]
-    record = dict(experiment="speed48_trace_v1", synthetic=True, physical=False, board_top=False,
+    record = dict(experiment="speed48_trace_bank42_v2", synthetic=True, physical=False, board_top=False,
                   parent=src.PARENT, parent_assembly=src.ASSEMBLY, parent_trial=TRIAL,
                   parent_packets=PACKETS, parent_golden=golden["wire"], golden_trace=golden["trace"],
                   synthetic_map=src.digest(speed), synthetic_panel=sha(src.constraints(panel)),
