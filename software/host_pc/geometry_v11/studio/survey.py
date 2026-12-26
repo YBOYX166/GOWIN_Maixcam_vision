@@ -11,7 +11,7 @@ import zlib
 from .. import measure
 from ..panels import need
 from . import tracking, chart_search, chart_sample, chart_refresh, surface_stage
-from . import cargo_points, cargo_voter, chart_span, chart_crossing, cadence
+from . import cargo_points, cargo_voter, chart_span, chart_crossing, cadence, patch_witness
 
 
 def acquire(data, cam, seed):
@@ -154,6 +154,24 @@ class Proposals:
         self.reset()
 
 
+def locate(data, cam, payload, request):
+    """Two alternatives on a single immutable exposure, no cross-frame cache.
+
+    Both paths require the same fresh local plane and binocular observation.
+    A failure in either shared step must reject this exposure. When primary
+    isolation fails the fallback still needs independent posts, a rim, depth
+    breaks and a verified native record. Its failure takes precedence.
+    """
+    if "span" not in request:
+        return chart_sample.locate(data,cam,payload,request)
+    patch = chart_sample.fit(data,cam,request)
+    stereo = patch_witness.stereo(data,cam,patch)
+    try:
+        return chart_sample._locate(data,cam,payload,patch,stereo)
+    except measure.NUMERIC:
+        return chart_span._observe(data,cam,payload,patch,request["span"],stereo)
+
+
 class Locator(surface_stage.Marker):
     """Same ordered privileges as Marker, with an independently acquired candidate."""
     def __init__(self, proposals):
@@ -205,15 +223,7 @@ class Locator(surface_stage.Marker):
                 (x0,y0),(x1,y1) = tracker.site["bounds"]
                 need(max(seed["x0"],x0)<min(seed["x1"],x1) and
                      max(seed["y0"],y0)<min(seed["y1"],y1),"changed_proposal")
-                request = tracker.site
-                try:
-                    current = chart_sample.locate(data,cam,wire,request)
-                except measure.NUMERIC:
-                    if "span" not in request:raise
-                    # The three-line mode must repeat all tests on this exposure.
-                    # It does not supply model dimensions or a replacement plane.
-                    patch = chart_sample.fit(data,cam,request)
-                    current = chart_span.observe(data,cam,wire,patch,request["span"])
+                current = locate(data,cam,wire,tracker.site)
             except measure.NUMERIC as exc:
                 reason = str(exc)[:72]
         if current:

@@ -10,7 +10,7 @@ import numpy as np
 from .. import panels as p, measure
 from ..panels import need
 from ..field_lab import panel
-from . import chart_contact, chart_envelope, patch_witness, chart_obstruction
+from . import chart_contact, chart_envelope, patch_witness, chart_obstruction, chart_strips
 
 
 def propose(data,cam,patch,rotation):
@@ -49,7 +49,7 @@ def verify_lines(data,cam,patch,prior):
     frame=SimpleNamespace(center=center,basis=basis,scale=scale)
     top,base=prior["interval"]
     a,b=prior["limits"]
-    left,right=[panel.scan(data,cam,frame,np.eye(2),[a,top],[b,base],0,s,5.) for s in (-1,1)]
+    left,right=chart_strips.scans(data,cam,frame,[a,top],[b,base],posts=True)
     l,r=left[0],right[0]
     need(min(r-l,base-top)>=20. and max(abs(left[1]),abs(right[1]))<.075 and
          abs(left[1]-right[1])<.07,"skewed_posts")
@@ -119,7 +119,11 @@ def evidence(data,cam,patch,frame,l,r,top,base,rim):
 
 
 def observe(data,cam,payload,patch,proposal):
-    _,lo,hi,inv,corr=patch_witness.stereo(data,cam,patch)
+    return _observe(data,cam,payload,patch,proposal,patch_witness.stereo(data,cam,patch))
+
+
+def _observe(data,cam,payload,patch,proposal,stereo):
+    _,lo,hi,inv,corr=stereo
     frame,l,r,t,b,rim=verify_lines(data,cam,patch,proposal)
     counts,segment=evidence(data,cam,patch,frame,l,r,t,b,rim)
     point=patch_witness.choose(data,cam,payload,patch.center,lo,hi,inv)

@@ -9,8 +9,7 @@ from types import SimpleNamespace
 import numpy as np
 from .. import panels as p, visible
 from ..panels import need
-from ..field_lab import panel
-from . import chart_steps
+from . import chart_steps, chart_strips
 
 
 def perimeter(data,cam,world,n,depth,sigma,scale):
@@ -79,8 +78,7 @@ def refit(data,cam,anchor,seed):
     half=(coords*np.array([[-1.,-1.],[1.,-1.],[1.,1.],[-1.,1.]])).mean(0)
     need(min(half)>8.5 and scale>0.,"folded_bounds")
     chart=SimpleNamespace(center=center,basis=basis,scale=scale)
-    offsets,angles,w,quality=np.array([panel.scan(data,cam,chart,np.eye(2),-half,half,a,s,5.)
-                          for a,s in ((0,-1),(0,1),(1,-1),(1,1))]).T
+    offsets,angles,w,quality=np.array(chart_strips.scans(data,cam,chart,-half,half)).T
     shift=np.average(angles,weights=w)
     need(abs(shift)<.045 and max(abs(angles))<.095,"moving_border")
     l,r,t,b=chart_steps.margins(data,cam,chart,offsets,shift)

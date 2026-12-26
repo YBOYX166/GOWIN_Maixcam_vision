@@ -71,7 +71,11 @@ def fit(data, cam, hypothesis):
 
 def locate(data,cam,payload,hypothesis):
     patch = fit(data,cam,hypothesis)
-    ref,lo,hi,inv,corr = witness.stereo(data,cam,patch)
+    return _locate(data,cam,payload,patch,witness.stereo(data,cam,patch))
+
+
+def _locate(data,cam,payload,patch,stereo):
+    ref,lo,hi,inv,corr = stereo
     layer_test(data,lo,hi,inv)
     evidence = flanks(data,ref,lo,hi,inv)
     rec = witness.choose(data,cam,payload,patch.center,lo,hi,inv)
