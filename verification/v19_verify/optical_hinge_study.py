@@ -416,10 +416,18 @@ def _budget(frame, primary, alternate, optical, cam, uv, info):
     return relative
 
 
-def _window(ev, frames, cam, uv, k, info, *, vertices=False):
+def _window(ev, frames, cam, uv, k, info, *, vertices=False, background=False):
     frag = frames[4*(k-1):4*k]
     primary, alternate = _plane_split(ev, k, frag, cam, uv, info)
     eyes, optical = _observe(frag, uv, info)
+    if background:
+        # Uncover a missing vertical edge only when an independent transition
+        # in the exterior stereo texture supports it. Neither fitted corners
+        # nor previously measured lines may be replaced.
+        from background_strip_study import supplement
+        additions = supplement(ev, cam, frames, uv, k, info.setdefault("exterior", {}))
+        need(optical.keys().isdisjoint(additions), "replaced_optical_witness")
+        optical.update(additions)
     a, b = primary.coefficient, alternate.coefficient
     axes, dist, spread = _axis(a, optical, cam, uv)
     info["up_spread_deg"] = float(spread)
@@ -491,7 +499,8 @@ def _merge(wins, uv, cam, trace):
     return state
 
 
-def _fit(ev, frames, cam, uv0, trace, checkpoint=uninterrupted, *, vertices=False):
+def _fit(ev, frames, cam, uv0, trace, checkpoint=uninterrupted, *, vertices=False,
+         background=False):
     uv = _canonical(uv0)
     trace["seed_span_px"] = cb._geometry(uv)
     wins, errors = [], []
@@ -499,7 +508,8 @@ def _fit(ev, frames, cam, uv0, trace, checkpoint=uninterrupted, *, vertices=Fals
         checkpoint(f"optical_half_{k}")
         info = trace[f"half_{k}"] = {}
         try:
-            wins.append(_window(ev, frames, cam, uv, k, info, vertices=vertices))
+            wins.append(_window(ev, frames, cam, uv, k, info, vertices=vertices,
+                                background=background))
         except measure.NUMERIC as exc:
             info["failure"] = str(exc)
             errors.append(exc)
@@ -508,7 +518,8 @@ def _fit(ev, frames, cam, uv0, trace, checkpoint=uninterrupted, *, vertices=Fals
     return _merge(wins, uv, cam, trace)
 
 
-def solve(ev, cam, frames, *, trace=None, rays=None, checkpoint=uninterrupted, vertices=False):
+def solve(ev, cam, frames, *, trace=None, rays=None, checkpoint=uninterrupted, vertices=False,
+          background=False):
     """Conditional study only. See module contract. Abstain on measure.NUMERIC."""
     trace = {} if trace is None else trace
     need(not trace, "nonempty_trace")
@@ -528,7 +539,9 @@ def solve(ev, cam, frames, *, trace=None, rays=None, checkpoint=uninterrupted, v
     seed = trace["seed"] = {}
     _, box, _ = flank.solve(ev, cam, frames, zones=zones, trace=seed, checkpoint=checkpoint)
     uv0 = lines.projection(np.asarray(box["corners"][:6]), cam)
-    state = _fit(ev, frames, cam, uv0, trace, checkpoint, vertices=vertices)
+    need(not (vertices and background), "independent_trials_only")
+    state = _fit(ev, frames, cam, uv0, trace, checkpoint, vertices=vertices,
+                 background=background)
     # Retain original witnesses after the candidate moves. Narrow-wall Q6
     # is used by the original nomination and as a final independent veto,
     # never as a metric equation for the new thickness or its Jacobian.
@@ -550,4 +563,6 @@ def solve(ev, cam, frames, *, trace=None, rays=None, checkpoint=uninterrupted, v
                    solved_hinge_mm=v[:2].tolist(), conditional_top_ends_mm=v[[3, 5]].tolist())
     if vertices:
         checked["method"] = "optical_end_research"
+    if background:
+        checked["method"] = "optical_exterior_research"
     return checked

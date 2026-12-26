@@ -32,6 +32,19 @@
 - 预测 `silhouette_predictions_20261227_042211_475295.json` 的 SHA-256 为 `e5ab2b5c7b9b736a67b8b098491c1a3845ae44232863471cc6aa6b4d27073157`。
 - 评分 `silhouette_scores_20261227_042214_415434.json` 的 SHA-256 为 `68b2484ac3556f09fb59ac51a33b9da6c9795a5e4cc3c76f2105ea7f035cb367`。
 
+## 额外试验，利用被遮住的背景测竖边
+
+[极线上的背景条](../verification/v19_verify/background_strip_study.py)只在独立研究分支使用。从外侧可辨的远景纹理估计左右对应，再沿极线测试对应在哪一处停止。上下多个高度带分别取证，另一只眼必须独立观测到真实竖边，远近顺序和曝光稳定性仍须成立。已有边不能覆盖，某一半时间窗的约束不能借给另一半。算法不根据箱体尺寸推断背景位移。
+
+合成 [10 个反例与正例](../verification/v19_verify/test_background_strip_study.py)通过。背景有非重复纹理时，左右两种遮挡的中心端点误差约 0.10～0.13 px。重复条纹、全黑、纹理断带、前后景视差太近和运动均拒绝。
+
+04:36 用 8 组互不重叠的真机曝光同时运行 5 条分支，第三边仍为 0/8。8 个走到该步骤的独立半窗里，左右两侧共 16 次都报 `insufficient_background_texture`。另有窗口更早因横线或转角证据不足终止。这表明本次黑盒旁没有足够的背景纹理用于逐行校验。与单次合成成功相比，真机拒测具有更高决策优先级。在现场条件未变时，不继续降低纹理要求。数值回执 `live_fold_20261227_043657_146071.json` 的 SHA-256 为 `7cde1c4d65fde824f5aa742df4cdfc01525772a95b7ee38fd5e9db9389bdfcbd`。
+
+```powershell
+python -s -B -X utf8 verification/v19_verify/test_background_strip_study.py -v
+python -s -B -X utf8 verification/v19_verify/corner_bundle_live.py proof19_本机编号 --count 8
+```
+
 ## 复现
 
 前五个脚本是合成单测，合计 55 项通过。开发比较需要本机已核验的离线数据和光学库。后两行用上一步打印的文件名及本机有效的实板凭证，最后一行独占接收端。新版代码不得套用旧摘要。

@@ -22,11 +22,12 @@ import corner_bundle_study as study
 import base_hinge_study as hinge
 import optical_hinge_study as optical
 import vertex_end_study as vertices
+import background_strip_study as exterior
 
 
 def versions():
     return {p.name: sha(p) for p in (Path(__file__), *(Path(lib.__file__)
-            for lib in (study, hinge, optical, vertices, acquire, flank, native, scoped_motion, cadence)))}
+            for lib in (study, hinge, optical, vertices, exterior, acquire, flank, native, scoped_motion, cadence)))}
 
 
 def metrics(trace):
@@ -45,6 +46,13 @@ def metrics(trace):
                 "projection_max_px", "epipolar_px", "hinge_mismatch_px", "stress",
                 "issues", "failure", "optical", "stops", "turn_sin", "conditional_hbt_mm",
                 "outline_mm", "spatial_mm", "instrument_mm", "up_spread_deg")}
+            if "exterior" in trace[key]:
+                evidence = trace[key]["exterior"]
+                public = out[key]["exterior"] = {"added": evidence.get("added", [])}
+                for side in ("1", "2"):
+                    public[side] = {k:v for k,v in evidence.get(side,{}).items() if k in (
+                        "hidden","status","anchors","anchor_med_px","exterior_snr",
+                        "valid_anchors","supporting_bands","exposed_strip_min_px","temporal_max_px")}
             if "vertices" in trace[key]:
                 evidence = trace[key]["vertices"]
                 steps = out[key]["ends"] = {"added": evidence.get("added", [])}
@@ -117,7 +125,8 @@ def exercise(proof, count):
             row["base"] = measure_one(frames, geom, cam, rays, hinge)
             row["optical"] = measure_one(frames, geom, cam, rays, optical)
             row["vertex"] = measure_one(frames, geom, cam, rays, optical, vertices=True)
-            require(all(row[k] == row[branch][k] for branch in ("base", "optical", "vertex")
+            row["exterior"] = measure_one(frames, geom, cam, rays, optical, background=True)
+            require(all(row[k] == row[branch][k] for branch in ("base", "optical", "vertex", "exterior")
                         for k in ("first", "last")),
                     "unpaired trial")
             records.append(row)
@@ -129,7 +138,8 @@ def exercise(proof, count):
     outcomes = dict(fold=dict(Counter(r["reason"] for r in records)),
                     base=dict(Counter(r["base"]["reason"] for r in records)),
                     optical=dict(Counter(r["optical"]["reason"] for r in records)),
-                    vertex=dict(Counter(r["vertex"]["reason"] for r in records)))
+                    vertex=dict(Counter(r["vertex"]["reason"] for r in records)),
+                    exterior=dict(Counter(r["exterior"]["reason"] for r in records)))
     print("Independent, conditional research output only", outcomes)
     save("live_fold",dict(proof=proof, receiver=binding["receive_proof"],
                            sources=version, numeric_only=True, metric_accuracy=False,
