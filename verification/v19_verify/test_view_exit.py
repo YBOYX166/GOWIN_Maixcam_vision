@@ -1,4 +1,4 @@
-"""Mock lifecycle checks. PG200_EXIT_SMOKE=1 adds an isolated blank Edge tab."""
+"""Mock lifecycle checks. PG200_EXIT_SMOKE / PG200_EXIT_STREAM opt into Edge."""
 import json
 import io
 from contextlib import redirect_stdout
@@ -34,7 +34,8 @@ class Shutdown(unittest.TestCase):
         cmd = [self.node, str(Path(__file__).with_name("mock_present.cjs")), str(self.root), mode]
         self.raw = viewer.supervise(cmd,maximum,FLAGS)
         self.assertNotIn("private text",self.raw[2])
-        return viewer.check_client(*self.raw,*CONFIG)
+        config=(20,*CONFIG[1:]) if mode=="stream" else CONFIG
+        return viewer.check_client(*self.raw,*config)
 
     def test_complete(self):
         audit,capture = self.mock("ok")
@@ -49,7 +50,7 @@ class Shutdown(unittest.TestCase):
         self.assertIsNone(viewer.check_client(0,"client_timeout",self.raw[2],*CONFIG)[1])
         self.assertIsNone(viewer.check_client(1,None,self.raw[2],*CONFIG)[1])
         self.assertIsNone(viewer.check_client(0,None,self.raw[2].replace("closed",""),*CONFIG)[1])
-        for event in ("exited","drained","disconnected","closed"):
+        for event in ("quiesced","exited","drained","disconnected","closed"):
             self.assertIsNone(viewer.check_client(0,None,self.raw[2].replace(event,""),*CONFIG)[1])
         for event in ("detached","disconnected","closed"):
             late = re.sub("client-step "+event+r" \d+","client-step "+event+" 100000",self.raw[2])
@@ -65,6 +66,7 @@ class Shutdown(unittest.TestCase):
 
     def test_failure_after_capture(self):
         for mode,reason in (("page","page_close_timeout"),("browser","browser_close_timeout"),
+                            ("pausewait","page_close_timeout"),("pausefailed","page_close_failed"),
                             ("exitwait","edge_exit_timeout"),("drainwait","pipe_drain_timeout"),
                             ("cleanupwait","browser_cleanup_timeout"),
                             ("rejected","browser_close_failed"),("deadline","browser_close_timeout")):
@@ -100,6 +102,22 @@ class Shutdown(unittest.TestCase):
         details=json.loads(capture[1])["shutdown"]
         self.assertTrue(details["win_job_empty"])
         print("about:blank shutdown",details,flush=True)
+
+    @unittest.skipUnless(os.environ.get("PG200_EXIT_STREAM")=="1" and os.name=="nt",
+                         "opt-in Windows loopback Canvas + WebGL2 shutdown only")
+    def test_stream_edge(self):
+        audit,capture = self.mock("stream",maximum=74)
+        self.assertIsNotNone(capture,audit)
+        details=json.loads(capture[1])["shutdown"]
+        self.assertTrue(details["win_job_empty"])
+        line=re.search(r"^synthetic-only (\d+) (\d+) (\d+) (\d+)\s*$",self.raw[2],re.M)
+        self.assertIsNotNone(line)
+        elapsed,frames,count,inflight=map(int,line.groups())
+        self.assertGreaterEqual(elapsed,20000)
+        self.assertGreaterEqual(frames,300)
+        self.assertEqual(count,frames*2304*1024)
+        print("synthetic 2D+WebGL2 only",dict(elapsed_ms=elapsed,frames=frames,bytes=count,
+              inflight=inflight,shutdown=details),flush=True)
 
     def test_partial(self):
         for mode in ("short","early"):

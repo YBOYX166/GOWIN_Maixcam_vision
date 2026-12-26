@@ -122,7 +122,7 @@ function describe(trace) {
     step(disconnected?'disconnected':'abnormal');
   });
   const report={mode:'isolated-headless-animation-frame',images:false,views:[],scriptErrors:0};
-  let page;
+  let page, captured=false;
   try{
     assert.equal(roots,1,'unobserved browser process');
     page=await browser.newPage({viewport:{width:1536,height:900},deviceScaleFactor:1,locale:'zh-CN'});
@@ -244,10 +244,35 @@ function describe(trace) {
     fs.writeFileSync(path.join(directory,draft),data,{flag:'wx'});
     console.log('client-draft',draft,createHash('sha256').update(data).digest('hex'));
     step('captured');
+    captured=true;
   } finally {
     step('closing');
     try{
-      if(page&&!page.isClosed())await close('page',()=>page.close({runBeforeUnload:false}));
+      if(captured||page&&!page.isClosed())await close('page',async()=>{
+        if(captured){
+          // Only after the final clock anchor and immutable draft. The
+          // studio's own pause retires prefetch, aborts live requests and
+          // terminates the verifier. Never instrument requests while timing.
+          await page.evaluate(async()=>{
+            const status=window.studioStatus();
+            if(!status.frozen)document.getElementById('hold')?.click();
+            if(status.source==='hardware'&&!window.studioStatus().frozen)throw Error('not paused');
+            await new Promise(resolve=>requestAnimationFrame(resolve));
+            for(const canvas of document.querySelectorAll('canvas')){
+              if(!canvas.getContext('2d')){
+                const gl=canvas.getContext('webgl2')||canvas.getContext('webgl');
+                gl?.getExtension('WEBGL_lose_context')?.loseContext();
+              }
+              canvas.width=canvas.height=1;
+            }
+          });
+          // Crossing a document boundary stops any orphan poll even when
+          // the last frame disappeared and the pause button had no target.
+          await page.goto('about:blank',{waitUntil:'networkidle',timeout:3500});
+          step('quiesced');
+        }
+        await page.close({runBeforeUnload:false});
+      });
       step('detached');
     }finally{
       await close('browser',()=>browser.close());

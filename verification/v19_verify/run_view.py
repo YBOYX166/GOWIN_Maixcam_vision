@@ -113,7 +113,7 @@ def supervise(command, maximum, flags):
 
 
 STEPS = {"start","launched","connected","first","measuring","finished","captured",
-         "disconnected","exited","drained","abnormal",
+         "quiesced","disconnected","exited","drained","abnormal",
          "closing","detached","closed","pageblocked","browserblocked","pagefailed","browserfailed"}
 
 
@@ -150,13 +150,13 @@ def check_client(code, issue, output, seconds, views, worker, pipeline, lead):
         ticks = dict(steps)
         require(len(records)==1 and output.splitlines()[-1]==browser
                 and names[:3]==["start","launched","connected"]
-                and names[-7:-4]==["captured","closing","detached"] and names[-1]=="closed"
+                and names[-8:-4]==["captured","closing","quiesced","detached"] and names[-1]=="closed"
                 and sorted(names[-4:-1])==["disconnected","drained","exited"]
                 and names.index("exited") < names.index("drained")
                 and ticks["detached"]-ticks["closing"]<=8000
                 and ticks["disconnected"]-ticks["detached"]<=8000
                 and ticks["closed"]-ticks["detached"]<=20000
-                and [k for k in names[3:-7] if k!="first"]==["measuring","finished"]*len(views)
+                and [k for k in names[3:-8] if k!="first"]==["measuring","finished"]*len(views)
                 and all(a[1]<=b[1] for a,b in zip(steps,steps[1:])), "client lifecycle")
         draft = OUT/name
         require(draft.resolve(strict=True)==draft,"redirected capture")
@@ -175,6 +175,7 @@ def check_client(code, issue, output, seconds, views, worker, pipeline, lead):
                     and len(v["before"])==len(v["after"])==8 and v["before"][-1][1]<=v["start"]
                     and v["after"][0][0]>=v["start"]+v["duration"], "incomplete window")
         result["shutdown"] = dict(page_ms=ticks["detached"]-ticks["closing"],
+            quiesce_ms=ticks["quiesced"]-ticks["closing"],
             edge_exit_code=0,win_job_empty=True if os.name=="nt" else None,
             **{k+"_ms":ticks[k]-ticks["detached"] for k in ("disconnected","exited","drained","closed")})
         payload = json.dumps(result,allow_nan=False,separators=(",",":")).encode("ascii")

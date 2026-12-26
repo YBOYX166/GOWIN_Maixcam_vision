@@ -1,5 +1,5 @@
-// Offline lifecycle harness. Only the explicit 'edge' mode opens a real
-// headless about:blank tab. No station, socket, camera data or release.
+// Offline lifecycle harness. 'edge' opens a blank headless tab, 'stream'
+// adds loopback-only synthetic traffic. No station, camera data or release.
 'use strict';
 const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 const { EventEmitter }=require('node:events');
@@ -9,12 +9,19 @@ if(process.env.PG200_CLIENT_GATE!=='1'||!path.basename(folder).startsWith('pg200
    path.dirname(fs.realpathSync.native(folder))!==fs.realpathSync.native(require('node:os').tmpdir()))
   throw Error('isolated test directory required');
 const pending=()=>new Promise(()=>{});
+const real=mode==='edge'||mode==='stream';
 const page={
   on(){},isClosed:()=>false,
   close:async()=>mode==='page'?pending():null,
   request:{get:async()=>({json:async()=>({name:'OmniStereo-Studio',physical:true,catalog:false})})},
   goto:async()=>{},waitForFunction:async()=>{},locator:()=>({click:async()=>{}}),
-  async evaluate(_, [duration,view]){
+  async evaluate(_, args){
+    if(!Array.isArray(args)){
+      if(mode==='pausewait')return pending();
+      if(mode==='pausefailed')throw Error('fixture pause failed');
+      return;
+    }
+    let [duration,view]=args;
     if(mode==='short')duration-=1000;
     return {duration,view,start:1600,elapsed:duration+(mode==='early'?-1:1),
       before:Array(8).fill([1,2,3,4]),after:Array(8).fill([1601+duration,1602+duration,3,4]),
@@ -40,17 +47,25 @@ const browser=Object.assign(new EventEmitter(),{
   }
 });
 async function launch(options){
-  if(mode==='edge'){
+  if(real){
     // Exercise Playwright/OS lifecycle only. Stub all measurement telemetry
     // and constrain writes to the throwaway fixture, never an actual trial.
     const b=await require('playwright').chromium.launch(options);
     const open=b.newPage.bind(b);
     b.newPage=async opts=>{
       const tab=await open(opts);
+      let load;
       return {...page,on:tab.on.bind(tab),isClosed:()=>tab.isClosed(),close:opts=>tab.close(opts),
-        goto:()=>tab.setContent('<canvas width="640" height="480"></canvas>'),
+        goto:async (url,opts)=>{
+          if(url==='about:blank')return tab.goto(url,opts);
+          if(mode==='stream')load=await require('./synthetic_stream.cjs')(tab);
+          else await tab.setContent('<canvas width="640" height="480"></canvas>'+
+            '<script>window.studioStatus=()=>({frozen:true})</script>');
+        },
         async evaluate(fn,args){
-          await tab.evaluate(ms=>new Promise(resolve=>{
+          if(!Array.isArray(args))return tab.evaluate(fn,args);
+          if(load)await load(args[0]);
+          else await tab.evaluate(ms=>new Promise(resolve=>{
             const g=document.querySelector('canvas').getContext('2d'), start=performance.now();
             function tick(t){
               g.fillRect(0,0,640,480);
@@ -71,7 +86,7 @@ async function launch(options){
   return browser;
 }
 const entry=path.join(__dirname,'present.cjs');
-process.argv=[process.execPath,entry,'18719','12','--lead','depth-xyz'];
+process.argv=[process.execPath,entry,'18719',mode==='stream'?'20':'12','--lead','depth-xyz'];
 vm.runInNewContext(fs.readFileSync(entry,'utf-8'),{
   process,console,clearTimeout,performance,
   __dirname:path.resolve(folder,'verification/v19_verify'),
@@ -81,6 +96,6 @@ vm.runInNewContext(fs.readFileSync(entry,'utf-8'),{
       throw Error('unexpected module');
     return require(name);
   },
-  setTimeout:(fn,ms)=>setTimeout(fn,['deadline','edge'].includes(mode)?ms:
+  setTimeout:(fn,ms)=>setTimeout(fn,mode==='deadline'||real?ms:
     ms===8000?30:ms===20000?200:ms)
 },{filename:entry});
