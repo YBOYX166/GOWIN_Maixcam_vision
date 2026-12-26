@@ -20,8 +20,9 @@ from geometry_v10.region_status import decode as regions
 
 class Bus:
     """Split complete packets before looking for op=0 replies inside the stream."""
-    def __init__(self, on_commit=None):
+    def __init__(self, on_commit=None, on_pair=None):
         self.on_commit=on_commit
+        self.on_pair=on_pair
         self.buf=bytearray()
         self.cnt=Counter()
         self.c1=[]
@@ -69,6 +70,10 @@ class Bus:
                     if not r["ok"] or r["epoch"]!=99:self.cnt["region_error"]+=1
                 else:
                     self.cnt["unscored"]+=1
+                    # A539 has no CRC. It can explain a gap, never qualify a
+                    # frame or repair a missing C1/D1. Ignore A53B replies.
+                    if k==0x39 and self.on_pair is not None:
+                        self.on_pair(raw)
             except ValueError:
                 self.cnt["bad_payload"]+=1
 

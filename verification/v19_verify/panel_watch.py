@@ -6,6 +6,7 @@ Counters reflect the FPGA raster generator, not the portable display.
 from collections import Counter
 from statistics import median
 from secrets import randbelow
+import struct
 from threading import Event, Thread
 import time
 from types import SimpleNamespace
@@ -35,13 +36,20 @@ def settings(rows, identities):
 class Watch:
     def __init__(self):
         self.optics = []
-        self.bus, self.rows = meter.Bus(self.observe), []
+        self.pairs = []
+        self.bus, self.rows = meter.Bus(self.observe, self.observe_pair), []
         self.stop, self.ready = Event(), Event()
         self.failure = None
 
     def observe(self, r):
         self.optics.append([r["pair"],round(192*r["y_l"]),round(192*r["y_r"]),
                             r["exposure_q4"],r["gain_code"],r["decision"]])
+
+    def observe_pair(self, raw):
+        # The status word predates both C1 and D1 and lacks their checksum.
+        # Keep only diagnostic counters alongside the two original witnesses.
+        _,led,init,pair,dt,lines,stale,lost = struct.unpack("<HBBIihHI",raw)
+        self.pairs.append([pair,dt,lines,stale,lost,led,init])
 
     def _loop(self):
         from hdmi_uart_win import open_port
@@ -82,7 +90,8 @@ class Watch:
     def seal(self, station, browser):
         return save("panel", dict(station=station, browser=browser, start=sha(RESULTS/station/"start.json"),
                     samples=self.rows, c1=self.bus.c1, d1=self.bus.d1, counts=dict(self.bus.cnt),
-                    illumination=self.optics, images=False, verified_monitor=False))
+                    illumination=self.optics, unscored_pairs=self.pairs,
+                    images=False, verified_monitor=False))
 
 
 def load(name, station, browser):
