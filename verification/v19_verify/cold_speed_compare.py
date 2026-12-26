@@ -2,8 +2,10 @@
 
 A is the unmodified production nomination on E97. B reorders identical search
 operations. C additionally packs immutable inputs using the existing E99
-kernels. No sensor, dimensions, scoring, frame identifiers or image output.
+kernels. --station compares the two local dispatch paths with the same packed
+input preparation and with the tile scorer untouched. No sensor, dimensions, scoring, frame identifiers or image output.
 """
+import argparse
 from collections import Counter, defaultdict
 from contextlib import ExitStack
 from functools import wraps
@@ -53,7 +55,20 @@ def watch(owner, name, totals):
 
 def run(frames, cam, arm, counters, totals):
     with ExitStack() as scope:
-        if arm != "a":
+        if arm in ("base", "batch"):
+            scope.enter_context(candidate.candidate(frames, packed=True, columns=False, tiles=False))
+            choose = ab.cold_seed.probes
+            def policy(chart):
+                lid, side = choose(chart, grouped=(arm == "batch"))
+                expected = ab.cold_sides.Grouped if arm == "batch" else ab.cold_sides
+                d.require(side is expected, "missing per-call provider")
+                counters["local_provider"] += 1
+                return lid, side
+            scope.enter_context(patch.object(ab.cold_seed, "probes", policy))
+            if arm == "batch":
+                for method in ("modes", "triples"):
+                    scope.enter_context(watch(ab.cold_sides.cold_groups, method, totals))
+        elif arm != "a":
             scope.enter_context(candidate.candidate(frames, packed=(arm == "c")))
         for owner, names in (
                 (ab.bootstrap, "planes modes evaluate"), (anchor, "adjust"),
@@ -84,7 +99,7 @@ def summarize(t):
     return {key: d.summary(values) for key, values in t.items()}
 
 
-def main():
+def main(station=False):
     d.require(Path(ab.__file__).resolve() == Path(__file__).with_name("cold_compare.py").resolve(),
               "wrong comparison driver")
     d.require(ab.native.connect() and ab.cold_kernel.library() is not None and
@@ -95,25 +110,27 @@ def main():
     totals = defaultdict(lambda: defaultdict(Counter))
     elapsed = defaultdict(lambda: defaultdict(list))
     comparisons, ratios = defaultdict(Counter), defaultdict(lambda: defaultdict(list))
-    orders = ("abc", "bca", "cab")
+    options = ("base", "batch") if station else ("a","b","c")
+    baseline = options[0]
+    orders = tuple(options[i:]+options[:i] for i in range(len(options)))
     records = []
     for i, (_, frames, cam) in enumerate(control.samples()):
         order = orders[i % len(orders)]
         arms = {s: run(frames, cam, s, calls[s], totals[s]) for s in order}
-        row = dict(order=order)
-        for s in "abc":
+        row = dict(order=list(order) if station else "".join(order))
+        for s in options:
             result, times = arms[s]
             reason = result["decision"]
             reasons[s][reason] += 1
-            eq = "reference" if s == "a" else inspect(arms["a"][0], result)
+            eq = "reference" if s == baseline else inspect(arms[baseline][0], result)
             comparisons[s][eq] += 1
-            group = "ok" if arms["a"][0]["decision"] == "ok" else "reject"
+            group = "ok" if arms[baseline][0]["decision"] == "ok" else "reject"
             for key, value in times.items():
                 elapsed[s][key].append(value)
                 if key in ("total_ms", "cycles"):
                     elapsed[s][group+"_"+key].append(value)
-                    if s != "a":
-                        ratio = arms["a"][1][key]/value
+                    if s != baseline:
+                        ratio = arms[baseline][1][key]/value
                         ratios[s][key].append(ratio)
                         ratios[s][group+"_"+key].append(ratio)
             row[s] = dict(ms=times["total_ms"], cycles=times["cycles"],
@@ -127,14 +144,22 @@ def main():
     d.require(pinned == source(), "changed trial inputs")
     summary = {s: summarize(t) for s, t in elapsed.items()}
     print(dict(comparisons))
-    print({s: (summary[s]["total_ms"], summary[s]["cycles"]) for s in "abc"})
-    d.save("cold_speed", dict(version=1, files=pinned, rows=records, calls=calls,
+    print({s: (summary[s]["total_ms"], summary[s]["cycles"]) for s in options})
+    if station:
+        d.require(all(calls[s]["local_provider"]==27 for s in options)
+                  and totals["batch"]["v19.cold_groups.triples"]["calls"]>0,
+                  "dispatch not exercised")
+    d.save("cold_local" if station else "cold_speed",
+           dict(version=2 if station else 1, files=pinned, rows=records, calls=calls,
                               platform=os.name, active="cycles" if os.name == "nt" else "ns",
                               phases_inclusive=totals, decisions=reasons,
                               percentiles=[50, 90, 95, 100], summary=summary,
-                              speed_vs_a={s: summarize(t) for s, t in ratios.items()},
-                              comparisons=comparisons))
+                **{"speed_vs_base" if station else "speed_vs_a":
+                   {s: summarize(t) for s,t in ratios.items()}},
+                comparisons=comparisons))
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--station",action="store_true")
+    main(**vars(parser.parse_args()))

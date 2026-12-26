@@ -78,6 +78,38 @@ class Fresh(unittest.TestCase):
 
 
 class DoubleNomination(unittest.TestCase):
+    def test_old_visible_faces_do_not_replenish_two_retries(self):
+        from dataclasses import replace
+        from test_flank import offer, sample
+        driver,ctrl,payloads,scene=make_controller()
+        raw=scene.render()
+        payloads.extend(sample(raw,i) for i in range(34,37))
+        starts=[]
+        def declined(*args,**kw):
+            starts.append(args[2][-1]["frame_id"])
+            kw["trace"].update(floor_error="weak_floor_consensus",
+                               walls_error="unresolved_uprights",facets_error="ambiguous_border")
+            job=Future()
+            job.set_result((None,"weak_floor_consensus",.2))
+            return job
+        base=time.perf_counter()
+        with closing(ctrl):
+            with patch("time.perf_counter",return_value=base):
+                offer(driver,ctrl,payloads,scene)
+            with patch.object(ctrl.pool,"submit",declined):
+                for k in range(8,37):
+                    with patch("time.perf_counter",return_value=base+(k-7)/42.):
+                        if k==10:
+                            ctrl.preview_id=replace(ctrl.preview_id,submitted=base-2.41)
+                            ctrl.retry=0.
+                        result=ctrl.update(*driver.emit(payloads[k],k))
+                        if k>=9:
+                            keep(result,driver.ring[-1])
+                self.assertEqual(starts,[10,18,26])
+                self.assertEqual(ctrl.stats["fresh_retries"],2)
+                self.assertEqual(ctrl.retries,2)
+                self.assertIsNone(ctrl.revisit)
+
     def test_real_double_challenge_no_inherited_votes(self):
         from geometry_v11.v19 import acquire, discover_planes
         driver,ctrl,payloads,scene=make_controller()

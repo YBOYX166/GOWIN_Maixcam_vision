@@ -61,6 +61,10 @@ class Automatic:
              self.rate == 42 and refinement == "refine"), "invalid_facet_mode")
         self.open_faces = open_faces
         self.continuity = 0
+        # A guard can reject a frame that is still visible in the RX ring.
+        # Never let a fresh automatic attempt consume such a frame.
+        self.hold_search = False
+        self.clean_head = None
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="cuboid")
         self.job = self.pending = None
         self.serial = 0
@@ -163,6 +167,8 @@ class Automatic:
         self._drop_faces()
         self.joint_frame = joint
         self.preview, self.preview_id = probe, pending
+        self.retries = 0
+        self.revisit = None
         if self.kernels is not None:
             from .probe_backend import install
             install(probe.lock.engine, self.kernels, self.stats)
@@ -215,8 +221,8 @@ class Automatic:
                 return dict(state="checking", reason="confirming_facets")
             from .face_veto import Veto
             self.preview_veto = Veto.record(frame, uv, data, self.preview_veto)
-            if self.revisit is None:
-                self.retries = 0
+            # Validating OLD faces must never replenish a pending replacement's
+            # two-attempt retry budget. Success of that replacement resets it.
             self.stats["facet_frames"] += 1
             return dict(state="facets", initial=job.stamp.number, facet=face)
         except measure.NUMERIC as exc:
@@ -270,10 +276,26 @@ class Automatic:
             self.stats["orphaned"] += 1
             self.reasons["expired_worker" if pending.serial == self.serial else "old_segment"] += 1
             return
+        if self.open_faces and pending.continuity != self.continuity:
+            # Lost data was not covered by the full ordered ring proof. A
+            # completed but unclaimed proposal is as stale as a running one.
+            self.stats["orphaned"] += 1
+            self.stats["continuity_retired"] += 1
+            self.retry = 0.
+            self.revisit = None
+            return
         if candidate is None:
             self.reason = reason
             self.stats["rejected_"+reason] += 1
             if self._consider_faces(pending, now):
+                return
+            if self.open_faces and (len(pending.facets)==1 or reason=="replayed_burst_eye"):
+                # The worker did not establish an empty scene. A late facet
+                # has already been discarded; never extend its lifetime.
+                self.stats["retry_after_unusable_search"] += 1
+                self.revisit = None
+                self.retry = (pending.submitted+7./self.rate if reason=="replayed_burst_eye"
+                              else 0.)
                 return
             # After a geometrically inconclusive search, try up to two new
             # eight-exposure windows before the normal empty-scene cooldown.
@@ -328,7 +350,14 @@ class Automatic:
             return
         early = (now < self.retry and self.revisit is not None and
                  self.revisit.ready(stamp, ring, self.serial, self.continuity, self.rate))
-        if now < self.retry and not early:
+        wake = now < self.retry and not early
+        if wake:
+            # A healthy preview tests movement on the full incoming pair.
+            # A flicker away from the object cannot trigger an extra search.
+            # Scheduled renewals and disjoint recovery are still mandatory.
+            if self.preview and self.preview_uv is not None and not self.preview_misses:
+                self.stats["preview_owns_motion_check"] += 1
+                return
             if self.thumbnail is None or now-self.launched < .14:
                 return
             diff = image[::5, ::5].astype("i2")-self.thumbnail
@@ -361,13 +390,15 @@ class Automatic:
             self.stats["fresh_retries"] += 1
             self.retries += 1
         else:
+            self.stats["scene_wake" if wake else ("refresh" if self.preview else "scheduled")] += 1
             self.retries = 0
         self.revisit = None
         self.thumbnail = image[::5, ::5].astype("i2")
         self.launched = now
         self.pending = Nomination(self.serial, stamp, ring[0]["seconds"], now, crcs, {},
                                   continuity=self.continuity)
-        kwargs = dict(facet_slot=self.pending.facets) if self.open_faces else {}
+        kwargs = (dict(facet_slot=self.pending.facets, retained=tuple(self.recent))
+                  if self.open_faces else {})
         self.stages["accumulate"].append(1000.*stamp_time(ring))
         self.job = self.pool.submit(acquire.initialize, self.geom, ring, self.rays,
                                     trace=self.pending.trace, refinement=self.refinement,
@@ -503,6 +534,10 @@ class Automatic:
                     self.stats["facets_verified_skips"] += len(received)
                 else:
                     self.continuity += 1
+                    if self.open_faces and self.pending is not None:
+                        self._retire()
+                        self.retry = 0.
+                        self.revisit = None
                 if self.preview:
                     # At most three missing IDs, identical generation and
                     # valid hardware cadence. Keep only the immutable search
@@ -550,12 +585,25 @@ class Automatic:
             stamp = self._check(ring[-1], meta, data, now, ring)
         except measure.NUMERIC+(KeyError, TypeError, AttributeError, IndexError) as e:
             self.reset()
+            if self.open_faces:
+                self.hold_search, self.clean_head = True, None
             self.stats["guard_"+str(e)[:72]] += 1
             return dict(state="unavailable", reason=str(e)[:72])
         self.recent.append(stamp)
         self.stats["accepted_exposures"] += 1
         self._advance(time.perf_counter())
-        self._launch(ring, stamp, now, ring[-1]["left"])
+        if self.hold_search:
+            # A fault in a header cannot nominate the next frame number or
+            # timestamp. Start at the first valid observation after the fault.
+            if self.clean_head is None or self.clean_head.session != stamp.session:
+                self.clean_head = stamp
+            span = (stamp.number-self.clean_head.number) & 0xffffffff
+            if 7 <= span < 0x80000000:
+                self.hold_search, self.clean_head = False, None
+            else:
+                self.stats["guard_drain"] += 1
+        if not self.hold_search:
+            self._launch(ring, stamp, now, ring[-1]["left"])
         if not self.live:
             if self.preview:
                 return self._faces(stamp, ring[-1], data)

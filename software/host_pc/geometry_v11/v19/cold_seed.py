@@ -6,9 +6,11 @@ from ..optics import native
 from . import cold_kernel as kernel, cold_lid, cold_sides
 
 
-def probes(chart):
+def probes(chart, *, grouped=False):
     """Select explicit per-call providers. All other callers use sealed probes."""
-    return (cold_lid, cold_sides) if type(chart) is Nomination else (None, None)
+    if type(chart) is not Nomination:
+        return None, None
+    return cold_lid, (cold_sides.Grouped if grouped else cold_sides)
 
 
 def prepare(chart, eyes):

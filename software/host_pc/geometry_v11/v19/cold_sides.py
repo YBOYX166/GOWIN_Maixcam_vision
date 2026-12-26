@@ -1,7 +1,7 @@
 """V19 scan reductions for the two-wall path, isolated from sealed joint code.
 
 Use the same Columns, modes, triples, cuboid construction and outline score.
-Only the two optical profiles and native accumulation use private kernels.
+Grouped dispatch changes the batching only, not the voting or the ordering.
 """
 import cv2
 import numpy as np
@@ -9,6 +9,7 @@ import numpy as np
 from .. import field_corner, field_edges, measure
 from ..joint import facets, uprights
 from ..panels import need
+from . import cold_groups
 
 
 def accumulate(chart, q, mask):
@@ -81,12 +82,14 @@ def boundary(chart, eyes, profile, height, upper):
     return weight[sel], float(y_mm[sel, 0])
 
 
-def hypotheses(chart, eyes, columns, limit=10):
+def hypotheses(chart, eyes, columns, limit=10, *, grouped=False):
     rough = []
-    for mode in columns.modes():
+    modes = cold_groups.modes(columns) if grouped else columns.modes()
+    score = cold_groups.triples if grouped else uprights.triples
+    for mode in modes:
         try:
             peaks = transitions(chart, eyes, columns, mode)
-            triples = uprights.triples(chart, columns, mode, peaks)
+            triples = score(chart, columns, mode, peaks)
         except measure.NUMERIC:
             continue
         for merit, profile, height in triples:
@@ -108,3 +111,15 @@ def hypotheses(chart, eyes, columns, limit=10):
             if len(found) >= limit:
                 break
     return found
+
+
+class Grouped:
+    """A per-call E99 provider. Never patch the global solver or store a chart."""
+
+    @staticmethod
+    def accumulate(chart, q, mask):
+        return accumulate(chart, q, mask)
+
+    @staticmethod
+    def hypotheses(chart, eyes, columns, limit=10):
+        return hypotheses(chart, eyes, columns, limit, grouped=True)

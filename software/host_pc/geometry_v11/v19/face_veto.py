@@ -22,6 +22,22 @@ def lattice(uv):
     return (y[0],x[0]), (y[1],x[1])
 
 
+def within(indices, uv):
+    """All integer samples must still be inside their *own* face in both eyes.
+
+    Use the four directed edges of each convex projection. The two faces
+    wind in opposite directions; a single choice of sign is not sufficient.
+    """
+    if np.shape(uv) != (2,6,2) or not np.isfinite(uv).all():
+        return False
+    corners = uv[:, ((0,2,3,1),(0,4,5,1))]
+    direction = np.roll(corners, -1, axis=2)-corners
+    across = np.stack([np.stack([x,y],axis=-1) for y,x in indices])
+    delta = across[:,:,None]-corners[:,:,:,None,:]
+    signs = (direction[...,0,None]*delta[...,1] - direction[...,1,None]*delta[...,0])
+    return bool(((signs>0).all(axis=(2,3))|(signs<0).all(axis=(2,3))).all())
+
+
 def samples(indices, data):
     a, b = indices
     return data[0][a], data[1][b], data[2][a], data[3][a]
@@ -42,8 +58,11 @@ class Veto:
 
     @classmethod
     def record(cls, frame, uv, data, previous):
-        fresh = previous is not None and (frame["frame_id"]-previous.number)&0xffffffff == 1
+        fresh = (previous is not None and (frame["frame_id"]-previous.number)&0xffffffff == 1
+                 and within(previous.indices,uv))
         indices = previous.indices if fresh else lattice(uv)
+        if not fresh and not within(indices,uv):
+            return None
         points = samples(indices, data)
         history = previous.recent[-3:] if fresh else ()
         return cls(frame["frame_id"], frame["seconds"], uv, indices, points,
@@ -54,7 +73,7 @@ class Veto:
         # stereo support or obstruction. These checks only veto a proposal:
         # the full current-exposure challenge has to pass independently.
         if not (0. < frame["seconds"]-self.time <= .36 and
-                np.linalg.norm(uv-self.uv,axis=2).max() <= 1.5):
+                np.linalg.norm(uv-self.uv,axis=2).max() <= 1.5 and within(self.indices,uv)):
             return False
         other = samples(self.indices, data)
         for prior, current in zip(self.points[:2], other[:2], strict=True):

@@ -12,7 +12,8 @@ import unittest
 if __name__ == "__main__":
     for var in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
         os.environ[var] = "1"
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]/"software"/"host_pc"))
+    # Same audited dependency paths as the A/B process, even with python -s.
+    import dev_roll
 
 import cv2
 import numpy as np
@@ -133,6 +134,26 @@ class Checks(unittest.TestCase):
             compare(a[:-1], b[:-1], "evidence")
             self.assertEqual(a[-1], b[-1])
             self.assertEqual(a[-1][0], "rejected" if moved else "ok")
+
+    def test_local_provider(self):
+        from geometry_v11.v19 import cold_groups, cold_seed, cold_sides
+        from unittest.mock import patch
+
+        nominee = cold_seed.Nomination.__new__(cold_seed.Nomination)
+        self.assertEqual(cold_seed.probes(object(), grouped=True), (None, None))
+        self.assertIs(cold_seed.probes(nominee)[1], cold_sides)
+        provider = cold_seed.probes(nominee, grouped=True)[1]
+        self.assertIs(provider, cold_sides.Grouped)
+        self.assertIs(cold_groups.modes, fast.modes)
+        self.assertIs(cold_groups.triples, fast.triples)
+        self.assertIsNot(uprights.Columns.modes, fast.modes)
+        # No method on the shared class, provider or nomination is replaced.
+        with patch.object(cold_groups, "modes", return_value=[]) as watch:
+            cols = columns(30, 882)
+            self.assertEqual(provider.hypotheses(nominee, None, cols), [])
+            watch.assert_called_once_with(cols)
+        self.assertIs(cold_seed.probes(nominee)[1], cold_sides)
+        self.assertIsNot(uprights.triples, fast.triples)
 
     def test_trial_scope(self):
         from cold_speed_trial import candidate

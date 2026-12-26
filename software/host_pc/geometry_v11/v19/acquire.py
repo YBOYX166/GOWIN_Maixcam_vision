@@ -129,7 +129,12 @@ def cold(frames, cam, *, rays=None, trace=None, uprights=False, compact=False,
         # Share the accelerated nomination cache only for this measured floor.
         # Compact proposals, refinement, release checks and tracking retain chart.
         nominee = cold_seed.prepare(chart, ev.eyes)
-        lid_probes, side_probes = cold_seed.probes(nominee)
+        # The E99 open-face slot is possible only after header verification.
+        # Only change how the measured-floor search batches identical votes.
+        if facet_slot is None:
+            lid_probes, side_probes = cold_seed.probes(nominee)
+        else:
+            lid_probes, side_probes = cold_seed.probes(nominee, grouped=True)
         lid = solve.shot(lambda: bootstrap.lid(nominee, ev, probes=lid_probes))
         checkpoint("lid")
         sides = solve.shot(lambda: track_seed.pairs(nominee, ev, frames, probes=side_probes,
@@ -294,14 +299,39 @@ def verified(geom, frames):
         raise ValueError("invalid_initial_header") from exc
 
 
+def prior_eyes(frames, keys, retained):
+    """Reusing an admitted frame in an overlapping window is legitimate.
+
+    Changing *either* camera while recycling its partner in another identity
+    cannot count towards a new burst, including frames the UI did not analyse.
+    No camera arrays or mutable receiver state cross this boundary.
+    """
+    if not retained:
+        return
+    term = retained[-1]
+    need(len(frames) == len(keys) == 8 and term.number == frames[-1]["frame_id"]
+         and term.crc == frames[-1]["crc32"] and term.tick == frames[-1]["certificate"]["tick"],
+         "wrong_burst_end")
+    owners = [{r.eyes[i]: r for r in retained} for i in range(2)]
+    for f, pair in zip(frames, keys, strict=True):
+        for i in range(2):
+            prior = owners[i].get(pair[i])
+            if prior is not None:
+                need((prior.session, prior.number, prior.tick, prior.crc, prior.eyes)
+                     == (term.session, f["frame_id"], f["certificate"]["tick"], f["crc32"], pair),
+                     "replayed_burst_eye")
+
+
 def initialize(geom, frames, rays=None, *, trace=None, refinement="seed", uprights=True,
-               compact=False, temporal_guard=False, checkpoint=uninterrupted, facet_slot=None):
+               compact=False, temporal_guard=False, checkpoint=uninterrupted, facet_slot=None,
+               retained=()):
     t = perf_counter()
     trace = {} if trace is None else trace
     try:
         checkpoint("queue")
         raw, keys = verified(geom, frames)
         checkpoint("verified")
+        prior_eyes(frames, keys, retained)
         trace["decode_ms"] = 1000.*(perf_counter()-t)
         if facet_slot is not None:
             need(not facet_slot and refinement == "refine" and temporal_guard and
