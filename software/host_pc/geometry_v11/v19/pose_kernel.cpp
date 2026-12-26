@@ -1,4 +1,4 @@
-// Offline Differential.step trial. One synchronous call, no global buffers.
+// One synchronous Differential.step call, no global buffers.
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -17,8 +17,9 @@ constexpr int limit = 8192;
 constexpr int pose[5] = {0,1,3,4,5};
 constexpr int metric[4] = {2,6,7,8};
 
-// Both the prior and each observed system must carry finite pivots. A
-// rank-deficient data term cannot be rescued by inventing prior observations.
+// Both APIs require a finite prior, full-rank observed pose and a stable
+// regularized solution. The metric API also requires all nine independent
+// directions before applying the prior. Never use the preview as a box.
 template<int N>
 bool factor(const double (&a)[N][N], double (&l)[N][N]) {
     double scale = 0;
@@ -74,7 +75,8 @@ inline double total(Vec value) {
 // the robust weights depend on the preceding solution of this same exposure.
 template<int N>
 bool fit(int n, const double* const (&jac)[N], const double* e, const double* weight,
-         const double* soft, const double (&reg)[N][N], double (&x)[N]) {
+         const double* soft, const double (&reg)[N][N], double (&x)[N],
+         bool require_observed=true) {
     for (int iteration=0; iteration<3; ++iteration) {
         double a[N][N]={}, rhs[N]={};
         int i=0;
@@ -120,7 +122,7 @@ bool fit(int n, const double* const (&jac)[N], const double* e, const double* we
                 for (int j=0; j<=k; ++j) a[k][j]+=weighted*jac[j][i];
             }
         }
-        if (!solve(a,rhs,reg,x,iteration==0)) return false;
+        if (!solve(a,rhs,reg,x,require_observed && iteration==0)) return false;
     }
     return true;
 }
@@ -128,7 +130,8 @@ bool fit(int n, const double* const (&jac)[N], const double* e, const double* we
 
 // jac is nine consecutive columns of n doubles. The Python caller checks
 // shape, dtype and alignment before handing over any pointer.
-TRIAL int pose_trial(int n, const double* jac, const double* e, const double* weight,
+template<bool metric_output>
+static int trial(int n, const double* jac, const double* e, const double* weight,
                      const double* calibration, const double* soft, const double* regularizer,
                      double* out) noexcept {
     if (n<9 || n>limit || !jac || !e || !weight || !calibration || !soft || !regularizer || !out)
@@ -160,7 +163,9 @@ TRIAL int pose_trial(int n, const double* jac, const double* e, const double* we
     }
     if (support<9) return 4;
     double x[9]={}, p[5]={};
-    if (!fit(n,all,residual,weight,soft,prior,x)) return 5;
+    // An open fold can lack one extent. Follow the reference solver's
+    // regularized initial estimate on the preview entry point only.
+    if (!fit(n,all,residual,weight,soft,prior,x,metric_output)) return 5;
     for (int i=0;i<n;++i) {
         double v=e[i];
         for (int id:metric) v+=all[id][i]*x[id];
@@ -170,4 +175,16 @@ TRIAL int pose_trial(int n, const double* jac, const double* e, const double* we
     for (int k=0;k<5;++k) x[pose[k]]=p[k];
     std::copy_n(x,9,out);
     return 0;
+}
+
+TRIAL int pose_trial(int n, const double* jac, const double* e, const double* weight,
+                     const double* calibration, const double* soft, const double* regularizer,
+                     double* out) noexcept {
+    return trial<true>(n,jac,e,weight,calibration,soft,regularizer,out);
+}
+
+TRIAL int open_face_trial(int n, const double* jac, const double* e, const double* weight,
+                          const double* calibration, const double* soft, const double* regularizer,
+                          double* out) noexcept {
+    return trial<false>(n,jac,e,weight,calibration,soft,regularizer,out);
 }

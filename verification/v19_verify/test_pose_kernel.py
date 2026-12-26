@@ -153,6 +153,45 @@ class Native(unittest.TestCase):
             np.testing.assert_array_equal(lock.calibration.step(j, e, w), ref.step(j, e, w))
         self.assertEqual(self.counts, Counter(portable_pose_steps=3))
 
+    def test_missing_extent_cannot_pass_metric_entry(self):
+        j, e, w = self.args
+        narrow = j.copy()
+        narrow[:, 8] = 0.
+        preview = pk._OpenCalibration(self.ref, self.kernel, self.counts)
+        self.assertFalse(pk.install_open(self.lock, self.kernel))
+        with self.assertRaisesRegex(ValueError, "rejected_5"):
+            self.d.step(narrow, e, w)
+        np.testing.assert_allclose(preview.step(narrow,e,w), self.ref.step(narrow,e,w),
+                                   rtol=1.e-9, atol=1.e-10)
+        with patch.object(Differential, "step", side_effect=AssertionError):
+            for bad in (narrow*0., np.full_like(narrow, np.nan)):
+                with self.assertRaises(ValueError):
+                    preview.step(bad, e, w)
+            with self.assertRaisesRegex(ValueError, "rejected_4"):
+                preview.step(narrow, e, np.zeros_like(w))
+            # No orientation evidence is a hard stop even for an open fold.
+            narrow[:, 1] = narrow[:, 0]
+            with self.assertRaisesRegex(ValueError, "rejected_6"):
+                preview.step(narrow, e, w)
+        self.assertEqual(self.counts, Counter(rejected_pose_steps=1,
+                                              fast_open_steps=1, rejected_open_steps=4))
+
+    def test_controller_uses_only_open_entry_for_a_probe(self):
+        from test_flank import make_controller, offer, keep
+        driver, ctrl, pixels, scene = make_controller()
+        try:
+            ctrl.pose_kernel = self.kernel
+            with patch.object(pk, "install", side_effect=AssertionError("metric init")):
+                offer(driver, ctrl, pixels, scene)
+                self.assertEqual(ctrl.update(*driver.emit(pixels[8], 8))["state"], "checking")
+                keep(ctrl.update(*driver.emit(pixels[9], 9)), driver.ring[-1])
+                self.assertIs(type(ctrl.preview.lock.calibration), pk._OpenCalibration)
+                self.assertEqual(ctrl.stats["published"], 0)
+                self.assertEqual(ctrl.stats["fast_pose_steps"], 0)
+                self.assertEqual(ctrl.stats["fast_open_steps"], 2)
+        finally:
+            ctrl.close()
+
     def test_two_faces_stay_nonmetric(self):
         from test_flank import LowView, generate, native, flank, Receiver, sample, PUBLIC, measure
         scene = LowView(yaw=30., roll=4.)
@@ -162,7 +201,9 @@ class Native(unittest.TestCase):
         reference = flank.Probe(engine, flank.lightcurve(ev.eyes), ev.observed[1], None, scene.cam)
         probe = copy(reference)
         probe.lock = copy(reference.lock)
-        self.assertTrue(pk.install(probe.lock, self.kernel, self.counts))
+        self.assertTrue(pk.install_open(probe, self.kernel, self.counts))
+        self.assertFalse(pk.install_open(probe, self.kernel))
+        self.assertFalse(pk.install(probe.lock, self.kernel))
         driver = Receiver(scene.cam, 42)
         render = scene.render()
         for number in (8, 9):
@@ -177,7 +218,7 @@ class Native(unittest.TestCase):
             self.assertEqual(len(result["corners"]), 6)
             for key in ("corners", "left", "right", "uncertainty_mm"):
                 np.testing.assert_allclose(result[key], original[key], rtol=1.e-9, atol=1.e-7)
-        self.assertEqual(self.counts, Counter(fast_pose_steps=2))
+        self.assertEqual(self.counts, Counter(fast_open_steps=2))
 
     def test_legacy_sessions_do_not_load_kernel(self):
         from test_auto_v19 import Scene, Receiver, grid

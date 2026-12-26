@@ -60,6 +60,9 @@ class Kernel:
         self.solve = self.lib.pose_trial
         self.solve.argtypes = [ct.c_int] + [ct.c_void_p]*7
         self.solve.restype = ct.c_int
+        self.faces = self.lib.open_face_trial
+        self.faces.argtypes = self.solve.argtypes
+        self.faces.restype = ct.c_int
 
 
 def _array(a, shape):
@@ -71,8 +74,11 @@ def _array(a, shape):
 
 class _Calibration(Differential):
     """Keep the exact Differential.update and every caller's current-frame tests."""
+    api = "solve"
+    counter = "pose"
+
     def __init__(self, original, kernel, counts):
-        self._kernel = kernel
+        self._apply = getattr(kernel, self.api)
         self._counts = counts
         self.engine = original.engine
         self.calibration = original.calibration
@@ -113,20 +119,20 @@ class _Calibration(Differential):
             fixed = jac is self._source and np.array_equal(jac, self._rows)
             columns = self._columns if fixed else jac.T.copy(order="C")
             out = np.empty(9, dtype=np.float64)
-            status = self._kernel.solve(self._n, columns.ctypes.data, errors.ctypes.data,
-                                        weights.ctypes.data, *self._addresses, out.ctypes.data)
+            status = self._apply(self._n, columns.ctypes.data, errors.ctypes.data,
+                                 weights.ctypes.data, *self._addresses, out.ctypes.data)
             if status or not np.isfinite(out).all():
                 raise ValueError(f"pose_kernel_rejected_{status}")
             # Resolve roundoff near the two solver-output cutoffs with the
             # original NumPy step. Neither this method nor C++ accepts a box.
             if abs(abs(out[2])-.31) <= 1.e-8 or abs(max(abs(out[6:]))-3.) <= 1.e-8:
                 out = super().step(jac, errors, weights)
-                self._count("portable_pose_steps")
+                self._count(f"portable_{self.counter}_steps")
             else:
-                self._count("fast_pose_steps")
+                self._count(f"fast_{self.counter}_steps")
             return out
         except ValueError:
-            self._count("rejected_pose_steps")
+            self._count(f"rejected_{self.counter}_steps")
             raise
 
 
@@ -139,6 +145,27 @@ def install(lock, kernel, counts=None):
     if type(kernel) is not Kernel:
         raise ValueError("pose_kernel_handle")
     lock.calibration = _Calibration(original, kernel, counts)
+    return True
+
+
+class _OpenCalibration(_Calibration):
+    """A visible fold never owns the metric activation path."""
+    api = "faces"
+    counter = "open"
+
+
+def install_open(probe, kernel, counts=None):
+    """Only an actual six-vertex Probe can own the preview entry point."""
+    from .flank import Probe
+
+    if type(probe) is not Probe or type(kernel) is not Kernel:
+        return False
+    lock = probe.lock
+    original = lock.calibration
+    if (type(original) is not Differential or "step" in vars(original)
+            or original.engine is not lock.engine):
+        return False
+    lock.calibration = _OpenCalibration(original, kernel, counts)
     return True
 
 
@@ -161,6 +188,19 @@ def _selftest(kernel):
         result = candidate.step(matrix, errors, weights)
         if not np.allclose(result, reference, rtol=1.e-9, atol=1.e-10):
             raise ValueError("pose_kernel_selftest")
+    narrow = j.copy()
+    narrow[:, 8] = 0.
+    preview = _OpenCalibration(original, kernel, None)
+    if not np.allclose(preview.step(narrow, errors, weights), original.step(narrow, errors, weights),
+                       rtol=1.e-9, atol=1.e-10):
+        raise ValueError("pose_kernel_open_selftest")
+    try:
+        candidate.step(narrow, errors, weights)
+    except ValueError as exc:
+        if str(exc) != "pose_kernel_rejected_5":
+            raise
+    else:
+        raise ValueError("pose_kernel_metric_rank")
     try:
         candidate.step(j, errors, np.zeros_like(weights))
     except ValueError as exc:
