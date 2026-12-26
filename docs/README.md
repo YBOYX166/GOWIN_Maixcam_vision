@@ -9,7 +9,7 @@
 ### V19 分工
 
 * 硬件同学核对[双目启动、时钟与紧凑传输](V19_SILICON.md)，区分内部收敛、外部时序和屏幕实测。
-* 算法同学先读[首建与拒测](V19_AUTOMATIC.md)和[运动姿态](V19_TRACK.md)，再看[开发组逐项误差](V19_PRECISION.md)与[双目顶角及尺度上限对照](V19_SHAPE.md)。
+* 算法同学先读[首建与拒测](V19_AUTOMATIC.md)和[运动姿态](V19_TRACK.md)，再看[开发组逐项误差](V19_PRECISION.md)、[双目顶角及尺度上限](V19_SHAPE.md)和[箱底位置、旋转与三边联合求解](V19_POSEFIT.md)。
 * 演示同学用[一键入口](../software/README.md)，按[测量记录](V19_CHAIN.md)区分现场、历史回放和合成压力测试。
 
 ## 现在要做什么
