@@ -3,21 +3,36 @@
 // Only calibrated left pixels have measured disparities. A right-eye marker
 // always denotes reprojection, never a separate match or depth reading.
 window.LocatorProof=(()=>{
- const crcTable=[Uint32Array.from({length:256},(_,n)=>{
+ // One contiguous table for all byte positions. The reflected CRC32,
+ // initial state, final xor and complete input range are unchanged.
+ const crcTable=new Int32Array(20*256);
+ for(let i=0;i<256;i++){
+   let n=i;
    for(let j=0;j<8;j++)n=(n>>>1)^((n&1)?0xedb88320:0);
-   return n>>>0;
- })];
- for(let i=1;i<8;i++)crcTable.push(crcTable[i-1].map(x=>(x>>>8)^crcTable[0][x&255]));
+   crcTable[i]=n;
+ }
+ for(let i=256;i<crcTable.length;i++){
+   const n=crcTable[i-256];
+   crcTable[i]=(n>>>8)^crcTable[n&255];
+ }
  function checksum(bytes){
-   // Slice by eight. Address bytes directly, including non-aligned views.
-   const [a,b,c,d,e,f,g,h]=crcTable;
+   const t=crcTable;
    let crc=-1,k=0;
-   for(;k+7<bytes.length;k+=8){
-     crc=h[(crc^bytes[k])&255]^g[((crc>>>8)^bytes[k+1])&255]^
-         f[((crc>>>16)^bytes[k+2])&255]^e[(crc>>>24)^bytes[k+3]]^
-         d[bytes[k+4]]^c[bytes[k+5]]^b[bytes[k+6]]^a[bytes[k+7]];
+   if(bytes.BYTES_PER_ELEMENT===1){
+     // The JSON prefix has variable length. DataView permits unaligned
+     // words and explicitly reads memory in wire order without copying.
+     const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+     for(;k+19<bytes.length;k+=20){
+       const a=crc^view.getUint32(k,true), b=view.getUint32(k+4,true);
+       const c=view.getUint32(k+8,true), d=view.getUint32(k+12,true), e=view.getUint32(k+16,true);
+       crc=t[19*256+(a&255)]^t[18*256+((a>>>8)&255)]^t[17*256+((a>>>16)&255)]^t[16*256+(a>>>24)]^
+           t[15*256+(b&255)]^t[14*256+((b>>>8)&255)]^t[13*256+((b>>>16)&255)]^t[12*256+(b>>>24)]^
+           t[11*256+(c&255)]^t[10*256+((c>>>8)&255)]^t[ 9*256+((c>>>16)&255)]^t[ 8*256+(c>>>24)]^
+           t[ 7*256+(d&255)]^t[ 6*256+((d>>>8)&255)]^t[ 5*256+((d>>>16)&255)]^t[ 4*256+(d>>>24)]^
+           t[ 3*256+(e&255)]^t[ 2*256+((e>>>8)&255)]^t[   256+((e>>>16)&255)]^t[e>>>24];
+     }
    }
-   for(;k<bytes.length;k++)crc=(crc>>>8)^a[(crc^bytes[k])&255];
+   for(;k<bytes.length;k++)crc=(crc>>>8)^t[(crc^bytes[k])&255];
    return (crc^-1)>>>0;
  }
  const el=(tag,text='',cls='')=>{
