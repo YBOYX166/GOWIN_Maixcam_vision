@@ -55,7 +55,8 @@ def reaches_border(raw,cam,v,uv):
     return output
 
 
-def face_witness(raw,cam,v,uv):
+def face_witness(raw,cam,v,uv,*,depth_sampler=None):
+    sample = depths if depth_sampler is None else depth_sampler
     normals,_=lines.basis(v)
     faces=lines.facing(v,cam)
     h,w=raw[0]["disp_q"].shape
@@ -75,7 +76,7 @@ def face_witness(raw,cam,v,uv):
         y,x=np.nonzero(core)
         if len(x)<64:continue
         u,s=x+left,y+top
-        d,good=depths(raw,u,s)
+        d,good=sample(raw,u,s)
         target=cam["d_cx"]+fb*(panels.rays(np.c_[u,s],cam)@normals[k])/(normals[k]@v[first])
         # Need competing depth layers *inside the same projected face*.
         close=good&(d>target+np.maximum(1.25,.08*target))
@@ -118,15 +119,16 @@ def face_witness(raw,cam,v,uv):
     return output
 
 
-def audit(raw,cam,model):
+def audit(raw,cam,model,*,depth_sampler=None):
     v=np.asarray(model["corners"],float)
     need(len(raw)==8 and v.shape==(8,3) and np.isfinite(v).all() and v[:,2].min()>0.,"invalid_hull")
     p=panels.project(v,cam)
-    return dict(sides=reaches_border(raw,cam,v,p),interior=face_witness(raw,cam,v,p))
+    return dict(sides=reaches_border(raw,cam,v,p),
+                interior=face_witness(raw,cam,v,p,depth_sampler=depth_sampler))
 
 
-def check(raw,cam,model):
-    test=audit(raw,cam,model)
+def check(raw,cam,model,*,depth_sampler=None):
+    test=audit(raw,cam,model,depth_sampler=depth_sampler)
     need(not any(t["continues"]>.5 for t in test["sides"]),"side_reaches_border")
     need(not any(t["closer"]>.025 and t["span"]>.38 and t["extent"]>.25 and
                  t["aligned"]>=16 and t["fraction"]>.005 for t in test["interior"]),"occluding_layer")

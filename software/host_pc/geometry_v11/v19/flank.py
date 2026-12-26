@@ -18,7 +18,7 @@ from ..field_lab import panel
 from ..joint import bundle, current, facets, lines
 from ..optics import native
 from ..panels import need
-from . import acquire, discover_planes as walls
+from . import acquire, discover_planes as walls, flank_fast
 from .work_cut import uninterrupted
 from .tracked_motion import Guard
 from .lock import Lock
@@ -125,12 +125,7 @@ def contacts(ev, cam, wall, *, trace=None):
     # sampled by the first plane. Only independent native pixels *behind*
     # this first plane can vote for the second plane.
     q, valid = ev.observed
-    y, x = np.nonzero(valid)
-    d = q[y, x] / 64.0 - cam["d_cx"]
-    ok = (d > 3.0) & (d < 96.0) & (x > d + 3.0)
-    d, x, y = d[ok], x[ok], y[ok]
-    rays = panels.rays(np.column_stack([x, y]), cam)
-    xyz = rays * (cam["fx"] * cam["baseline_mm"] / d[:, None])
+    ids, d, rays, xyz = flank_fast.rows(q, valid, cam)
     level = xyz @ up
     along = xyz @ b
     recess = xyz @ a - wall.distance
@@ -144,23 +139,23 @@ def contacts(ev, cam, wall, *, trace=None):
     need(inside.sum() >= 80, "no_independent_side")
     fold = float(np.median(along[inside]))
     need(fold > 0 and fold - cam["baseline_mm"] * b[0] > 0 and hi[0] > fold + 48 * scale, "invisible_fold")
-    predicted = cam["fx"] * cam["baseline_mm"] * (rays @ b) / fold
-    near = inside & (abs(d - predicted) < 0.75)
-    mask = np.unique((y[near] // 8) * 80 + x[near] // 8)
+    near, predicted = flank_fast.neighbours(rays, b, cam["fx"] * cam["baseline_mm"], fold, d, inside)
+    y, x = np.divmod(ids[near], q.shape[1])
+    mask = np.unique((y // 8) * 80 + x // 8)
     need(
-        near.sum() >= 60
+        len(near) >= 60
         and len(mask) >= 10
-        and np.ptp(y[near]) >= 45
-        and np.ptp(x[near]) >= 6
+        and np.ptp(y) >= 45
+        and np.ptp(x) >= 6
         and np.ptp(level[near]) > 0.50 * (cap - foot),
         "no_side_span",
     )
     split = []
     for slot in (1, 2):
-        valid = ev.pairs[slot, y[near], x[near]]
-        diff = ev.med[slot, y[near], x[near]] / 64.0 - cam["d_cx"] - predicted[near]
+        valid = ev.pairs[slot, y, x]
+        diff = ev.med[slot, y, x] / 64.0 - cam["d_cx"] - predicted
         need(
-            valid.sum() >= max(48, 0.60 * near.sum()) and np.median(abs(diff[valid])) < 0.50,
+            valid.sum() >= max(48, 0.60 * len(near)) and np.median(abs(diff[valid])) < 0.50,
             "side_disagreement",
         )
         split.append(float(np.median(diff[valid])))
@@ -169,7 +164,7 @@ def contacts(ev, cam, wall, *, trace=None):
         trace.update(
             front_cells=int(len(wall.xyz)),
             side_cells=int(len(mask)),
-            side_votes=int(near.sum()),
+            side_votes=len(near),
             half_offsets=split,
         )
     return Front(a, wall.distance, b, up, foot, cap, hi[0], fold, wall.xyz, scale)
@@ -195,16 +190,15 @@ def profile(ev, cam, face, *, side):
     delta = domain / (jac - domain * axis[2] / p[2])
     offsets = delta + (0.0 if side else width)
     levels = np.linspace(face.foot, face.cap, 66)[5:-5]
-    stripe = start + offsets[:, None, None] * axis + levels[:, None] * face.up
-    grid = lines.projection(stripe, cam)
-    outer = start + offsets[:, None, None] * axis + np.array([face.foot, face.cap])[:, None] * face.up
+    base = start + offsets[:, None] * axis
+    vertical = levels[:, None] * face.up
+    outer = base[:, None, :] + np.array([face.foot, face.cap])[:, None] * face.up
     ends = lines.projection(outer, cam)
     inside = ((ends > 3.0) & (ends < np.array([636.0, 476.0]))).all((0, 2, 3))
     span = np.flatnonzero(inside)
     need(len(span) >= 44 and np.all(np.diff(span) == 1), "clipped_sweep")
-    domain, offsets, grid, ends = domain[span], offsets[span], grid[:, span], ends[:, span]
-    z = stripe[span, :, 2]
-    x, y = np.rint(grid[0]).astype("i").transpose(2, 0, 1)
+    domain, offsets, base, ends = domain[span], offsets[span], base[span], ends[:, span]
+    x, y, z = flank_fast.left_samples(base, vertical, cam)
     q, use = ev.observed
     native_ok = use[y, x]
     residual = q[y, x] / 64.0 - cam["d_cx"] - cam["fx"] * cam["baseline_mm"] / z
@@ -225,34 +219,6 @@ def profile(ev, cam, face, *, side):
     filled = on[pick(-3.0)] + on[pick(-5.0)]
     outside = (on[pick(3.0)] + on[pick(5.0)]) * 0.5
     background = (far[pick(3.0)] + far[pick(5.0)]) * 0.5
-    step = np.gradient(grid, axis=1)
-    unit = step / np.maximum(1.0e-6, np.linalg.norm(step, axis=-1))[..., None]
-    grad = np.array(
-        [
-            lines.sample(i, p + 1.4 * t) - lines.sample(i, p - 1.4 * t)
-            for i, p, t in zip(ev.eyes, grid, unit, strict=True)
-        ]
-    )
-    paired = np.minimum(abs(grad[0]), abs(grad[1])) * (grad[0] * grad[1] > 0.0)
-    signed = np.sign(grad[0]) * np.clip(paired / 18.0, 0.0, 1.0)
-    shared = abs(signed.mean(1))
-    images = np.array([lines.sample(i, p) for i, p in zip(ev.eyes, grid, strict=True)])
-    loss = np.minimum(1.0, abs(images[0] - images[1]) / 48.0)
-    delta = loss[pick(2.0)] - loss[pick(-2.0)]
-    gap = delta.mean(1)
-    # Separate silhouette from ink by the termination of perpendicular
-    # boundaries. An occluder must also terminate the original depth plane.
-    dirs = np.gradient(ends, axis=1)
-    dirs /= np.maximum(1.0e-8, np.linalg.norm(dirs, axis=-1))[..., None]
-    across = dirs[..., [1, 0]] * [-1.0, 1.0]
-    transverse = np.array(
-        [
-            lines.sample(i, p + 1.7 * t) - lines.sample(i, p - 1.7 * t)
-            for i, p, t in zip(ev.eyes, ends, across, strict=True)
-        ]
-    )
-    fall = np.maximum(0.0, abs(transverse[:, pick(-2.0)]) - abs(transverse[:, pick(2.0)]))
-    rim = np.minimum(1.0, fall.min(0).max(1) / 90.0)
     local = (
         (abs(domain - domain[cut]) < 5.0)
         & (ii >= 16)
@@ -266,14 +232,7 @@ def profile(ev, cam, face, *, side):
     # backgrounds. Allow all three hypotheses to compete at each location.
     # A binocular loss step needs both a change of range and termination
     # of the perpendicular edge. Never erase a competing explanation.
-    paired_score = shared * (1.0 + 0.3 * rim)
-    occluded = (gap > 0.18) & (background > 0.22) & ((delta > 0.10).mean(1) > 0.35) & (rim > 0.24)
-    disocclusion = np.where(occluded, gap * (1.0 + rim), 0.0)
-    contact = np.where(
-        (rim > 0.24) & (outside < 0.10) & (filled > 0.6), rim / (1.0 + 2.0 * background), 0.0
-    )
-    options = np.stack([paired_score, disocclusion, contact])
-    options[:, ~local] = 0.0
+    options = flank_fast.contest(ev.eyes, cam, base, vertical, ends, outside, filled, background, local)
     kind, at = np.unravel_index(options.argmax(), options.shape)
     strength = float(options[kind, at])
     need(strength > 0.20, "no_exterior_step")
@@ -318,7 +277,7 @@ def solve(ev, cam, frames, *, checkpoint=uninterrupted, trace=None, wall_cache=N
     box = dict(measure.geometry(lines.basis(corners)[1][[1, 2, 0]], corners, cam), method="facets")
     raw = bundle.quantized_observations(cam, corners, *ev.observed)
     need(min(raw.counts[1:]) >= 6, "sparse_side")
-    flat = facets.flat_challenge(cam, corners, *ev.observed)
+    flat = facets.challenge_interior(cam, corners, raw)
     need(flat["gain_px"] > 2.0 / 64.0, "printed_panel")
     checks = facets.outlines(chart, ev.eyes, box)
     need(
@@ -333,7 +292,7 @@ def solve(ev, cam, frames, *, checkpoint=uninterrupted, trace=None, wall_cache=N
     else:
         from . import burst_fast
         burst_fast.witness(corners, frames, cam, trace=timing)
-    visibility.check(frames, cam, box)
+    visibility.check(frames, cam, box, depth_sampler=flank_fast.depths)
     solid_evidence.outside(box, cam, ev.observed)
     checkpoint("fold_refit")
     eyes = lightcurve(ev.eyes)
