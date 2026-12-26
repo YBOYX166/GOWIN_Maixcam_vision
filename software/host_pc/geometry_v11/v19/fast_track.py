@@ -59,6 +59,23 @@ def _call(fn, *items):
         raise ValueError(f"fast_track kernel {fn.__name__} returned {status}")
 
 
+def _packed(frame):
+    if not isinstance(frame, dict):
+        return None
+    blob = frame.get("raw")
+    if type(blob) is not bytes or len(blob) != WIDTH * HEIGHT * STRIDE:
+        return None
+    raw = np.frombuffer(blob, dtype=U8)
+    base = raw.ctypes.data
+    for name, dtype, offset in LAYOUT:
+        plane = frame.get(name)
+        if (type(plane) is not np.ndarray or plane.dtype != dtype
+                or plane.shape != SHAPE or plane.strides != (WIDTH * STRIDE, STRIDE)
+                or plane.flags.writeable or plane.ctypes.data != base + offset):
+            return None
+    return raw
+
+
 class Kernels:
     """One library handle per caller. Python owns all input/output buffers."""
 
@@ -68,27 +85,26 @@ class Kernels:
                 or sha256(library.read_bytes()).hexdigest() != digest):
             raise ValueError("fast_track DLL path or hash")
         self.lib = ct.CDLL(str(library.resolve()))
-        for fn, size in ((self.lib.pg_scan, 6), (self.lib.pg_surface, 8)):
+        for fn, size in ((self.lib.pg_scan, 6), (self.lib.pg_surface, 8), (self.lib.pg_unpack, 5)):
             fn.argtypes = [ct.c_void_p, ct.c_size_t] * size
             fn.restype = ct.c_int
 
+    def unpack(self, frame):
+        """Canonical read-only E99 buffers, without four separate strided copies."""
+        raw = _packed(frame)
+        if raw is None:
+            return None
+        data = tuple(np.empty(SHAPE,dtype=t) for t in (U8,U8,U16,U8))
+        _call(self.lib.pg_unpack,raw,*data)
+        for plane in data:
+            plane.flags.writeable = False
+        return data
+
     def scan(self, frame, data):
         """Return None on noncanonical inputs so the caller uses baseline."""
-        if not isinstance(frame, dict):
+        raw = _packed(frame)
+        if raw is None or not isinstance(data, (tuple, list)) or len(data) != 4:
             return None
-        blob = frame.get("raw")
-        if type(blob) is not bytes or len(blob) != WIDTH * HEIGHT * STRIDE:
-            return None
-        if not isinstance(data, (tuple, list)) or len(data) != 4:
-            return None
-        raw = np.frombuffer(blob, dtype=U8)
-        base = raw.ctypes.data
-        for name, dtype, offset in LAYOUT:
-            plane = frame.get(name)
-            if (type(plane) is not np.ndarray or plane.dtype != dtype
-                    or plane.shape != SHAPE or plane.strides != (WIDTH * STRIDE, STRIDE)
-                    or plane.flags.writeable or plane.ctypes.data != base + offset):
-                return None
         if not all(_native_array(item, dtype, SHAPE) and not item.flags.writeable
                    for item, dtype in zip(data, (U8, U8, U16, U8))):
             return None
@@ -161,6 +177,10 @@ def _selftest(kernels):
     data = [np.ascontiguousarray(frame[key]) for key, _, _ in LAYOUT[2:]]
     for a in data:
         a.flags.writeable = False
+    unpacked = kernels.unpack(frame)
+    if unpacked is None or any(b.flags.writeable or not np.array_equal(a, b)
+                               for a,b in zip(data,unpacked,strict=True)):
+        raise ValueError("fast_track_unpack_selftest")
     expected = tuple(zlib.crc32(raw[i::STRIDE]) for i in (0, 1))
     means = [float(frame[k][48:432:4, 64:576:4].mean()) for k in ("raw_left", "raw_right")]
     if kernels.scan(frame, data) != Inspection(expected, (False, False, False, *means), True):

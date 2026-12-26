@@ -165,13 +165,17 @@ class Stream:
             from .rect_quality import Watch
             self.optical = Watch()
         self.rates = Rates(cadence.speed(geom))
-        self.handoff = None
+        self.handoff = self.available = None
         if split_surface:
             from .side_lane import SideLane
             self.side = SideLane(self.tracker, self.marker, adaptive=self.rates.kind == 42)
             if self.rates.kind == 42:
-                from .handoff import Handoff
+                from .handoff import Handoff, available
                 self.handoff = Handoff()
+                self.available = available
+        # Only the bounded E99 path requests the optional fused copy.
+        # Sensor identity and packed-byte binding are still checked separately.
+        self.unpack = getattr(self.auto.kernels, "unpack", None) if self.available else None
         self.stop = threading.Event()
         self.worker = threading.Thread(target=self.run, name="panel", daemon=True)
         self.ready = threading.Condition()
@@ -213,6 +217,12 @@ class Stream:
                         prev = None
                     (ready.wait(.025) if ready is not None else self.stop.wait(.003))
                     continue
+                if (self.available is not None and
+                        self.available(prev, gen, ring, time.perf_counter())):
+                    # The newest remains in the receiver. On the next loop
+                    # process it immediately, without requesting a new packet.
+                    ring = ring[:-1]
+                    self.rates.totals["adjacent_analysis"] += 1
                 f = ring[-1]
                 key = d.tag(f)
                 if prev == (gen, key):
@@ -241,7 +251,12 @@ class Stream:
                 # Preserve the admission/reset calls on every exposure. Both
                 # reject low light before accessing the copied geometry planes.
                 # The immutable camera payload is still available to the UI.
-                planes = () if low else m.planes(f)
+                planes = ()
+                if not low:
+                    prepared = self.unpack(f) if self.unpack is not None else None
+                    planes = prepared if prepared is not None else m.planes(f)
+                    if prepared is not None:
+                        self.rates.totals["planar_copy"] += 1
                 before_tracker = time.perf_counter()
                 if self.side:
                     occupied = self.auto.live is not None or self.auto.preview is not None

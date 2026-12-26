@@ -81,6 +81,25 @@ int pg_scan(const u8* raw, size nb, const u8* left, size nl, const u8* right, si
     return 0;
 }
 
+// Split canonical packed Q6 samples in a single traversal. No output is
+// used as evidence until the independent pg_scan comparison has passed.
+// The caller owns four distinct aligned buffers for this exposure.
+extern "C" __declspec(dllexport)
+int pg_unpack(const u8* raw, size nb, u8* left, size nl, u8* right, size nr,
+              u16* q, size nq, u8* conf, size nc) {
+    if (!raw || !left || !right || !q || !conf ||
+        nb != 7*N || nl != N || nr != N || nq != 2*N || nc != N)
+        return -1;
+    for (int i = 0; i < N; ++i) {
+        const u8* p = raw+7*i;
+        left[i] = p[2];
+        right[i] = p[3];
+        q[i] = u16(p[4]) | (u16(p[5]) << 8);
+        conf[i] = p[6];
+    }
+    return 0;
+}
+
 // Each metadata slice is a count followed by indices: one surface and eight
 // support bands per face. Only the caller's actual non-duplicated addresses
 // are used; all other weights remain exactly zero.

@@ -1,5 +1,6 @@
 """At most one undelivered E99 exposure. No clock-based resampling or backfill."""
 from collections import Counter
+import numpy as np
 from . import cadence
 from ..dashboard import tag
 
@@ -40,6 +41,46 @@ def safe_transition(a, b):
     return (l in ("discovering", "waiting") and r in ("discovering", "waiting")
             and not x["tracking"]["stable"] and not y["tracking"]["stable"]
             and not x["surface"]["available"] and not y["surface"]["available"])
+
+
+def available(prev, generation, ring, now):
+    """Use at most one waiting acquisition when two have just arrived together.
+
+    The input is an immutable snapshot of the normal eight-slot ring. This
+    never schedules a replay, sleeps for an earlier ID, or searches for a
+    nonadjacent frame. A changed alert always goes straight to the newest.
+    """
+    if not prev or len(ring) < 3 or prev[0] != generation or prev[1] != tag(ring[-3]):
+        return False
+    a,b,c = ring[-3:]
+    if not (0. <= now-c["seconds"] < .012 and
+            a["seconds"] < b["seconds"] < c["seconds"] and
+            now-b["seconds"] < .036):
+        return False
+    tokens = [(generation,f,None) for f in (a,b,c)]
+    if not consecutive(*tokens[:2]) or not consecutive(*tokens[1:]):
+        return False
+    if len({f["crc32"] for f in (a,b,c)})!=3:
+        return False
+    prev_alert = (a["certificate"]["global_alert"], a["certificate"]["sectors"])
+    for frame in (a,b,c):
+        k = frame["certificate"]
+        if (not k["loc_ok"] or k["loc_error"] or not cadence.line_ok(k) or
+                not abs(k["skew_lines"])<=1. or frame["xyz_count"]<=0 or
+                (k["global_alert"], k["sectors"])!=prev_alert):
+            return False
+    from .. import measure
+    for frame in (b,c):
+        # This prefilter cannot authorize any geometry. The selected input
+        # will pass through the full ordinary, current-exposure chain.
+        light=measure.describe(frame)
+        if not cadence.binocular(light) or light["glare"]:
+            return False
+    for eye in ("raw_left","raw_right"):
+        delta=b[eye][::6,::6].astype("i2")-c[eye][::6,::6]
+        if abs(delta.mean())>4. or np.count_nonzero(abs(delta)>24)>delta.size//200:
+            return False
+    return True
 
 
 class Handoff:
