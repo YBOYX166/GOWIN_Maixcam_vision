@@ -17,7 +17,7 @@ from ..panels import need
 from ..quality.scoped_motion import Rays
 from ..studio import cadence, tracking
 from ..studio.stream import quantiles
-from . import acquire
+from . import acquire, renewal
 from .work_cut import StopWork
 
 
@@ -101,9 +101,12 @@ class Automatic:
         self.geometry = None
         self.votes = self.failures = 0
         self.launched = self.retry = 0.
+        self.revisit = None
+        self.retries = 0
         self.reason = ""
 
     def _drop_faces(self):
+        self.joint_frame = None
         self.preview = self.preview_id = self.preview_uv = None
         self.preview_misses = 0
         self.preview_veto = None
@@ -150,7 +153,9 @@ class Automatic:
             return False
         # A worker can renew an observation, never bypass the confirmation
         # interval. No inherited votes, boxes or visible results on renewal.
+        joint = renewal.JointFrame.arm(self, probe)
         self._drop_faces()
+        self.joint_frame = joint
         self.preview, self.preview_id = probe, pending
         if self.kernels is not None:
             from .probe_backend import install
@@ -170,24 +175,14 @@ class Automatic:
 
     def _faces(self, stamp, frame, data):
         job = self.preview_id
+        joint, self.joint_frame = self.joint_frame, None
         start = time.perf_counter()
         try:
-            count = (stamp.number-job.stamp.number) & 0xffffffff
-            elapsed = (stamp.tick-job.stamp.tick) & 0xffffffffffffffff
-            need(job.serial == self.serial and
-                 job.stamp.session == stamp.session and stamp.crc not in job.crcs and
-                 cadence.interval(elapsed, count, self.rate) and
-                 not any(a == stamp.eyes[0] or b == stamp.eyes[1]
-                         for a, b in self.preview.eye_keys), "not_a_new_frame")
-            need(start-job.submitted <= 4., "preview_expired")
             guard = self.preview.guard
             outside = getattr(guard, "outside_changes", 0)
-            face = self.preview.challenge(data, frame)
+            face, uv = renewal.observed(self.preview, job, self.serial, self.rate,
+                                        stamp, frame, data, start)
             self.stats["facets_outside_roi"] += getattr(guard, "outside_changes", 0)-outside
-            need(face["frame"] == measure.identity(frame) and
-                 time.perf_counter()-frame["seconds"] <= .20, "stale_result")
-            uv = np.asarray((face["left"], face["right"]))
-            need(uv.shape == (2, 6, 2) and np.isfinite(uv).all(), "invalid_facet")
             old, self.preview_uv = self.preview_uv, uv
             self.preview_misses = 0
             if self.recheck_left:
@@ -200,10 +195,22 @@ class Automatic:
                     return dict(state="checking", reason="confirming_facets")
                 self.stats["facets_revalidated"] += 1
             if old is None or np.max(np.linalg.norm(uv-old, axis=2)) > 1.5:
+                if old is None and joint is not None:
+                    self.stats["renewal_attempts"] += 1
+                    try:
+                        fresh = joint.current(self.serial, self.rate, stamp, frame, data, uv)
+                    except measure.NUMERIC as exc:
+                        self.routes["renewal_veto_"+str(exc)[:72]] += 1
+                    else:
+                        self.stats["renewal_frames"] += 1
+                        self.stats["facet_frames"] += 1
+                        return fresh
                 self.stats["facets_pending"] += 1
                 return dict(state="checking", reason="confirming_facets")
             from .face_veto import Veto
             self.preview_veto = Veto.record(frame, uv, data, self.preview_veto)
+            if self.revisit is None:
+                self.retries = 0
             self.stats["facet_frames"] += 1
             return dict(state="facets", initial=job.stamp.number, facet=face)
         except measure.NUMERIC as exc:
@@ -262,6 +269,16 @@ class Automatic:
             self.stats["rejected_"+reason] += 1
             if self._consider_faces(pending, now):
                 return
+            # After a geometrically inconclusive search, try up to two new
+            # eight-exposure windows before the normal empty-scene cooldown.
+            # A scheduler hint never changes a nomination or its evidence.
+            if (self.open_faces and self.retries < 2
+                    and pending.trace.get("motion", 0.) <= 1.
+                    and pending.continuity == self.continuity
+                    and (not self.preview or now-self.preview_id.submitted >= 2.4)
+                    and renewal.retryable(pending.trace)):
+                self.revisit = renewal.Revisit(pending.stamp, pending.crcs,
+                                               pending.serial, pending.continuity)
             if self.preview:
                 self.retry = now+.6
                 return
@@ -303,7 +320,9 @@ class Automatic:
     def _launch(self, ring, stamp, now, image):
         if self.job or self.live or len(ring) != 8:
             return
-        if now < self.retry:
+        early = (now < self.retry and self.revisit is not None and
+                 self.revisit.ready(stamp, ring, self.serial, self.continuity, self.rate))
+        if now < self.retry and not early:
             if self.thumbnail is None or now-self.launched < .14:
                 return
             diff = image[::5, ::5].astype("i2")-self.thumbnail
@@ -332,6 +351,12 @@ class Automatic:
             self.reason = str(e)[:72]
             self.stats["guard_"+self.reason] += 1
             return
+        if early:
+            self.stats["fresh_retries"] += 1
+            self.retries += 1
+        else:
+            self.retries = 0
+        self.revisit = None
         self.thumbnail = image[::5, ::5].astype("i2")
         self.launched = now
         self.pending = Nomination(self.serial, stamp, ring[0]["seconds"], now, crcs, {},

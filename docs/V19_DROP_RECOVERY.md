@@ -142,11 +142,26 @@ python -s -B -X utf8 verification/v19_verify/test_flank.py
 python -s -B -X utf8 verification/v19_verify/test_epoch_reacquire.py -v
 ```
 
+## 换一批全新曝光再找，与保持当帧观察
+
+[更新调度](../software/host_pc/geometry_v11/v19/renewal.py)处理两个时间点。它只影响 42 档的双面观察，不把双面提升为三边。
+
+1. 首次定位失败后，若视野中出现不稳定的墙面，或找到了竖向墙面却有两条边竞争，允许在正常冷却时间前用新的一组 8 帧再找。新旧组无共用帧号和原始 CRC，传感器时钟、接收代次和连续段必须一致，旧姿态和票数全部清空。最多提前两次，防止在空桌、遮挡或弱光时反复计算。出现真实运动仍走既有运动分支。
+2. 正常观察期间重建新的基准时，在交接的这一帧，两个基准都重新检查同一张新图。只有前一帧已确认、两次曝光连续，且两眼各六个角在前后帧及两个解之间的最大差距都不超过 1.5 px，才显示原基准刚算出的这一帧。新基准要再收到一帧独立确认才能发布。换代、出现缺口、隔离中、超期或两种解不一致时禁止交接。
+3. `fresh_retries` 统计提前使用新 8 帧的次数，`renewal_attempts` 与 `renewal_frames` 统计双重校验的尝试和成功。成功只算一张六角观察，独立计数器不加到帧率上。
+
+[6 项复测](../verification/v19_verify/test_renewal.py)覆盖计数回卷、错代、重复原料、空桌冷却、过时帧、运动、冲突和两组独立合成实景的切换。连续合成试验只在上游强制地面与双墙拒测，两个双面基准都经过实算。8 个 OSR2/OSR3 断包回归及原有双面拒绝测试同时通过。
+
+在本机 05:04 的 [16 次真机组帧前缺包](../verification/v19_verify/impaired_wire.py) 中，1、2、3、5 个连续不完整帧各 4 次，16 次均隔离并重新确认双面。其中仅 2 次在 500 ms 内，P50 / P95 / 最慢为 719 / 1,215 / 1,376 ms。8 帧采集与提交至工作线程取回的中位耗时分别为 166.61 / 311.16 ms，仍有候选需重找。测试时 PDS 同时布局，不能把这次数字归因给单项改动。工作站复核、三边确认与恢复加速仍须另验。
+
+本机回执 `impaired_wire_20261227_050437_151710.json`，SHA-256 为 `a203bf2bfbe9d3f99d325bd5d4425ed6cce3d69f95f83ebb6905ed771f499356`。
+
 ## 运行
 
 仓库根目录下，前两条只使用构造事件，第三条检查本机已有回执。最后一条需按本机已选定的板测凭证填写，先关闭占用同一个 UDP 接收端的工作站。最后一条命令每次执行后生成一个独立数值回执，缺文件、摘要不符和实际曝光复用均拒绝。
 
 ```powershell
+python -s -B -X utf8 verification/v19_verify/test_renewal.py -v
 python -s -B -X utf8 verification/v19_verify/test_drop_recovery.py -v
 python -s -B -X utf8 verification/v19_verify/test_inject_recovery.py -v
 python -s -B -X utf8 verification/v19_verify/drop_recovery.py chain_时间戳.json
