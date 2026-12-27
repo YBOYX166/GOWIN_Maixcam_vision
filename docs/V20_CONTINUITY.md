@@ -69,3 +69,43 @@ audit = continuity.inspect(result, cam, eyes=eyes)
 python -B -X utf8 verification/v20_verify/continuity/test_limits.py
 python -B -X utf8 verification/v20_verify/continuity/native_limits.py prediction_limits02
 ```
+
+## 逐次重新拟合，能否比原始候选更准
+
+**结论是保留原算法。** 在三套 720p 合成开发数据上，先单独估计每次姿态，再核对各自的长、宽、高、体积与箱心斜距。5 个同箱组和 2 个中途换箱组共 21 个实物姿态。换箱时对每次看到的物体分别评分，禁止合并为同一个箱子。另 7 个空场没有传入起始模型，只检验缺起点时拒绝，不能当作自动检测空场的正确率。
+
+[四种独立求解](../software/host_pc/geometry_v11/v20/continuity/anchored.py)交叉比较两种边定位方式和两种约束。第 5～8 次曝光取两眼平均图，分别用限幅或归一化的边响应。带原生约束的方案另用第 1～4 帧的 Q6 面内观测。共同起点已经用过 8 次曝光，只有各自第 9～11 帧可用于后续复核。求解的九个参数中分离统一尺度，这个方向同时放大三维中心和三边，左眼投影不变。右眼和原生深度负责约束该方向。
+
+| 同一批输入 | 返回数值 /21 | 三边 /21 | 五项 /21 | 后三帧严格相容 /21 |
+|---|---:|---:|---:|---:|
+| 初始候选，含局部起点 | 21 | 14 | 12 | 本对照未重复核验 |
+| 限幅边缘 | 7 | 2 | 1 | 5 |
+| 限幅边缘加原生 Q6 | 7 | 4 | 1 | 5 |
+| 归一化边缘 | 8 | 5 | 1 | 5 |
+| 归一化边缘加原生 Q6 | 7 | 4 | 1 | 5 |
+
+2 米档各项严格小于 2%，3 米档小于 3%，缺测计失败。最后一列和数值成绩是两个分别计数的条件。不能把相容当作精度证明。四个方法都没有令完整的三姿态组合通过，也没有将换箱判为兼容。以归一化加 Q6 为例，9 次未收敛、4 次移动超出原棱线的局部范围、1 次仍有边缘冲突。按这些成绩不启用新拟合，不能只展示成功返回的 7 次。
+
+### 并非多取几个点就能补上窄面
+
+[面内覆盖检查](../software/host_pc/geometry_v11/v20/continuity/footprint.py)对每个朝向相机的立面扫描左眼整数位置。先用位姿核对双眼完整的 13 × 11 支持窗，再要求本段每次曝光都可信、每次实测 Q6 指向的右眼位置也容得下完整窗口。用毫米空间中的实际面宽和高度归一化。两个方向跨度都至少 0.25，至少 4 个不同位置。全部有效残差计入冲突比例，求上界时每个 16 × 16 分区只用离格中心最近的一点，最多 256 点，不能按是否接近预测值选点。
+
+- `material_mid 0` 首停窄侧只有 406 个理想可用中心。前四帧共同可信 385 个，后三帧共同可信 383 个，两段分别有 366 个通过右眼复核。**理想状态面宽跨度仅 17.33%**，即使每一个深度都可信，仍达不到 25%。在这个姿态继续加曝光解决不了覆盖缺口。
+- 原候选的组上界按原始、改进线约束、再加前四帧、再加后三帧分别为 0.5174、0.4109、0.3252、0.3252。缺失面仍然缺失。另一个完整的 `material_mid 2` 呈现底宽及宽高比冲突。其他 5 组未形成三个可核查的独立立面解。
+- [五项反例](../verification/v20_verify/continuity/test_footprint.py)包含固定网格全失效、量化后右眼刚好出界、置信位不全、重复帧和存在大残差。另有[三项几何检查](../verification/v20_verify/continuity/test_anchored.py)及[两项断点和参数检查](../verification/v20_verify/continuity/test_anchor_checkpoint.py)。均通过。
+
+### 如何复查
+
+[预测](../verification/v20_verify/continuity/anchor_trials.py)只读已封存的独立起点和开发曝光，每个三停加空场完成后写一次本机数值检查点。受内存限制中断时，只能沿用完全一致的源码、输入和先验。恢复时重新核对曝光摘要，不能跳过缺失的组。磁盘损坏或代码改变时使用新名称。工程目录不上传本机观测。
+
+本次前 2 组完成后触发可用内存保护，后续接续 5 组，接续进程峰值 172.07 MiB。预测 `anchor01` 为 `76c89f9109c6db85937f7bbb6fdb0801b21b008be695cd8132148487bd96854b`。[独立评分](../verification/v20_verify/continuity/anchor_score.py)为 `3066b8170b0bdcacf6acb51bd3decb074ce5af213ba9eefc8164396ec0125800`。首次运行命令行时参数名未能绑定，因此在独立进程中直接按顺序调用原 `grade(name, h)`，保留原始预测和源码校验。之后仅修正命令行入口并加了参数测试。新实验使用新名称，摘要会不同。
+
+```powershell
+$p = 'verification/v20_verify/continuity'
+python -B -X utf8 "$p/test_anchor_checkpoint.py"
+python -B -X utf8 "$p/test_footprint.py"
+python -B -X utf8 "$p/test_anchored.py"
+python -B -X utf8 "$p/anchor_trials.py" prediction_anchor02
+$sha = Read-Host '上一步 prediction 行末 SHA-256'
+python -B -X utf8 "$p/anchor_score.py" prediction_anchor02 $sha
+```
