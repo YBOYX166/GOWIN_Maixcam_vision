@@ -1,0 +1,55 @@
+[
+  {
+    "scenario": "bad_control",
+    "count": 0,
+    "live": 1,
+    "error": "length or CRC",
+    "sha": null,
+    "staged": {
+      "rejected": 1
+    },
+    "packets": null
+  },
+  {
+    "scenario": "gap",
+    "count": 0,
+    "live": 4,
+    "error": "discontinuous_live",
+    "sha": null,
+    "staged": {
+      "begun": 1,
+      "rejected": 1
+    },
+    "packets": null
+  },
+  {
+    "scenario": "stale",
+    "count": 0,
+    "live": 9,
+    "error": "live_timeout",
+    "sha": null,
+    "staged": {
+      "begun": 1,
+      "rejected": 1
+    },
+    "packets": null
+  },
+  {
+    "scenario": "reorder_loss",
+    "count": 8,
+    "live": 102,
+    "error": null,
+    "sha": "b3aa183d16ab30c5110999396b7203dcd2d8444641b03ccb42a1efe31816cd26",
+    "staged": {
+      "begun": 1,
+      "ohx_datagrams": 15840,
+      "sealed": 1,
+      "verified": 1
+    },
+    "packets": {
+      "erasure": 8,
+      "recovered": 16,
+      "redundant": 8
+    }
+  }
+]
