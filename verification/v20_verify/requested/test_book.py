@@ -69,20 +69,22 @@ def test():
         if k == 3:
             continue
         if k == 0:
-            book = CaptureBook(CLIENT, c, source=SOURCE, grid_sha=grid)
+            book = CaptureBook(CLIENT, c, source=SOURCE, grid_sha=grid, fast=True)
         args, kw = released(f, k + 1)
         first = kw["record"]["first"]
         book.lock_window(Request(k+1, first-4, first), first+10)
         if k == 0:
-            moved = CaptureBook(CLIENT, c, source=SOURCE, grid_sha=grid)
+            moved = CaptureBook(CLIENT, c, source=SOURCE, grid_sha=grid, fast=True)
             moved.lock_window(Request(1,first-4,first,retired=first+10),first+10)
             with patch("geometry_v11.v20.constrained.prepare",
+                       side_effect=AssertionError("moving images touched the reference solver")), \
+                 patch("geometry_v11.v20.still_fast.prepare",
                        side_effect=AssertionError("moving images touched the solver")):
                 info = moved.add(*args, **kw)
             require(info["reason"]=="moving_stop" and not info["eligible"]
                     and moved.visits[0][1] is None and not moved.visits[0][2], "invalidated_stop")
             moved.cut("discarded")
-            bad = CaptureBook(CLIENT, c, source=SOURCE, grid_sha=grid)
+            bad = CaptureBook(CLIENT, c, source=SOURCE, grid_sha=grid, fast=True)
             bad.lock_window(Request(1, first-4, first), first+10)
             badcrc = list(kw["native_crc"])
             badcrc[-1] ^= 2

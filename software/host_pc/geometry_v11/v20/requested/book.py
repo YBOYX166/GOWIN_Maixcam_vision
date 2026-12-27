@@ -4,7 +4,7 @@ from dataclasses import replace
 from copy import deepcopy
 from threading import Lock
 from time import perf_counter
-from .. import trackproof as tp, constrained, hd_probe, hd
+from .. import trackproof as tp, constrained, hd_probe, hd, still_fast
 from ..auto_pose.timeline import Request
 from ...panels import need
 
@@ -18,7 +18,9 @@ class CaptureBook:
     exposure. Declared identity and support are hypotheses for simulation.
     """
 
-    def __init__(self, profile, camera, *, source, grid_sha):
+    def __init__(self, profile, camera, *, source, grid_sha, fast=False):
+        need(type(fast) is bool, "invalid_preparation_mode")
+        self.engine = still_fast if fast else constrained
         self.cam = hd_probe.camera(camera, require_hd=True)
         self.profile = profile
         self.header = tp._header(profile, self.cam, grid_sha, source)
@@ -82,7 +84,7 @@ class CaptureBook:
                                     evidence=stamp, fit_ms=0.,
                                     admission_ms=1000.*(perf_counter()-begin))
                 admitted = perf_counter()
-                prepared = constrained.prepare(visit.images[:8], self.cam)
+                prepared = self.engine.prepare(visit.images[:8], self.cam)
                 final = visit.images[8:]
                 independent = constrained._one(prepared.initial, self.cam, list(final))
                 visible = prepared.ordinary and independent["strict"]
@@ -131,7 +133,7 @@ class CaptureBook:
                     return tp._refusal("moving_stop")
             begin = perf_counter()
             try:
-                plan = constrained.freeze([e[1] for e in visits], confirmed=True, same_support=True)
+                plan = self.engine.freeze([e[1] for e in visits], confirmed=True, same_support=True)
                 sealed = perf_counter()
                 held = [[(f["disp_q"], f["conf"]) for f in e[2]] for e in visits]
                 stamps = [e[3]["visit_sha"] for e in visits]
