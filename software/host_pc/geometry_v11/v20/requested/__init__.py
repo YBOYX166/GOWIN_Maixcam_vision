@@ -63,6 +63,8 @@ class Motion:
             self.ready = done
 
     def push(self, f, intervals):
+        if self.tracker is None:
+            return
         while self.queue and self.queue[0].done():
             self._pop()
         if len(self.queue) >= 12:
@@ -78,7 +80,7 @@ class Motion:
         A late classification is useful in the offline trajectory but must
         never turn a previous frame into a positive observation.
         """
-        if self.failure or self.evidence is None or not self.evidence["compatible"]:
+        if self.tracker is None or self.failure or self.evidence is None or not self.evidence["compatible"]:
             return False
         while self.queue:
             if not self.queue[0].done():
@@ -106,8 +108,14 @@ class Motion:
 
     def close(self):
         self.worker.shutdown(wait=True)
-        while self.queue:
-            self._pop()
+        try:
+            while self.queue:
+                self._pop()
+        finally:
+            # The motion proof and per-frame rows are independent of the
+            # private optical patches and the live support-plane images.
+            self.tracker = None
+            self.queue.clear()
 
 
 class Session(Angles):
@@ -125,6 +133,8 @@ class Session(Angles):
         self._closed = False
 
     def cut(self, reason):
+        if self.actor is None:
+            return
         super().cut(reason)
         self.timeline.cut(reason)
         self.track.failure = self.track.failure or str(reason)
@@ -165,7 +175,13 @@ class Session(Angles):
             return False, False, False, "motion_witness_missing"
         return valid, joint, old, why
 
+    def still(self, f, receipt):
+        if not self._closed:
+            super().still(f, receipt)
+
     def live(self, f, record):
+        if self._closed:
+            return False, False, False, "session_closed"
         if not self.failure:
             try:
                 return self._take(f, record)
@@ -184,8 +200,14 @@ class Session(Angles):
         except (KeyError, ValueError, RuntimeError) as e:
             self.cut(e)
         finally:
-            self.track.close()
-            super().close()
+            try:
+                self.track.close()
+            finally:
+                # snapshot() only reads the ledger. The selector still
+                # owns the last LIVE frame and two pose reference images.
+                self.timeline.selector = None
+                self.post = None
+                super().close()
 
     def append_evidence(self, result, trace):
         need(self._closed, "workers_running")
