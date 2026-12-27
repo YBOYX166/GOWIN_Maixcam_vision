@@ -151,15 +151,7 @@ def collect(station):
                 print("先拍空场。取走人、箱子、卷尺和棋盘，只留箱底中心小标记。")
                 yaw = None
             else:
-                print(f"姿态 {i}/3　{p['item']} 箱底中心对同一标记。宽面正对记 0°，本次约 {([15,40,65][i-1])}°。")
-                print("保持同方向。画面右端更远填正数，左端更远填负数。填总角度，不填相对转角。")
-                while True:
-                    yaw = form.read("实际角度", float)
-                    try:
-                        form.angle_ok(yaw, writer.angles)
-                        break
-                    except ValueError as exc:
-                        print(exc)
+                yaw = form.read_yaw(p, writer.angles)
             station.watch()
             cv2.namedWindow(WINDOW, cv2.WINDOW_NORMAL)
             try:

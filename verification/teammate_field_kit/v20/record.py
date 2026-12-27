@@ -56,6 +56,61 @@ def angle_ok(value, previous):
          "保持同方向转动，每次比此前至少多转 15°，不可用镜像视角代替")
 
 
+# Field prompts only. Never write a target, derived projection or template
+# into the observations. Existing metadata and review criteria stay valid.
+VIEWS = (32, 52, 72)
+
+
+def parse_turn(raw, length):
+    words = raw.strip().split()
+    if not words or words[0].lower() != "xy":
+        return float(raw)
+    need(len(words) == 3, "请填 xy 横向间距 前后差，两个数都是毫米")
+    x, y = (float(s) for s in words[1:])
+    need(finite(x) and finite(y) and x > 0 and y != 0, "横向间距填正数，右端更远时前后差填正数")
+    # Gross transcription check only. The angle is from two tape readings
+    # on one ground edge, never from the nominal recommendation.
+    need(abs(math.hypot(x, y)-length) <= max(5., .02*length),
+         "两个分量合成后与实量底长不符，请核对同一长边的两个端点和毫米单位")
+    return math.degrees(math.atan2(y, x))
+
+
+def read_yaw(p, angles):
+    i = len(angles)
+    remaining = 2-i
+    low = abs(angles[-1])+15. if i else 0.
+    high = 90.-15.*remaining
+    need(low < high, "上次总角度太大，余下姿态无法相隔 15°。保留原件，另开一套。")
+    print(f"姿态 {i+1}/3　{p['item']} 箱底中心固定。宽面正对记 0°，填从零起算的实际总角度。")
+    print("站在双摄后看同一条长底边，右端更远填正，左端更远填负。")
+    if p["tier_mm"] in (1000, 2000) and low <= VIEWS[i] < high:
+        goal = VIEWS[i]
+        sign = ("+" if angles[-1]>0 else "−") if angles else "±"
+        print(f"本次建议 {sign}{goal}°。两眼都要看清宽窄两面，四边留空。")
+    else:
+        print("按两眼实际取景选角，露出两面，四边留空。")
+    if i:
+        print(f"延续上次 {angles[-1]:+.2f}° 的方向，角度绝对值至少 {low:.2f}°。")
+    if remaining:
+        print(f"为后续转动留空间，绝对值需小于 {high:g}°。")
+    length = p["dims_mm"][0]
+    print("可直接填角度。若用卷尺，输入 xy 横向间距 前后差，量同一长边两端，单位毫米。")
+    while True:
+        raw = input("实测角度或 xy 两个分量 > ")
+        try:
+            a = parse_turn(raw, length)
+            angle_ok(a, angles)
+            need(abs(a) < high, "这次角度太大，剩余姿态无法相隔 15°")
+        except ValueError as exc:
+            print("请核对读数。", exc)
+            continue
+        if raw.lstrip().lower().startswith("xy"):
+            print(f"按尺量换算为 {a:+.2f}°，只记录角度。")
+            if input("确认远端和角度正确请按 Y，其他键重新填 > ").strip().lower() != "y":
+                continue
+        return a
+
+
 def analyze(frames):
     need(len(frames)==8 and all(f["source"]=="osv8" and f["rows"]==480 for f in frames),
          "只接受 OSV8 八对完整原图")
@@ -273,15 +328,7 @@ def collect(fit):
             print("第 0 步　取走盒子、尺、人和纸板，保持镜头与箱底标记不动，拍空场。")
             yaw=None
         else:
-            goal=(15,40,65)[i-1]
-            print(f"第 {i}/3 组　将 {p['item']} 箱底中心对准同一标记，宽面朝前为 0°，这次目标约 {goal}°。")
-            print("以宽面正对为起点，画面右端远离镜头填正，左端远离镜头填负。请填当前总角度，别填相对转角。")
-            yaw=read("实际偏航角度",float)
-            try:
-                angle_ok(yaw,angles)
-            except ValueError as exc:
-                print(exc)
-                continue
+            yaw=read_yaw(p,angles)
         try:
             observation=shoot()
         except (OSError,ValueError,cv2.error) as exc:
