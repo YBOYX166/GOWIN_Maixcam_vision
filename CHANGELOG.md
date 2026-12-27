@@ -4,6 +4,12 @@
 
 ## 2026-12-27 · 走廊实拍选型与工作站计量
 
+### 第 243 次 · 区分尺度与形状失配，停用实拍会退化的四种新方案
+
+- [12 份评分的上限分析](verification/v19_verify/component_limit.py)表明，用真值逐边挑各方法已有解也只能过 9/21。允许对原主解逐组选择理想比例最多通过 12/21。后者只作事后诊断，不能当成成绩。
+- [印刷面重定位](verification/v19_verify/partial_transfer.py)从两组未闭合的实物中找回了主面。第二面原生视差不足，两次均不发布三边。六组空地没有误认。
+- [频谱相位](verification/v19_verify/duel_phase.py)、[箱外消失方向](verification/v19_verify/gravity_scene.py)、[跨视角印刷点联合拟合](verification/v19_verify/print_rigidity.py)虽有局部改善，总通过数均有损失。仅留在验证目录，[表格与回执](docs/V19_REAL_GEOMETRY_SELECTION.md#另外四种不同观测的对照)供队友核查。
+
 ### 第 242 次 · 用三个视角共同核验尺寸，标出需要复看的观测
 
 - [独立三视角](verification/v19_verify/duel_tri.py)从 11 对直接纹理匹配选出 2 套互不复用的观测。1 套三次都通过，另一套全数撤回。尺量三边 6/10、五项 2/10，三边只比单次多过 1 组。未开启自动跨物体合并。

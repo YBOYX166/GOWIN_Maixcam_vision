@@ -112,6 +112,28 @@
 - [工作站同箱复测](../software/host_pc/geometry_v11/studio/repeated.py)由操作者逐次确认同一物体、同一竖边。42 帧联合精测仅为每次额外暂存 24 个角点坐标，结束后不把它们写入汇总。把逐边中位数放回三次姿态，保持两眼可见面的空间平面不动，无可见面的轴保留中心面。[两眼重投影](../software/host_pc/geometry_v11/quality/repeat_projection.py)超过 4 px 时提示优先复核哪一次。这里没有重读照片或重新优化位姿，和上一项实拍全证据检验的强度不同。
 - [数值试验](../verification/v19_verify/triple_projection.py)对 33 个有中位数的组合给出 15 个提示，其中 8 个三边超差，另有 7 个三边实际达标。未提示的 18 个中有 5 个仍超差。因此只提示，不否决，不丢弃三次读数，不拿汇总替换当前距离或空间坐标。
 
+### 另外四种不同观测的对照
+
+本节均为开发组研究，不在自动建模的默认求解过程中执行。失败时沿用单次主解，拒测仍留在分母中。
+
+|新增证据|实拍中发生的事|尺量三边 /10|尺量五项 /10|早期三边 /11|
+|---|---|---:|---:|---:|
+|[箱外消失方向](../verification/v19_verify/gravity_scene.py)|排除箱区后从墙线、地砖与竖线求方向。11 次两眼有解，10 次一致，5 次获准修改，丢失 1 次 2 m 通过|4|2|4|
+|[双眼局部频谱](../verification/v19_verify/duel_phase.py)|用共同物理面把原图映入小片，比较加窗相位，消除窗边项，按时间和空间分开核验。5 次允许更新，原通过组丢失 2 次|4|2|3|
+|[印刷面找回](../verification/v19_verify/partial_transfer.py)|从 19 个完整解登记 28 个可见面，另 8 组都参与搜索。2 个未闭合箱子通过双眼纹理与主面原生 Q6，0 个通过第二面，空场 0/6 匹配|5|2|4|
+|[跨姿态印刷点](../verification/v19_verify/print_rigidity.py)，两个视角|4 对互不复用，3 对视角过近，1 对通过。优化前先消去印刷点在面上的未知位置，共用三边但各自调整位置和角度|4|2|4|
+|同样方法，三个视角|2 套互不复用，1 套通过。两种视角数下，去掉印刷点仅约束角点最大偏移，过线组数均不变|4|2|3|
+
+新路线全部保持 0/6 空场误报。第二行使用 Q6 选取已证实的面和初始范围，频谱残差只影响一个刚体，没有产生另一张深度图。第三行只能定位外观相似的面，不能凭包装推断隐藏厚度。最后两行在各自实验内排除摆位复用，两个实验之间共享曝光。它们仍低于三次中位数的实拍表现，未将印刷点联合优化接入工作站。
+
+### 能否靠已有算法拼出更好的三边
+
+[事后上限](../verification/v19_verify/component_limit.py)只读取第一轮汇总中 12 份已经评分的记录，逐份核对预测、评分与相机摘要。后追加的实验不混入这一版上限。
+
+- 每种单次候选只投实际返回的三边。排除重复的回退票和完全相同的数值，分边取中位数降到 7/21。使用卷尺真值在同一次摆放内选最优整套、甚至逐边选最优，最多都是 9/21。允许在各边取值区间内任意插值，上限 10/21。任何一种都不能据此上线选解。
+- 设三边各自的估计值与真值之比为 `r`。即使允许每一组都用真值选择独立的等比例缩放，最小的最大相对误差仍为 `(max(r)−min(r))/(max(r)+min(r))`。原主解三边至多达到 12/21。2 组缺模型，7 组形状已经不相容，其中 6 组仅靠宽高比就能排除。这个结论只涉及三边，五项的共同尺度分析见[原复核](V19_METRIC.md)。
+- 以上使用真值的计算只为区分“全局尺度偏差”和“多条边相互冲突”，既没有改动真值，也没有向测量代码提供样本选择或比例。停掉候选投票和全局乘系数，把复测重点放在能形成独立视角的摆位上。
+
 ## 分辨率和取景范围
 
 [投影预算](../verification/v19_verify/optic_budget.py)只使用 19 个已重建的三维模型。固定水平视场和相机姿态，16:9 居中裁切，按标定焦距同比例缩放。结果没有模拟新传感器模式、曝光、匹配精度或吞吐。
@@ -162,6 +184,18 @@ python -s -B -X utf8 "$v/triple_projection.py" $repeatPred
 python -s -B -X utf8 "$v/grade_projection.py" $reprojPred
 python -s -B -X utf8 "$v/test_duel_tri.py"
 python -s -B -X utf8 "$v/test_repeat_projection.py"
+
+# 后续实验。phasePred 可用同一代码与校准生成的单次预测代替
+python -s -B -X utf8 "$v/duel_run.py" phase
+python -s -B -X utf8 "$v/duel_score.py" $phasePred
+python -s -B -X utf8 "$v/rigidity_run.py" $phasePred
+python -s -B -X utf8 "$v/rigidity_score.py" $markingPred
+python -s -B -X utf8 "$v/component_limit.py" $summary
+# 后两种历史对照绑定下面列出的旧 action 回执及摘要
+python -s -B -X utf8 "$v/gravity_scene_run.py"
+python -s -B -X utf8 "$v/gravity_scene_score.py" $gravityPred
+python -s -B -X utf8 "$v/partial_transfer_run.py"
+python -s -B -X utf8 "$v/partial_transfer_score.py" $partialPred
 ~~~
 
 ### 本机回执索引
@@ -181,6 +215,12 @@ python -s -B -X utf8 "$v/test_repeat_projection.py"
 |数值复测投影预测|reproj_pred_20261227_135639_434799.json|1d662c19173b9863|
 |数值复测投影评分|reproj_grade_20261227_135641_222780.json|9fd7e7110b351ca1|
 |分辨率投影预算|optic_budget_20261227_125758_350126.json|d83b80fb4425a462|
+|独立单次对照|duel_action_pred_20261227_131551_242631.json|8a96891c275d9aa1|
+|首轮分边事后上限|component_limit_20261227_140610_079363.json|5b58ec704b23ec18|
+|频谱相位评分|duel_phase_score_20261227_140613_251881.json|3b08e66a3c8f528d|
+|箱外消失方向评分|gravity_scene_score_20261227_140647_628481.json|8f8b4651c93003ad|
+|印刷面重定位评分|partial_transfer_score_20261227_141000_393987.json|dd3a9a825f5d15f9|
+|跨姿态印刷约束评分|marking_grade_20261227_141149_473198.json|c503b6285fbdc626|
 
 最后一次工作站核验将每个开发组的真实像素交给已注册精测路径，检查报告 JSON、复测数值对象和几何或拒测原因。验证的是主机求解和导出，没有把 E97 时间戳改成 E99。42 档完整请求的时序、无地面分支和两眼重复拒绝用合成输入测试。双面引导覆盖 36 个转向、8 个平移、异常反例和 1485 个合成姿态，256 条转向建议经独立投影复核。尚未测量真实操作者能否按建议一次摆准。
 
