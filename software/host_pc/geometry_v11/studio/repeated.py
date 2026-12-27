@@ -108,6 +108,15 @@ class Series:
             items = [v.shape for v in visits]
             if last:
                 receipt["summary"]=multiview.summarize(items,[v.corners for v in visits],report["cam"])
+                # New setup only. A height change invalidates the whole
+                # previous series, and must never interrupt a turn.
+                if receipt["summary"]["ok"]:
+                    from ..v20 import roof_room
+                    try:
+                        receipt["next_setup"]=roof_room.survey(
+                            [v.corners for v in visits],report["cam"])
+                    except (ValueError,ArithmeticError):
+                        pass
             elif feedback:
                 receipt["next_view"]=target.receipt()
             else:

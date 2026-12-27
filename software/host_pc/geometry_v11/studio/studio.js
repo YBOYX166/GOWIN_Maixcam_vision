@@ -1862,6 +1862,31 @@
    g.fillText('局部坐标 · 不表示当前姿态',859,329);
    return c;
  }
+ function setupNote(memo){
+   const r=memo?.next_setup;
+   if(memo?.guided!==true||memo.total!==3||memo.summary?.ok!==true||
+      r?.diagnostic_only!==true||r.simulated!==true||r.metric_authorized!==false||
+      r.accuracy_verified!==false||!Array.isArray(r.views)||r.views.length!==3)return '';
+   const hidden=[],thin=[],angled=[];
+   for(const [i,x] of r.views.entries()){
+     if(x?.reason==='hidden')hidden.push(i+1);
+     else if(x?.reason==='footprint')thin.push(i+1);
+     else if(x?.reason==='slope')angled.push(i+1);
+     else if(!['covered','wall','framing'].includes(x?.reason))return '';
+   }
+   if(hidden.length+thin.length+angled.length===0)return '';
+   const risk=hidden.length?'第 '+hidden.join('、')+' 次看不到完整箱顶':
+     thin.length?'第 '+thin.join('、')+' 次箱顶可匹配区域偏小':
+     '第 '+angled.join('、')+' 次箱顶窗口内的视差变化较大';
+   const cue=r.suggested;
+   if(r.status==='different_floor')return '取景预估 · '+risk+'。支撑面估计不一致，请先核对支架和箱底。';
+   if(r.status==='no_common_setup')return '取景预估 · '+risk+'。未找到三次都合适的高度，可先换取景位置试拍。';
+   if(r.status!=='next_setup'||!Number.isInteger(cue?.lift_mm)||cue.lift_mm<0||
+      cue.lift_mm>500||cue.lift_mm%50||!Array.isArray(cue.views)||cue.views.length!==3||
+      !cue.views.every(x=>x?.reason==='covered'&&x.roof_spread===true&&x.wall_samples===true))return '';
+   const lift=cue.lift_mm?'将整副双摄抬高约 '+cue.lift_mm/10+' 厘米，':'保持原高度，';
+   return '下组试拍 · '+risk+'。建议'+lift+'重新对准箱心并复量距离，从第一面开始。仅为取景预估。';
+ }
  function showRepeat(memo){
    const summary=memo.summary;
    const body=[['静置末帧','长 mm','宽 mm','高 mm']];
@@ -1884,6 +1909,8 @@
    const advice=[];
    const coverage=faceNote(memo,true);
    if(coverage)advice.push(coverage);
+   const setup=setupNote(memo);
+   if(setup)advice.push(setup);
    if(check){
      const n=check.visit;
      if(check.compatible)advice.push('三次姿态下，两眼角点最大移动 '+fmt(Math.max(...check.movement_px),2)+' px。');

@@ -58,6 +58,7 @@ class Guided(unittest.TestCase):
             self.assertFalse(info["accuracy_verified"])
             if n<3:
                 self.assertNotIn("summary", info)
+                self.assertNotIn("next_setup", info)
                 self.assertTrue(info["next_view"]["simulated"])
                 self.assertTrue(info["next_view"]["support_checked"])
                 a, b = info["next_view"]["bearing_window_deg"]
@@ -66,6 +67,9 @@ class Guided(unittest.TestCase):
         self.assertIsNone(state)
         self.assertTrue(info["summary"]["show_model"])
         self.assertTrue(info["summary"]["aspect_check"]["diagnostic_only"])
+        self.assertFalse(info["next_setup"]["metric_authorized"])
+        self.assertFalse(info["next_setup"]["accuracy_verified"])
+        self.assertEqual(len(info["next_setup"]["views"]),3)
         self.assertNotIn("xyz", info["summary"])
         self.assertNotIn("rig_range_mm", info["summary"])
         np.testing.assert_allclose(info["summary"]["median_mm"], DIMS)

@@ -5,6 +5,18 @@ const fs=require('node:fs'),vm=require('node:vm'),path=require('node:path'),asse
 const code=fs.readFileSync(path.join(__dirname,'../../../software/host_pc/geometry_v11/studio/studio.js'),'utf8');
 const source=code.slice(code.indexOf(' // BEGIN guided-turn'),code.indexOf(' async function keepVisit'));
 assert.ok(source.includes('function recordTurn'));
+const note=vm.runInNewContext('('+source.slice(source.indexOf(' function setupNote('),
+  source.indexOf(' function showRepeat('))+')');
+const testMemo={guided:true,total:3,summary:{ok:true},next_setup:{
+  diagnostic_only:true,metric_authorized:false,accuracy_verified:false,simulated:true,
+  views:[{reason:'slope'},{reason:'footprint'},{reason:'covered'}],status:'next_setup',
+  suggested:{lift_mm:200,views:Array(3).fill({reason:'covered',roof_spread:true,wall_samples:true})}}};
+assert.match(note(testMemo),/下组试拍.*第 2 次.*20 厘米.*复量距离/);
+assert.equal(note({...testMemo,total:2}),'');
+assert.equal(note({...testMemo,summary:{ok:false}}),'');
+assert.equal(note({...testMemo,next_setup:{...testMemo.next_setup,metric_authorized:true}}),'');
+testMemo.next_setup.suggested.lift_mm=-50;
+assert.equal(note(testMemo),'');
 const {legacy,turns:records,controls}=JSON.parse(fs.readFileSync(0,'utf8'));
 const noop=()=>{},dom={open:false,classList:{toggle:noop}};
 const canvas={style:{},setAttribute:noop,getContext:()=>new Proxy({},{get:()=>noop})};
