@@ -1,0 +1,483 @@
+{
+  "python": "3.12.7",
+  "cv2": "4.10.0",
+  "numpy": "2.0.2",
+  "opencv_threads": 1,
+  "group": "all",
+  "diagnostic_only": true,
+  "synthetic_analytic_q6": true,
+  "results": [
+    {
+      "seed": 811,
+      "scenario": "turn",
+      "stream": "wire",
+      "expected": true,
+      "compatible": true,
+      "matched": true,
+      "reason": "consistent_visible_motion_only",
+      "frames": 86,
+      "visible": 86,
+      "statuses": {
+        "new_tracks": 1,
+        "ok": 85
+      },
+      "longest_static": 15,
+      "ms": {
+        "p50": 6.508,
+        "p95": 9.866,
+        "p99": 11.51,
+        "max": 13.05
+      },
+      "min_flow_depth": 109,
+      "report_ms": 27.772,
+      "common": 110,
+      "printed": 33,
+      "min_direct": 109,
+      "min_unique": 20,
+      "trace_sha256": "b03c97ada1d3493d5f0ff2e9a04b4813e4a8970363759bf392d3ab9aa701d91a",
+      "max_abs_yaw_error_deg": 1.134,
+      "end_id_path": "consistent_visible_motion_only"
+    },
+    {
+      "seed": 173,
+      "scenario": "turn",
+      "stream": "nibbles",
+      "expected": true,
+      "compatible": true,
+      "matched": true,
+      "reason": "consistent_visible_motion_only",
+      "frames": 86,
+      "visible": 86,
+      "statuses": {
+        "new_tracks": 1,
+        "ok": 85
+      },
+      "longest_static": 15,
+      "ms": {
+        "p50": 6.112,
+        "p95": 11.046,
+        "p99": 12.394,
+        "max": 16.483
+      },
+      "min_flow_depth": 93,
+      "report_ms": 30.472,
+      "common": 79,
+      "printed": 27,
+      "min_direct": 89,
+      "min_unique": 23,
+      "trace_sha256": "5228135f292aaf711586346b7739c564c610dd9298f1b6515fef6aa0d76b6ed5",
+      "max_abs_yaw_error_deg": 1.452
+    },
+    {
+      "seed": 241,
+      "scenario": "turn",
+      "stream": "offline",
+      "expected": true,
+      "compatible": true,
+      "matched": true,
+      "reason": "consistent_visible_motion_only",
+      "frames": 86,
+      "visible": 86,
+      "statuses": {
+        "new_tracks": 1,
+        "ok": 85
+      },
+      "longest_static": 15,
+      "ms": {
+        "p50": 6.302,
+        "p95": 9.644,
+        "p99": 13.085,
+        "max": 18.593
+      },
+      "min_flow_depth": 95,
+      "report_ms": 22.125,
+      "common": 91,
+      "printed": 31,
+      "min_direct": 92,
+      "min_unique": 20,
+      "trace_sha256": "9f846133fb61f0f6a43f0fa75159fcc1baec1c2b81c82db11e64f030544fdbc4",
+      "max_abs_yaw_error_deg": 1.575
+    },
+    {
+      "seed": 569,
+      "scenario": "turn",
+      "stream": "offline",
+      "expected": true,
+      "compatible": true,
+      "matched": true,
+      "reason": "consistent_visible_motion_only",
+      "frames": 86,
+      "visible": 86,
+      "statuses": {
+        "new_tracks": 1,
+        "ok": 85
+      },
+      "longest_static": 13,
+      "ms": {
+        "p50": 8.268,
+        "p95": 11.79,
+        "p99": 12.4,
+        "max": 12.42
+      },
+      "min_flow_depth": 105,
+      "report_ms": 39.103,
+      "common": 105,
+      "printed": 26,
+      "min_direct": 105,
+      "min_unique": 14,
+      "trace_sha256": "72ab2864e39d9cf2548e6658205dd6f20d736bf2847ee0430d6e7c3c8603689f",
+      "max_abs_yaw_error_deg": 0.522
+    },
+    {
+      "seed": 101,
+      "scenario": "stress",
+      "stream": "offline",
+      "expected": true,
+      "compatible": true,
+      "matched": true,
+      "reason": "consistent_visible_motion_only",
+      "frames": 86,
+      "visible": 86,
+      "statuses": {
+        "new_tracks": 1,
+        "ok": 85
+      },
+      "longest_static": 13,
+      "ms": {
+        "p50": 6.271,
+        "p95": 9.752,
+        "p99": 11.046,
+        "max": 16.934
+      },
+      "min_flow_depth": 76,
+      "report_ms": 17.965,
+      "common": 75,
+      "printed": 25,
+      "min_direct": 73,
+      "min_unique": 25,
+      "trace_sha256": "50a3b15823b19b7c4d8482019dcedc15addd7b1ef677813d66fb187cecb9964d",
+      "max_abs_yaw_error_deg": 0.583
+    },
+    {
+      "seed": 227,
+      "scenario": "stress",
+      "stream": "offline",
+      "expected": true,
+      "compatible": true,
+      "matched": true,
+      "reason": "consistent_visible_motion_only",
+      "frames": 86,
+      "visible": 86,
+      "statuses": {
+        "new_tracks": 1,
+        "ok": 85
+      },
+      "longest_static": 14,
+      "ms": {
+        "p50": 7.013,
+        "p95": 9.613,
+        "p99": 12.098,
+        "max": 12.138
+      },
+      "min_flow_depth": 78,
+      "report_ms": 22.555,
+      "common": 64,
+      "printed": 14,
+      "min_direct": 65,
+      "min_unique": 8,
+      "trace_sha256": "e3eb6940c245e6f704b71fad9c1c46441d3cd42dd6830e436a64be07da43197f",
+      "max_abs_yaw_error_deg": 0.734
+    },
+    {
+      "seed": 103,
+      "scenario": "swap",
+      "stream": "offline",
+      "expected": false,
+      "compatible": false,
+      "matched": true,
+      "reason": "lost_bidirectional_flow",
+      "frames": 86,
+      "visible": 85,
+      "statuses": {
+        "new_tracks": 2,
+        "ok": 83,
+        "lost_bidirectional_flow": 1
+      },
+      "longest_static": 12,
+      "ms": {
+        "p50": 7.16,
+        "p95": 10.243,
+        "p99": 13.009,
+        "max": 18.202
+      },
+      "min_flow_depth": 109,
+      "report_ms": 0.066
+    },
+    {
+      "seed": 107,
+      "scenario": "empty",
+      "stream": "offline",
+      "expected": false,
+      "compatible": false,
+      "matched": true,
+      "reason": "no_foreground",
+      "frames": 86,
+      "visible": 85,
+      "statuses": {
+        "new_tracks": 2,
+        "ok": 83,
+        "no_foreground": 1
+      },
+      "longest_static": 13,
+      "ms": {
+        "p50": 7.457,
+        "p95": 10.401,
+        "p99": 11.781,
+        "max": 14.225
+      },
+      "min_flow_depth": 108,
+      "report_ms": 0.066
+    },
+    {
+      "seed": 109,
+      "scenario": "occlusion",
+      "stream": "offline",
+      "expected": false,
+      "compatible": false,
+      "matched": true,
+      "reason": "no_foreground",
+      "frames": 86,
+      "visible": 85,
+      "statuses": {
+        "new_tracks": 2,
+        "ok": 83,
+        "no_foreground": 1
+      },
+      "longest_static": 13,
+      "ms": {
+        "p50": 5.862,
+        "p95": 8.97,
+        "p99": 10.867,
+        "max": 11.468
+      },
+      "min_flow_depth": 85,
+      "report_ms": 0.04
+    },
+    {
+      "seed": 113,
+      "scenario": "flex",
+      "stream": "offline",
+      "expected": false,
+      "compatible": false,
+      "matched": true,
+      "reason": "nonrigid_intermediate",
+      "frames": 86,
+      "visible": 86,
+      "statuses": {
+        "new_tracks": 1,
+        "ok": 85
+      },
+      "longest_static": 13,
+      "ms": {
+        "p50": 6.166,
+        "p95": 9.435,
+        "p99": 9.834,
+        "max": 10.448
+      },
+      "min_flow_depth": 107,
+      "report_ms": 14.634
+    },
+    {
+      "seed": 127,
+      "scenario": "slide",
+      "stream": "offline",
+      "expected": false,
+      "compatible": false,
+      "matched": true,
+      "reason": "different_pivots",
+      "frames": 86,
+      "visible": 86,
+      "statuses": {
+        "new_tracks": 1,
+        "ok": 85
+      },
+      "longest_static": 13,
+      "ms": {
+        "p50": 6.597,
+        "p95": 9.179,
+        "p99": 10.755,
+        "max": 15.464
+      },
+      "min_flow_depth": 92,
+      "report_ms": 27.964
+    },
+    {
+      "seed": 131,
+      "scenario": "blank",
+      "stream": "offline",
+      "expected": false,
+      "compatible": false,
+      "matched": true,
+      "reason": "not_enough_corners",
+      "frames": 86,
+      "visible": 0,
+      "statuses": {
+        "not_enough_corners": 86
+      },
+      "longest_static": 0,
+      "ms": {
+        "p50": 9.389,
+        "p95": 12.847,
+        "p99": 13.3,
+        "max": 13.377
+      },
+      "min_flow_depth": 0,
+      "report_ms": 0.07
+    },
+    {
+      "seed": 137,
+      "scenario": "camera",
+      "stream": "offline",
+      "expected": false,
+      "compatible": true,
+      "matched": false,
+      "reason": "consistent_visible_motion_only",
+      "frames": 86,
+      "visible": 86,
+      "statuses": {
+        "new_tracks": 1,
+        "ok": 85
+      },
+      "longest_static": 13,
+      "ms": {
+        "p50": 5.918,
+        "p95": 8.906,
+        "p99": 11.677,
+        "max": 17.044
+      },
+      "min_flow_depth": 103,
+      "report_ms": 25.16,
+      "common": 103,
+      "printed": 25,
+      "min_direct": 100,
+      "min_unique": 14,
+      "trace_sha256": "1eb4a5d8c2918aae2598f357b1b0fd46ad4d5147daabd80d176803c7b17bad8c",
+      "max_abs_yaw_error_deg": 0.114
+    },
+    {
+      "seed": 139,
+      "scenario": "depth_slip",
+      "stream": "offline",
+      "expected": false,
+      "compatible": false,
+      "matched": true,
+      "reason": "step_depth_disagrees",
+      "frames": 86,
+      "visible": 85,
+      "statuses": {
+        "new_tracks": 2,
+        "ok": 83,
+        "step_depth_disagrees": 1
+      },
+      "longest_static": 14,
+      "ms": {
+        "p50": 7.367,
+        "p95": 10.762,
+        "p99": 12.083,
+        "max": 15.267
+      },
+      "min_flow_depth": 88,
+      "report_ms": 0.04
+    },
+    {
+      "seed": 149,
+      "scenario": "stationary",
+      "stream": "offline",
+      "expected": false,
+      "compatible": false,
+      "matched": true,
+      "reason": "not_a_distinct_turn",
+      "frames": 410,
+      "visible": 410,
+      "statuses": {
+        "new_tracks": 1,
+        "ok": 409
+      },
+      "longest_static": 409,
+      "ms": {
+        "p50": 5.169,
+        "p95": 8.005,
+        "p99": 8.782,
+        "max": 12.453
+      },
+      "min_flow_depth": 107,
+      "report_ms": 2.985
+    },
+    {
+      "seed": 151,
+      "scenario": "turn",
+      "stream": "offline",
+      "expected": true,
+      "compatible": true,
+      "matched": true,
+      "reason": "consistent_visible_motion_only",
+      "frames": 578,
+      "visible": 578,
+      "statuses": {
+        "new_tracks": 1,
+        "ok": 577
+      },
+      "longest_static": 178,
+      "ms": {
+        "p50": 5.097,
+        "p95": 8.171,
+        "p99": 9.225,
+        "max": 12.861
+      },
+      "min_flow_depth": 102,
+      "report_ms": 60.928,
+      "common": 103,
+      "printed": 33,
+      "min_direct": 102,
+      "min_unique": 18,
+      "trace_sha256": "1d7f88465a8e6462da859974fcf78ecd35303a3b5a2a3ccda35e5a8cd30dbfda",
+      "max_abs_yaw_error_deg": 1.231
+    }
+  ],
+  "contract_checks": 26,
+  "refusals": {
+    "gap_or_replay": 2,
+    "cut_clock": 2,
+    "expired_live": 1,
+    "source_changed": 6,
+    "decoded_live_required": 1,
+    "invalid_exposure": 1,
+    "unverified_live": 1,
+    "repeated_exposure": 2,
+    "user_cut": 1,
+    "not_live_flags": 1,
+    "not_live_luma": 1,
+    "not_packed_luma": 1,
+    "illegal_disparity": 1,
+    "missing_floor": 1,
+    "wrong_native_raster": 1,
+    "three_stops_required": 1,
+    "need_eleven_per_stop": 1,
+    "stop_not_observed": 1
+  },
+  "seq_and_tick_wrap": true,
+  "matched": 15,
+  "total_frames": 2192,
+  "peak_ws_mib": 114.83,
+  "sha256": {
+    "software/host_pc/geometry_v11/v20/hd_probe.py": "1acb3a48a21ddd07106117edbbfeba2742abfce9a0d5528413501f4bf092f8e8",
+    "software/host_pc/geometry_v11/v20/turn_witness/__init__.py": "3afbfd2c22dc1c5bb7c05849bc3043adb0a479e99fc53d1832f4ef8c591210d6",
+    "software/host_pc/geometry_v11/v20/turn_witness/flow.py": "5e853cb5e71ec2383bfe8f28341b9763f7e325169cc844e3c412a07c9bdba89d",
+    "software/host_pc/geometry_v11/v20/turn_witness/rigidity.py": "6988723068c9eb41a3e2d3497ad05a1e41980bce8693fb21ba9d7a4b3c601d8c",
+    "software/host_pc/geometry_v11/v20/turn_witness/scene.py": "a931a190626905f3e70d8259f87a8a8b13263a9b7f10444e20480e00df8a7979",
+    "software/host_pc/geometry_v11/v20/wire.py": "576c8d3bda7e98082e3d349cd69282802081cade19f12490a29bb8139bbe4400",
+    "software/host_pc/udp_contest_v9.py": "aceb8b19266326058640fc3a0d95712e46b78642ed53b55d9e1ea267be5c07bf",
+    "verification/v20_verify/turn_witness/check.py": "e5e7924c7ebc8569dff52631a92a6d4fc54883369acbf276672f9e3a39a3c9e7",
+    "verification/v20_verify/turn_witness/laboratory.py": "80de1c16e51ec1a51f3239318b7e6db8a039164909480e738af3830b59dc9fb9"
+  }
+}
