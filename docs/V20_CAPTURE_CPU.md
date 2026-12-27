@@ -34,3 +34,11 @@ python -B -X utf8 "$p/test_walk.py" -v
 python -B -X utf8 "$p/walk.py" --overlap --rebin --offload --staged
 python -B -X utf8 "$p/walk.py" --overlap --rebin --offload --staged --packed
 ```
+
+## 单停已核对过的原解
+
+三停结束时，原有实现还要再次判断每次单停的原模型。现在仅在 `rebin` 诊断中，使用[受限复用](../software/host_pc/geometry_v11/v20/review_once/__init__.py)保留原模型的独立检查结论。原始数组由不可写字节持有，形状、类型、置信位、跨帧重复仍逐一检查。对象、数据地址、顺序、相机或模型任一改变，都重新计算。每个新联合模型仍须单独通过原生视差检查。只保存弱引用和结论副本，取消或释放时清除。身份检查读取原始单停模型和独立帧，与联合拟合同时开始，不取用拟合结果。
+
+[5 项复核测试](../verification/v20_verify/review_once/test_review.py)通过，包括只读副本、乱序、篡改返回字典、撤掉三对平面后弱引用全部失效。可运行 `python -B -X utf8 verification/v20_verify/review_once/test_review.py -v`。
+
+在上述相同短停、相同三个摘要下，一次回放三停求解耗时 1637.8 ms，其中最终复核 186.7 ms。第 456 帧结束前结果已到，第 457–460 帧有同帧许可，第 461 帧撤下。474 次回调平均 41.714 次/秒，最少 37 / 204 / 413 次，最大间隔 77.03 ms，进程峰值 250.3 MiB。**4 帧仅约 0.1 秒，最差一秒未过 40，不能算作可用的稳定显示。** 单次时间差包含操作系统负载与线程调度，不能全部归于复用。

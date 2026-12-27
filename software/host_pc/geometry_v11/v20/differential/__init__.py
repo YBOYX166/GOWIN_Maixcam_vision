@@ -3,6 +3,7 @@
 The independent finite-difference branch is still available as the oracle.
 The matching, measurements and transfer verification remain the same.
 """
+from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 import json
 
@@ -84,9 +85,9 @@ def solve(visits,cam, *, all_stages):
     return dict(shape=shape,linked=linked)
 
 
-def freeze(visits, *, confirmed, same_support, all_stages=False):
+def freeze(visits, *, confirmed, same_support, all_stages=False, parallel_check=False):
     need(confirmed is True and same_support is True,"witness_required")
-    need(type(all_stages) is bool,"linearization_mode")
+    need(type(all_stages) is bool and type(parallel_check) is bool,"linearization_mode")
     need(len(visits)==3,"three_static_visits_required")
     cam = hd_probe.camera(visits[0].cam,require_hd=True)
     need(all(k.cam==cam for k in visits),"sensor_changed")
@@ -94,12 +95,21 @@ def freeze(visits, *, confirmed, same_support, all_stages=False):
     need(len(set(keys))==len(keys)==48,"reused_exposure")
     slots = [still_fast._Residuals(v) for v in visits]
     try:
-        fits = solve(slots,cam,all_stages=all_stages)
+        if parallel_check:
+            # Reads the three independent seeds and the second half of each
+            # burst. No access to shared dimensions or future LIVE frames.
+            with ThreadPoolExecutor(1,thread_name_prefix="original_views") as worker:
+                identity_job = worker.submit(reference._identity,tuple(visits),cam)
+                fits = solve(slots,cam,all_stages=all_stages)
+                identity = identity_job.result()
+        else:
+            fits = solve(slots,cam,all_stages=all_stages)
+            identity = reference._identity(visits,cam)
     finally:
         for v in slots:
             v.recent.clear()
     body = dict(cam=cam,fits=fits,independent=[v.describe() for v in visits],
-                continuity=reference._identity(visits,cam),diagnostic_only=True,
+                continuity=identity,diagnostic_only=True,
                 linearization="analytic_13" if all_stages else "fixed_pairs_13")
     raw = json.dumps(hd._plain(body),sort_keys=True,allow_nan=False,separators=(",",":")).encode()
     return reference.Plan(raw,sha256(raw).hexdigest())

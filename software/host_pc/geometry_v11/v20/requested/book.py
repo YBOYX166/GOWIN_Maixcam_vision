@@ -38,6 +38,7 @@ class CaptureBook:
         self.guard = Lock()
         self.abort = None
         self.visits = []
+        self._originals = []
         self.outcome = None
         self.windows = []
 
@@ -57,6 +58,7 @@ class CaptureBook:
         with self.guard:
             self.abort = self.abort or str(why)[:96] or "cut"
             self.visits.clear()
+            self._originals.clear()
             self.outcome = None
             self.windows.clear()
 
@@ -67,6 +69,7 @@ class CaptureBook:
         even when movement made the three-stop hypothesis impossible.
         """
         self.visits[:] = [(receipt, None, (), stamp) for receipt, _, _, stamp in self.visits]
+        self._originals.clear()
 
     def add(self, burst, marks, tail, *, record, native_crc, live_crc):
         with self.serial:
@@ -101,7 +104,11 @@ class CaptureBook:
                 else:
                     prepared = self.engine.prepare(visit.images[:8], self.cam)
                 final = visit.images[8:]
-                if self.engine is still_fast:
+                original = None
+                if self.rebin:
+                    original = review_once.Original(prepared.initial, self.cam, final)
+                    independent = original.proof()
+                elif self.engine is still_fast:
                     independent = review_once.one(prepared.initial, self.cam, review_once.planes(final))
                 else:
                     independent = constrained._one(prepared.initial, self.cam, list(final))
@@ -126,6 +133,8 @@ class CaptureBook:
             with self.guard:
                 need(not self.abort, "cancelled")
                 self.visits.append(entry)
+                if original is not None:
+                    self._originals.append(original)
                 # A later stop may have moved while this fit was in flight.
                 # Its failure doesn't revoke this single independent result.
                 if any(not ok for _, ok in self.windows):
@@ -146,16 +155,18 @@ class CaptureBook:
                 if self.outcome is not None:
                     return deepcopy(self.outcome)
                 visits = list(self.visits)
+                originals = tuple(self._originals)
                 if any(e[1] is None for e in visits):
                     self._retire_arrays()
                     return tp._refusal("moving_stop")
             begin = perf_counter()
             try:
-                solver = self.engine
+                solver, options = self.engine, {}
                 if self.rebin:
                     from .. import differential
                     solver = differential
-                plan = solver.freeze([e[1] for e in visits], confirmed=True, same_support=True)
+                    options["parallel_check"] = True
+                plan = solver.freeze([e[1] for e in visits], confirmed=True, same_support=True, **options)
                 diagnostic = (floor_shift.before_release(plan, [e[1] for e in visits])
                               if self.engine is still_fast else None)
                 sealed = perf_counter()
@@ -166,7 +177,8 @@ class CaptureBook:
                     self._retire_arrays()
                 del visits
                 reviewer = review_once if self.engine is still_fast else constrained
-                result = reviewer.review(plan, held, independent=True)
+                options = dict(originals=originals) if self.rebin else {}
+                result = reviewer.review(plan, held, independent=True, **options)
                 del held
                 hint = floor_shift.guidance(diagnostic, result)
                 if hint is not None:
@@ -178,6 +190,7 @@ class CaptureBook:
                     solver=self.detector,
                     linearization="fixed_pairs_13" if self.rebin else "finite_difference",
                     packed=self.packed,
+                    parallel_identity=self.rebin,
                     reviewer=reviewer.__name__.rsplit(".",1)[-1],
                     hypothesis_only=True,
                 )

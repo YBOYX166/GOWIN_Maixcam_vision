@@ -4,7 +4,10 @@ Visit-major order. At most three reliability masks live at any point.
 No state or decision is shared between poses, sessions or frames.
 The sealed constrained.review remains the differential oracle.
 """
+from copy import deepcopy
 from itertools import combinations
+import json
+from weakref import ref as weak
 import numpy as np
 
 from ... import measure
@@ -62,7 +65,47 @@ def one(model, cam, native):
                 ("frame_veto" if old_ok else "historical_veto"), frames=rows, original=record)
 
 
-def _by_visit(frozen, groups):
+def _immutable(f):
+    owner = f
+    while type(owner) is np.ndarray:
+        owner = owner.base
+    return (type(f) is np.ndarray and not f.flags.writeable and f.flags.c_contiguous
+            and type(owner) is bytes)
+
+
+def _key(model,cam):
+    return json.dumps(ref.hd._plain([cam,model]),allow_nan=False,sort_keys=True,
+                      separators=(",",":"))
+
+
+class Original:
+    """One already checked single view. Weak references cannot retain images.
+
+    The fast path requires the same immutable bytes-backed ndarray objects,
+    offsets and unchanged model and camera. No cross-generation lookup,
+    caller-supplied verdict or alias from a different allocation.
+    """
+    def __init__(self,model,cam,data):
+        ref._fields([(r["disp_q"],r["conf"]) for r in data],3)
+        arrays = [f[k] for f in data for k in ("disp_q","conf")]
+        self._ref = (tuple((weak(a),a.ctypes.data) for a in arrays)
+                     if all(map(_immutable,arrays)) else ())
+        self._key = _key(model,cam)
+        self._proof = one(model,cam,planes(data))
+
+    def proof(self):
+        return deepcopy(self._proof)
+
+    def match(self,model,cam,data):
+        if not self._ref or _key(model,cam)!=self._key:
+            return False
+        arrays = [f[k] for f in data for k in ("disp_q","conf")]
+        return len(self._ref)==len(arrays) and all(
+            ptr() is a and address==a.ctypes.data and _immutable(a)
+            for (ptr,address),a in zip(self._ref,arrays,strict=True))
+
+
+def _by_visit(frozen, groups, originals):
     seeds, independent = [], []
     fits = frozen["fits"]
     checks = {key:[] for key in fits}
@@ -75,7 +118,11 @@ def _by_visit(frozen, groups):
     for i, (s, group) in enumerate(zip(frozen["independent"],groups,strict=True)):
         native = planes(group)
         seed = s["proposal"]
-        evidence = one(seed,frozen["cam"],native)
+        prior = originals[i] if originals else None
+        if type(prior) is Original and prior.match(seed,frozen["cam"],group):
+            evidence = prior.proof()
+        else:
+            evidence = one(seed,frozen["cam"],native)
         independent.append(evidence)
         original = evidence["original"] if s["original_available"] else None
         seeds.append(dict(model=seed if original else None, window=original,
@@ -88,14 +135,15 @@ def _by_visit(frozen, groups):
     return seeds, independent, checks
 
 
-def review(plan, live, *, independent):
+def review(plan, live, *, independent, originals=()):
     need(independent is True and len(live)==3, "three_live_sequences_required")
+    need(type(originals) is tuple and len(originals) in (0,3), "wrong_originals")
     frozen = plan.unpack()
     groups = [ref._fields(row,3) for row in live]
     for key in ("disp_q","conf"):
         fields = [x[key] for g in groups for x in g]
         need(not any(np.shares_memory(a,b) for a,b in combinations(fields,2)), "repeated_live")
-    seeds, base, checks = _by_visit(frozen, groups)
+    seeds, base, checks = _by_visit(frozen, groups, originals)
     original_ok = all(row["original_available"] and test["strict"]
                       for row,test in zip(frozen["independent"],base,strict=True))
     tested = checks["linked"]
