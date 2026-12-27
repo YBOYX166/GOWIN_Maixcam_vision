@@ -1,0 +1,121 @@
+{
+  "synthetic": true,
+  "blind": false,
+  "physical": false,
+  "metric": false,
+  "studies": [
+    {
+      "name": "material_mid",
+      "input": "2dcd4dabc9f78191a848255eb506a2115505d587f59158707428a37219545194",
+      "templates": 132,
+      "occupied": 9,
+      "positives": 9,
+      "empty": 3,
+      "false": 0,
+      "requests": [
+        [
+          9
+        ],
+        [
+          9
+        ],
+        [
+          9
+        ],
+        [],
+        [
+          9
+        ],
+        [
+          9
+        ],
+        [
+          9
+        ],
+        [],
+        [
+          9
+        ],
+        [
+          9
+        ],
+        [
+          9
+        ],
+        []
+      ],
+      "failures": {},
+      "median_ms": 2.0051,
+      "cold_ms": 8.3983
+    },
+    {
+      "name": "material_ready",
+      "input": "6495c31d150ed7c5f7d73fc1dac3a9038d131adcdfd67eb5e8069f0ddb819472",
+      "templates": 132,
+      "occupied": 9,
+      "positives": 9,
+      "empty": 3,
+      "false": 0,
+      "requests": [
+        [
+          9
+        ],
+        [
+          9
+        ],
+        [
+          9
+        ],
+        [],
+        [
+          9
+        ],
+        [
+          9
+        ],
+        [
+          9
+        ],
+        [],
+        [
+          9
+        ],
+        [
+          9
+        ],
+        [
+          9
+        ],
+        []
+      ],
+      "failures": {},
+      "median_ms": 1.8697,
+      "cold_ms": 7.7285
+    },
+    {
+      "name": "shift_walk",
+      "input": "73ab71443440643fe181b8a982e03205b951cb5247ac7fce28cd087685a10025",
+      "templates": 44,
+      "occupied": 3,
+      "positives": 3,
+      "empty": 1,
+      "false": 0,
+      "requests": [
+        [
+          9
+        ],
+        [
+          9
+        ],
+        [
+          9
+        ],
+        []
+      ],
+      "failures": {},
+      "median_ms": 2.0017,
+      "cold_ms": 8.2048
+    }
+  ],
+  "code": "419089c8cd7ec6962ddba5bc8c6cd60847e98288795a65f58a545f3ea9c12935"
+}
