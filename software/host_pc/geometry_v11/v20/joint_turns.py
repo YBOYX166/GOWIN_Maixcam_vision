@@ -1,4 +1,4 @@
-"""Optional two-hypothesis turn tracker. No fused camera pose or live XYZ."""
+"""Optional multi-hypothesis turn tracker. No fused camera pose or live XYZ."""
 from dataclasses import dataclass
 
 from .. import measure
@@ -14,7 +14,7 @@ class Candidate:
     probe: object
 
 
-def candidates(frames,cam):
+def candidates(frames,cam,*,surface=False):
     first, trace = continuous.reconstruct(frames,cam)
     options = {}
     if first is not None:
@@ -29,10 +29,31 @@ def candidates(frames,cam):
             options["independent"] = other
             if cascade.eligible(first,trace):
                 original, audit = other, info
+    if surface and trace.get("floor_observed") and trace.get("source")=="measured_floor":
+        from . import airspace, roof, surface_policy
+        # The complete roof fit is independent of both preceding solvers.
+        # Only its own confirmed faces are allowed into the turn matrix.
+        candidate, note = roof.reconstruct(frames,cam)
+        prior=trace["reason"]
+        status=note["reason"]
+        if surface_policy.eligible(trace,candidate):
+            try:
+                check=airspace.inspect(frames,cam,candidate,note,original)
+                options["surface"]=candidate
+                original,audit=candidate,dict(note,clearance=check)
+            except measure.NUMERIC as exc:
+                status=str(exc)[:80]
+        elif candidate is not None:
+            status="not_eligible"
+        audit=dict(audit,surface_reason=status,initial_reason=prior)
     if original is None:
         return original,audit,()
     verified = tuple(Candidate(tag,box,hd.prepare_q6(cam,box)) for tag,box in options.items())
     return original,dict(audit, experimental=True, hypotheses=list(options)),verified
+
+
+def surface_candidates(frames,cam):
+    return candidates(frames,cam,surface=True)
 
 
 def checked(item,cam):
@@ -44,6 +65,8 @@ def checked(item,cam):
 
 
 class JointTurns(turns.Turns):
+    resolve = staticmethod(association.resolve)
+
     def __init__(self,*args,**kwargs):
         super().__init__(*args,**kwargs)
         self.matrix=()
@@ -77,7 +100,7 @@ class JointTurns(turns.Turns):
         out["supported_hypotheses"]=[list(group) for group in self.matrix]
         if len(self.matrix)==3:
             try:
-                out["joint"] = association.resolve(self.matrix,self.cam,confirmed=True,fixed=False)
+                out["joint"] = self.resolve(self.matrix,self.cam,confirmed=True,fixed=False)
             except measure.NUMERIC as exc:
                 out["joint"] = dict(compatible=False, reason=str(exc)[:96],
                                     accuracy_verified=False,diagnostic_only=True)

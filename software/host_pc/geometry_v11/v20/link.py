@@ -129,6 +129,8 @@ def reconstruct(burst, cam, seg, solver="original"):
         from .cascade import reconstruct as fit
     elif solver=="joint":
         from .joint_turns import candidates as fit
+    elif solver=="surface":
+        from .joint_turns import surface_candidates as fit
     elif solver=="original":
         from .hd import reconstruct as fit
     else:
@@ -136,7 +138,7 @@ def reconstruct(burst, cam, seg, solver="original"):
     t = perf_counter()
     answer = fit(tuple(x.pixels for x in burst), cam)
     model, audit = answer[:2]
-    options = answer[2] if solver=="joint" else ()
+    options = answer[2] if solver in ("joint","surface") else ()
     if options:
         proof = next(o.probe for o in options if o.box is model)
     else:
@@ -152,7 +154,7 @@ class Station:
     held model, older XYZ or previous warning is a fresh measurement.
     """
     def __init__(self, profile, cam, *, calibrated_id, period=HD_PERIOD, solver="original"):
-        if solver not in ("original","contour","joint"):
+        if solver not in ("original","contour","joint","surface"):
             raise ValueError("unknown_solver")
         self.solver = solver
         if type(calibrated_id) is not int or profile.calib_id != calibrated_id:
@@ -167,7 +169,7 @@ class Station:
 
     def begin_turns(self, live, *, confirmed=False, now=None):
         """Arm only on the most recent exposure; no history from before arming."""
-        if self.solver=="joint":
+        if self.solver in ("joint","surface"):
             from .joint_turns import JointTurns as Turns
         else:
             from .turns import Turns
