@@ -17,6 +17,12 @@ def estimate(stream, raw, cam, refs):
     auto = getattr(stream, "auto", None)
     if (not refs and getattr(auto, "refinement", None) == "refine"
             and getattr(auto, "temporal_guard", False)):
+        # Mirror only the already registered split lane. Capture, motion and
+        # eight-frame identity checks have run before reaching this point.
+        if (getattr(stream, "_registered", False) and getattr(auto, "open_faces", False)
+                and cadence.speed(stream.geom) == 42):
+            from ..v20.reentry import stationary
+            return stationary.reconstruct(raw, cam)
         from ..v19 import precision_action
         return precision_action.reconstruct(raw, cam)
     return reconstruct(raw, cam, refs)
