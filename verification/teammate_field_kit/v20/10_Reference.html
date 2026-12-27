@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>箱底中心尺量复核 · OmniStereo</title>
+<style>
+*{box-sizing:border-box}body{background:#eff3f4;color:#102d38;font:16px/1.65 system-ui,"Microsoft YaHei",sans-serif;margin:0}
+main{max-width:1090px;margin:auto;padding:24px 18px}
+header,.row{display:flex;gap:18px;align-items:center;justify-content:space-between}
+header{border-bottom:1px solid #bfcfd2;padding-bottom:12px;color:#175857}
+.tag{font-size:13px;padding:3px 9px;border:1px solid #9acabf;border-radius:6px}
+h1{margin:21px 0 3px;font-size:clamp(24px,4.3vw,33px);line-height:1.4}
+h2{font-size:19px;margin:0 0 10px}p{margin:0 0 10px}
+.sub,footer,details{font-size:14px;color:#425c63}
+.grid{align-items:start;display:grid;grid-template-columns:1fr 1.08fr;margin-top:20px;gap:22px}
+article,form{min-width:0;padding:23px;background:white;border:1px solid #d5e0e2;border-radius:12px}
+svg{width:100%;display:block;margin:14px 0 10px;background:#f3f8f8;border-radius:8px}
+svg text{font:600 15px system-ui,sans-serif;fill:#193c48;paint-order:stroke;stroke:#f3f8f8;stroke-width:3.8px}
+ol{padding-left:1.4em;margin:0}li{padding-left:3px;margin:8px 0}li::marker{font-weight:bold;color:#14635e}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:11px}
+label{font-size:14px;font-weight:600;min-width:0}
+input,select,button{font:inherit;font-size:16px;color:inherit;border-radius:7px;border:1px solid #91a6ac;background:white;padding:8px;width:100%;min-width:0;display:block;margin-top:3px}
+input:focus,select:focus,button:focus{outline:3px solid #69b3ac;outline-offset:1px}
+input,output{font-variant-numeric:tabular-nums}button{cursor:pointer;width:auto;padding:9px 17px}
+button:first-child{background:#00665e;color:white;border-color:#00665e;flex-grow:1}
+output{display:block;min-height:60px;margin-top:14px;padding:14px;color:#275660;background:#eef4f5;border-radius:8px;white-space:pre-line;font-size:15px}
+output[data-state="check"]{color:#843605;background:#fff1de}
+output[data-state="match"]{color:#054c40;background:#e4f7ef}
+output::first-line{font-weight:680}summary{cursor:pointer;font-weight:630}details{margin-top:18px}details p{margin-top:8px}
+footer{padding-top:15px}
+@media(max-width:805px){main{padding:14px 10px}.grid{display:block;margin-top:10px}article,form{margin-top:12px;padding:15px}.pair{gap:10px}svg{max-height:230px}header{gap:8px}.tag{font-size:12px}}
+@media(max-width:365px){.pair{display:block}label{display:block;margin-bottom:8px}}
+</style>
+</head>
+<body>
+<main>
+<header><strong>OmniStereo · PG200</strong><span class="tag">10　离线尺量复核</span></header>
+<h1>箱底中心的距离量对了吗？</h1>
+<p class="sub">06 和 08 采集前均可用。读数只在当前页计算，页面不存档、不联网、不改采集记录。</p>
+<div class="grid">
+<article>
+<h2>沿地面量到中心的十字标记</h2>
+<p>把双摄连线中点垂直投到地面，标作 <b>O</b>。在地上描出箱底四个角，移开纸箱，画两条对角线，交点标作 <b>M</b>。</p>
+<svg viewBox="0 0 462 230" role="img" aria-label="俯视图，O 是镜头中点的地面垂足，M 是箱底中心，A 和 C 是一对相对的角，r 为 O 到 M 的直线距离">
+<path d="M261 29 429 109 389 193 221 113Z" fill="#d5eae8" stroke="#307772" stroke-width="2"/>
+<g stroke-width="1.8" fill="none" stroke="#3b6574">
+<path d="M221 113 429 109" stroke-dasharray="4 4"/>
+<path d="M261 29 389 193" stroke="#18615d"/>
+<path d="M261 29 52 111 389 193" stroke-dasharray="6 4"/>
+</g>
+<path d="M52 111 325 111" stroke="#ce5e0a" stroke-width="4"/>
+<path d="M325 100v22m-11-11h22" stroke="#963d02" stroke-width="2.5"/>
+<g fill="#153d4a"><circle cx="52" cy="111" r="5"/><circle cx="261" cy="29" r="4"/><circle cx="389" cy="193" r="4"/></g>
+<text x="34" y="101">O</text><text x="16" y="137">镜头垂足</text>
+<text x="253" y="20">A</text><text x="396" y="207">C</text>
+<text x="330" y="101">M</text><text x="367" y="151">d</text>
+<text x="139" y="63">a</text><text x="183" y="162">c</text>
+<text x="121" y="103" style="fill:#963d02">r　实量</text>
+<text x="16" y="210" style="font-size:13px;font-weight:400">俯视图 · 纸箱移开后量</text>
+</svg>
+<ol>
+<li>从 <b>O</b> 量到 <b>M</b>，得 <b>r</b>。不要量到前沿，也不要填名义档位。箱子转面时，中心仍对准 M。</li>
+<li>选一对<b>相对</b>的角 A 和 C，核对线段 AC 穿过 M，且 AM 与 MC 等长。</li>
+<li>再分别量 OA、OC 和 AC。<b>d 是地面上的对角线长度</b>，请直接量，别填箱子的一条边。</li>
+</ol>
+<details><summary>哪些错误仍可能漏过？</summary>
+<p>利用三角形中线定理，交叉估计 r′ = √((a² + c²)/2 − d²/4)。两次距离相近，仍不能排除标错同一半径上的点、垂足选错、尺子比例偏差或转箱后中心偏移。请现场目检。</p>
+<p>用手量 r 算斜距 R = √(r² + (h − H/2)²)。e 是每个读数各自的绝对误差上限，须计入落笔、对齐和读尺。采用最坏情况界。镜头基准偏差另计，指所用参考点可能偏离双目光心中点的三维距离上限。</p>
+</details>
+</article>
+<form autocomplete="off" id="check" novalidate>
+<h2>全部填毫米　10 厘米填 100</h2>
+<div class="pair">
+<label>镜头中点离地 h<input name="h" type="number" min="0" step="any" inputmode="decimal" required></label>
+<label>含盖竖直高度 H<input name="H" type="number" min="0" step="any" inputmode="decimal" required></label>
+</div>
+<div class="pair">
+<label>实量中心距离 r · OM<input name="r" type="number" min="0" step="any" inputmode="decimal" required></label>
+<label>箱底对角线 d · AC<input name="d" type="number" min="0" step="any" inputmode="decimal" required></label>
+</div>
+<div class="pair">
+<label>到角 A 的距离 a · OA<input name="a" type="number" min="0" step="any" inputmode="decimal" required></label>
+<label>到角 C 的距离 c · OC<input name="c" type="number" min="0" step="any" inputmode="decimal" required></label>
+</div>
+<div class="pair">
+<label>每次读数误差上限 e<input name="e" type="number" min="0" step="any" inputmode="decimal" required></label>
+<label>镜头基准偏差上限<input name="datum" type="number" min="0" step="any" inputmode="decimal" placeholder="未知请留空"></label>
+</div>
+<label>项目内控档位 · 只对比误差预算
+<select name="band"><option value="">不对比</option><option value="0.5">0.5 米　1%</option><option value="1">1 米　1.5%</option><option value="2">2 米　2%</option><option value="3">3 米　3%</option></select></label>
+<div class="row" style="margin-top:16px"><button type="submit">复核读数</button><button type="reset">清空</button></div>
+<output id="out" role="status" aria-live="polite">填好后点击复核读数。&#10;未核准基准偏差时，只能估算读尺的影响。</output>
+</form>
+</div>
+<footer>采集程序中 r 始终填实量 OM。复核结果仅供现场检查，切勿把 r′ 或斜距填进 r。请保留原始记录，不要上传读数或截图。</footer>
+</main>
+<script id="math">
+"use strict";
+function assess(values) {
+  const m = {}, limits = {"0.5":1, "1":1.5, "2":2, "3":3};
+  const key = String(values.band ?? "");
+  const bad = error => ({error});
+  if (key && !Object.hasOwn(limits,key)) return bad("档位无法识别。");
+  for (const name of ["h","H","r","a","c","d","e","datum"]) {
+    const raw = String(values[name] ?? "").trim();
+    if (name === "datum" && !raw) {m.datum=null;continue}
+    if (!/^(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$/.test(raw)) return bad("请核对 "+name+"，填写毫米数。");
+    const v = Number(raw);
+    if (!Number.isFinite(v) || v > 100000 || (name === "datum" ? v<0 : v<=0))
+      return bad("请核对 "+name+" 的毫米数和单位。");
+    m[name]=v;
+  }
+  const {h,H,r,a,c,d,e,datum}=m;
+  if (e >= Math.min(h,H,r,a,c,d)) return bad("误差上限大于或等于读数，无法复核。");
+  if (d <= Math.abs(a-c) || d >= a+c)
+    return bad("O、A、C 不能组成有效三角形。若三点在一直线上，换另一对相对角。");
+  const middle=(x,y,z)=>Math.sqrt(Math.max(0,(x*x+y*y)/2-z*z/4));
+  const cross=middle(a,c,d), lo=middle(a-e,c-e,d+e), hi=middle(a+e,c+e,d-e);
+  // A closed interval can touch at a single point. Compare in squared
+  // millimetres to avoid magnifying round-off near a degenerate median.
+  const ulp=32*Number.EPSILON*(a*a+c*c+d*d+r*r);
+  const match=lo*lo<=(r+e)**2+ulp && hi*hi+ulp>=(r-e)**2;
+  const result={cross,lo,hi,match,gap:Math.abs(r-cross)};
+  if (!match) return result;
+  const dz = Math.abs(h-H/2), R=Math.hypot(r,dz);
+  const lower = Math.max(0,Math.hypot(r-e,Math.max(0,dz-1.5*e))-(datum??0));
+  const upper = Math.hypot(r+e,dz+1.5*e)+(datum??0);
+  const margin = Math.max(upper-R,R-lower);
+  const budget = key ? R*limits[key]/100 : null;
+  return {...result,R,lower,upper,margin,budget,unknown:datum===null,
+    within:datum===null || budget===null ? null : margin<budget};
+}
+</script>
+<script id="interface">
+"use strict";
+const form=document.getElementById("check"),out=document.getElementById("out");
+function resetText() {
+  out.dataset.state="";out.textContent="等待复核。请确认 M 在对角线的正中间。";
+}
+form.addEventListener("input",resetText);
+form.addEventListener("change",resetText);
+form.addEventListener("reset",resetText);
+form.addEventListener("submit",event=>{
+  event.preventDefault();
+  const q = assess(Object.fromEntries(new FormData(form)));
+  const mm = n => n.toFixed(1)+" mm";
+  const ceil = n => mm(Math.ceil(n*10)/10);
+  const floor = n => mm(Math.floor(n*10)/10);
+  out.dataset.state="check";
+  if (q.error) {out.textContent="请核对输入\n"+q.error;return}
+  const lines=[q.match ? "两组读数相容，仍需目检中心" : "读数不相容，请现场复量",
+    "对角复核 r′ 约 "+mm(q.cross)+"，与实量相差 "+mm(q.gap),
+    "复核区间 "+floor(q.lo)+" 至 "+ceil(q.hi)];
+  if (!q.match) lines.push("先查 O 和 M，再核对 A、C 是否对角。");
+  else {
+    if (q.within !== false) out.dataset.state="match";
+    lines.push("由实量 r 算得箱心斜距约 "+mm(q.R),
+        "估算范围 "+floor(q.lower)+" 至 "+ceil(q.upper));
+    if (q.unknown) lines.push("镜头基准未知，以上仅计读尺误差。");
+    else lines.push("最坏偏差界 "+ceil(q.margin));
+    if (q.budget !== null) lines.push("内控总预算约 "+mm(q.budget));
+    if (q.within===false) lines.push("参考误差界已触及预算，优先复核量具和基准。");
+    if (q.within===true) lines.push("参考误差界小于预算，仍需单独验证算法。");
+  }
+  out.textContent=lines.join("\n");
+});
+</script>
+</body>
+</html>
