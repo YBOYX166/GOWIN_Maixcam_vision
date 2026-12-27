@@ -1518,8 +1518,17 @@
    body.push(['相对跨度',...summary.span_pct.map(v=>nicePercent(v,2))]);
    const desc=summary.ok?'三边中位数 '+summary.median_mm.map(v=>fmt(v)).join(' × ')+' mm，估算体积 '+fmt(summary.median_volume_cm3/1000.,3)+' L。':
      summary.reason==='different_shapes'?'至少一边的跨度大于 8%。三次结果不一致，暂不汇总。':'距离和视角过于相似，暂不汇总。换大一些的角度重测。';
-   dialog('同箱复测 · '+(summary.ok?'三次一致':'未通过'),[
-     desc,table(body),'视线方向最大相差 '+fmt(summary.angle_deg)+'°，最远距离为最近的 '+fmt(summary.ratio,2)+' 倍。',
+   const check=summary.ok&&summary.projection;
+   const advice=[];
+   if(check){
+     const n=check.visit;
+     if(check.compatible)advice.push('三次姿态下，两眼角点最大移动 '+fmt(Math.max(...check.movement_px),2)+' px。');
+     else if(check.reason==='large_shift')advice.push('把中位尺寸放回第 '+n+' 次姿态，角点最多移动 '+fmt(check.movement_px[n-1],1)+' px。请复核当次箱角、接地边和遮挡，不能据此认定哪次有误。');
+     else advice.push('第 '+n+' 次姿态无法完整投影中位尺寸。请检查两眼中有没有贴边或看不清的棱。');
+     advice.push('仅用八角坐标核对中位尺寸，固定两眼都看见的面，未重读照片。');
+   }
+   dialog('同箱复测 · '+(summary.ok?(check&&!check.compatible?'建议复核':'跨度通过'):'未通过'),[
+     desc,table(body),...advice,'视线方向最大相差 '+fmt(summary.angle_deg)+'°，最远距离为最近的 '+fmt(summary.ratio,2)+' 倍。',
      '仅检验重复性。复测后的汇总不对应单张图，画面中仍显示当次观测和当次距离。'],
      [['结束本组',dropRepeat]]);
  }

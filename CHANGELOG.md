@@ -4,6 +4,12 @@
 
 ## 2026-12-27 · 走廊实拍选型与工作站计量
 
+### 第 242 次 · 用三个视角共同核验尺寸，标出需要复看的观测
+
+- [独立三视角](verification/v19_verify/duel_tri.py)从 11 对直接纹理匹配选出 2 套互不复用的观测。1 套三次都通过，另一套全数撤回。尺量三边 6/10、五项 2/10，三边只比单次多过 1 组。未开启自动跨物体合并。
+- [同箱复测](software/host_pc/geometry_v11/studio/repeated.py)保留原有同件确认和姿态差要求。42 帧联合精测暂存八个角点数值，提示中位尺寸放回哪一次姿态时偏移最大。投影检查会同时标出部分达标组合，只作复核提示，保留所有读数和当前定位。[结果与复现](docs/V19_REAL_GEOMETRY_SELECTION.md#三个视角能否共同支持同一套尺寸)。
+- 无设备可运行 [test_duel_tri.py](verification/v19_verify/test_duel_tri.py) 与 [test_repeat_projection.py](verification/v19_verify/test_repeat_projection.py)，覆盖交叉复用、同分冲突、底面轴交换、相似视角、越界、旧入口和复测结束释放。
+
 ### 第 241 次 · 发布实拍选型、可复现工具及失败分支
 
 - [完整结果](docs/V19_REAL_GEOMETRY_SELECTION.md)按 10 组有尺量、11 组早期实拍和 6 组空场分别记录。统一对比直线、角点、支撑面、直接灰度、纹理对应、外沿和空场辅助。锁定自动主解，未采用能多报一个箱子却无法排除印刷平面的候选。

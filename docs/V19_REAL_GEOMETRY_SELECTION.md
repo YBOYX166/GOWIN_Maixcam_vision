@@ -102,6 +102,16 @@
 
 保留原有同件确认、不同曝光及逐边中位数规则。新按钮 33 个组合无结果，其中 16 个缺完整模型，15 个尺寸不相容，2 个姿态过于相似。
 
+### 三个视角能否共同支持同一套尺寸
+
+[独立三视角实验](../verification/v19_verify/duel_tri.py)在评分前先要求任意两次都能直接匹配，以最弱一对的纹理支持度为主排序。相同得分且重叠时不取，每个摆位最多用一次。11 对直接匹配构成 3 个三角形，选出互不复用的 2 套。只使用单次对照解，未使用候选外沿更新结果。
+
+每套先检查底面轴对应、姿态差和尺寸跨度。固定共同三边，每次只优化自身位置与旋转。各自检查双眼顶点移动不超过 4 px、可见面不变、方向、原生视差、边缘支持与前后半窗。任一失败就整套撤回，不能换另一个搭档。[独立评分](../verification/v19_verify/grade_tri.py)后确认两套各自的标注三边相同，仍不能确认实物身份。
+
+- 一套三次都通过。另一套超出投影或尺寸变动范围，全组保留单次结果。用中位数或投影长度加权，这两种方案均为尺量三边 6/10、五项 2/10、早期三边 4/11，空场 0/6。新增的仍是半米同一次摆放。**只成功融合一套，不足以让软件自动合并同纹理物体。**
+- [工作站同箱复测](../software/host_pc/geometry_v11/studio/repeated.py)由操作者逐次确认同一物体、同一竖边。42 帧联合精测仅为每次额外暂存 24 个角点坐标，结束后不把它们写入汇总。把逐边中位数放回三次姿态，保持两眼可见面的空间平面不动，无可见面的轴保留中心面。[两眼重投影](../software/host_pc/geometry_v11/quality/repeat_projection.py)超过 4 px 时提示优先复核哪一次。这里没有重读照片或重新优化位姿，和上一项实拍全证据检验的强度不同。
+- [数值试验](../verification/v19_verify/triple_projection.py)对 33 个有中位数的组合给出 15 个提示，其中 8 个三边超差，另有 7 个三边实际达标。未提示的 18 个中有 5 个仍超差。因此只提示，不否决，不丢弃三次读数，不拿汇总替换当前距离或空间坐标。
+
 ## 分辨率和取景范围
 
 [投影预算](../verification/v19_verify/optic_budget.py)只使用 19 个已重建的三维模型。固定水平视场和相机姿态，16:9 居中裁切，按标定焦距同比例缩放。结果没有模拟新传感器模式、曝光、匹配精度或吞吐。
@@ -146,6 +156,12 @@ python -s -B -X utf8 "$v/duel_pair.py" $mvPred
 python -s -B -X utf8 "$v/grade_pair.py" $pairPred
 python -s -B -X utf8 "$v/duel_repeat.py" $buttonPred $actionPred
 python -s -B -X utf8 "$v/grade_repeat.py" $repeatPred
+python -s -B -X utf8 "$v/duel_tri.py" $actionPred
+python -s -B -X utf8 "$v/grade_tri.py" $tripletPred
+python -s -B -X utf8 "$v/triple_projection.py" $repeatPred
+python -s -B -X utf8 "$v/grade_projection.py" $reprojPred
+python -s -B -X utf8 "$v/test_duel_tri.py"
+python -s -B -X utf8 "$v/test_repeat_projection.py"
 ~~~
 
 ### 本机回执索引
@@ -160,6 +176,10 @@ python -s -B -X utf8 "$v/grade_repeat.py" $repeatPred
 |多视角预测|multiview_pred_20261227_130722_066530.json|a880b90f4264c798|
 |仅取一个其他视角的预测|pairview_pred_20261227_130955_722235.json|d284f2acdf8b560a|
 |同尺寸三元组合评分|repeat_grade_20261227_132747_869454.json|b69f7074bc0224ef|
+|独立三视角预测|triplet_pred_20261227_135052_986122.json|b51800a7f99920fc|
+|独立三视角评分|triplet_grade_20261227_135104_918165.json|7619b76d17ae68f4|
+|数值复测投影预测|reproj_pred_20261227_135639_434799.json|1d662c19173b9863|
+|数值复测投影评分|reproj_grade_20261227_135641_222780.json|9fd7e7110b351ca1|
 |分辨率投影预算|optic_budget_20261227_125758_350126.json|d83b80fb4425a462|
 
 最后一次工作站核验将每个开发组的真实像素交给已注册精测路径，检查报告 JSON、复测数值对象和几何或拒测原因。验证的是主机求解和导出，没有把 E97 时间戳改成 E99。42 档完整请求的时序、无地面分支和两眼重复拒绝用合成输入测试。双面引导覆盖 36 个转向、8 个平移、异常反例和 1485 个合成姿态，256 条转向建议经独立投影复核。尚未测量真实操作者能否按建议一次摆准。

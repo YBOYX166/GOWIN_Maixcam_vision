@@ -8,7 +8,7 @@ import secrets
 from udp_contest_v9 import CLOCK
 from . import cadence
 from ..panels import need
-from ..quality import replicate
+from ..quality import replicate, repeat_projection
 
 
 def tick_span(a,b):
@@ -22,6 +22,7 @@ class Visit:
     generation: int
     key: tuple
     shape: replicate.Measurement
+    corners: tuple = ()
 
     @classmethod
     def from_report(cls,r,gen):
@@ -39,8 +40,13 @@ class Visit:
                  cadence.interval(tick_span(x,y),1,cadence.rate_pair(x,y)),"discontinuity")
         cam=r["cam"]
         profile=tuple(cam[x] for x in ("fx","fy","cx","cy","baseline_mm","d_cx"))
-        return cls(dict(frames[0]),dict(frames[-1]),gen,profile,
-                   replicate.Measurement.read(r["box"],cam))
+        shape=replicate.Measurement.read(r["box"],cam)
+        # Only keep 24 additional numbers until the user finishes this series.
+        corners=()
+        if (audit.get("solver")=="v19_refine" and r.get("capture_class")==42 and
+                cadence.rate_pair(frames[0],frames[-1])==42):
+            corners=tuple(tuple(map(float,v)) for v in r["box"]["corners"])
+        return cls(dict(frames[0]),dict(frames[-1]),gen,profile,shape,corners)
 
     def after(self,prior):
         need(prior.key==self.key and prior.last["generation"]==self.first["generation"],
@@ -77,5 +83,9 @@ class Series:
                      remaining_s=max(0.,state.until-now),repeat_only=True,accuracy_verified=False,
                      frames=[v.last["id"] for v in visits],mm=[v.shape.spans for v in visits])
         if last:
-            receipt["summary"]=replicate.compare([v.shape for v in visits])
+            summary=replicate.compare([v.shape for v in visits])
+            if summary["ok"] and all(v.corners for v in visits):
+                summary["projection"]=repeat_projection.check(
+                    [v.corners for v in visits],summary["median_mm"],report["cam"])
+            receipt["summary"]=summary
         return (None if last else state),receipt
