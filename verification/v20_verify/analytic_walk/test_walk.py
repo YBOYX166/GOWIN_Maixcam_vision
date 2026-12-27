@@ -1,11 +1,12 @@
 """Pure geometry checks. This file never opens a camera."""
 from types import SimpleNamespace
+from concurrent.futures import Future
 import unittest
 
-from motion_rig import np, Projector, wire
+from motion_rig import np, Projector, wire, sequence
 from geometry_v11.v20.auto_pose import opposed_depth
 from geometry_v11.v20.trackproof.contract import live_crc, validate_planes
-from walk import rates
+from walk import History, rates
 
 
 def face(quarter, stencil=None):
@@ -50,6 +51,43 @@ class Motion(unittest.TestCase):
         good = [x/4 for x in range(49)]
         self.assertEqual(rates(good)["minimum_counts"], [4, 20, 40])
         self.assertEqual(rates(good[:13]+good[19:])["minimum_counts"], [0, 14, 34])
+
+    def test_requested_history_matches_inline_after_new_pose(self):
+        a, b = Projector(211), Projector(211)
+        history = History(True)
+        self.addCleanup(history.close)
+        pending = []
+        for seq, yaw in enumerate((*a.left.angles, None), 1):
+            expected, full = a.capture(seq, (yaw, 0), True)
+            f, job = b.capture(seq, (yaw, 0), True, worker=history.worker)
+            self.assertEqual(f.crc, expected.crc)
+            pending.append((f, full, job))
+        for f, full, job in pending:
+            job.result()
+            got = history.checked(f.seq,f.crc,job)
+            self.assertEqual(got.crc,full.crc)
+            np.testing.assert_array_equal(got.pixels,full.pixels)
+            with self.assertRaisesRegex(ValueError,"join_mismatch"):
+                history.checked(f.seq, f.crc ^ 1, job)
+
+    def test_history_cannot_wait_after_deadline(self):
+        h = History(True)
+        self.addCleanup(h.close)
+        h.frames = [Future() for _ in range(8)]
+        with self.assertRaisesRegex(ValueError, "history_not_ready"):
+            h.release(None)
+
+    def test_prefix_and_turn_are_fixed(self):
+        def run(**kw):
+            return list(sequence((.1,.6,.8), "turn", **kw))
+        standard = run()
+        short = run(overlap=True)
+        held = run(overlap=True,hold=True)
+        self.assertEqual([len(a) for a in (standard,short,held)], [614,474,576])
+        self.assertEqual(short[:-14],held[:460])
+        for tape in (short,held,standard):
+            self.assertEqual(tape[-14:], [(None,0)]*14)
+            self.assertEqual(sum(p[0] not in {None,.1,.6,.8} for p in tape),60)
 
 
 if __name__ == "__main__":

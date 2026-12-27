@@ -142,13 +142,19 @@ class Motion:
 
 
 class Session(Angles):
-    def __init__(self, profile, camera, *, authorize, fast_still=True, **kw):
-        need(type(fast_still) is bool, "invalid_preparation_mode")
+    # The 90 + 7 packet schedule still gates the next generation in Timeline.
+    # Only computation after a fully joined history may overlap collection.
+    _pipeline_history = True
+
+    def __init__(self, profile, camera, *, authorize, fast_still=True, rebin=False, **kw):
+        need(type(fast_still) is bool and type(rebin) is bool and (not rebin or fast_still),
+             "invalid_preparation_mode")
         need(kw["mode"] == "extent" and kw["fixed"] is False, "moving_diagnostic_only")
         super().__init__(profile, camera, **kw)
         self.actor = CaptureBook(profile, camera, source=kw["source"], grid_sha=kw["grid_sha"],
-                                 fast=fast_still)
+                                 fast=fast_still, rebin=rebin)
         self.fast_still = fast_still
+        self.rebin = rebin
         self.timeline = Timeline(camera)
         self.post = authorize
         self.track = Motion(camera)
@@ -236,6 +242,7 @@ class Session(Angles):
         need(self._closed, "workers_running")
         result["hands_free"] = dict(
             fast_still=self.fast_still,
+            rebin=self.rebin,
             session=self.timeline.snapshot() if self.log else None,
             tracking=hd._plain(self.track.evidence),
             tracking_error=self.track.failure,

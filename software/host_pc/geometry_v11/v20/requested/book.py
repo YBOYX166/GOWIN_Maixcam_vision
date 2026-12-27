@@ -18,9 +18,12 @@ class CaptureBook:
     exposure. Declared identity and support are hypotheses for simulation.
     """
 
-    def __init__(self, profile, camera, *, source, grid_sha, fast=False):
-        need(type(fast) is bool, "invalid_preparation_mode")
+    def __init__(self, profile, camera, *, source, grid_sha, fast=False, rebin=False):
+        need(type(fast) is bool and type(rebin) is bool and (not rebin or fast),
+             "invalid_preparation_mode")
         self.engine = still_fast if fast else constrained
+        self.detector = "edge_refit" if rebin else "constrained"
+        self.rebin = rebin
         self.cam = hd_probe.camera(camera, require_hd=True)
         self.profile = profile
         self.header = tp._header(profile, self.cam, grid_sha, source)
@@ -70,7 +73,7 @@ class CaptureBook:
                     self.profile, tuple(burst), tuple(marks), tuple(tail), deepcopy(record), previous
                 )
                 verified = tp._reference(visit, native_crc, live_crc, True)
-                stamp = tp._visit(self.header, visit, "constrained", verified)
+                stamp = tp._visit(self.header, visit, self.detector, verified)
                 with self.guard:
                     idx = len(previous)
                     need(not self.abort and visit.generation == idx + 1
@@ -84,7 +87,11 @@ class CaptureBook:
                                     evidence=stamp, fit_ms=0.,
                                     admission_ms=1000.*(perf_counter()-begin))
                 admitted = perf_counter()
-                prepared = self.engine.prepare(visit.images[:8], self.cam)
+                if self.rebin:
+                    from ..edge_fit import refit
+                    prepared = refit(visit.images[:8], self.cam)
+                else:
+                    prepared = self.engine.prepare(visit.images[:8], self.cam)
                 final = visit.images[8:]
                 independent = constrained._one(prepared.initial, self.cam, list(final))
                 visible = prepared.ordinary and independent["strict"]
@@ -152,7 +159,7 @@ class CaptureBook:
                     self.header,
                     visit_sha=stamps,
                     plan=plan.digest,
-                    solver="constrained",
+                    solver=self.detector,
                     hypothesis_only=True,
                 )
                 result.update(

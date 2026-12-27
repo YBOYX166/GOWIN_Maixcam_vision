@@ -6,6 +6,7 @@ not an observation of the network or of any hardware.
 """
 import argparse
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from hashlib import sha256
 import json
@@ -32,7 +33,9 @@ def room():
 
 class History:
     """Keep only a requested 8+3 burst. No access to the future trajectory."""
-    def __init__(self):
+    def __init__(self, offload=False):
+        self.worker = ThreadPoolExecutor(1, "history") if offload else None
+        self.digest = sha256()
         self.commands = []
         self.notice = None
         self.frames = []
@@ -54,14 +57,33 @@ class History:
         if 0 <= pos < 11:
             engine.live_crc[live.seq] = live.crc
         if 0 <= pos < 8:
-            require(full and full.seq == live.seq and len(self.frames) == pos, "bad_history")
-            require(contract.live_crc(full) == live.crc, "join_mismatch")
-            self.frames.append(full)
-            engine.native_crc[live.seq] = full.crc
+            require(full and len(self.frames) == pos, "bad_history")
+            item = (self.worker.submit(self.checked, live.seq, live.crc, full)
+                    if self.worker else self.checked(live.seq, live.crc, full))
+            self.frames.append(item)
         return self.notice if pos == 0 else None
+
+    def checked(self, seq, expected, item):
+        # Submitted strictly after the associated pair on the same FIFO worker.
+        if self.worker:
+            require(item.done(), "reordered_history")
+            item = item.result()
+        require(item.seq == seq and contract.live_crc(item) == expected, "join_mismatch")
+        return item
+
+    def close(self):
+        if self.worker:
+            self.worker.shutdown(wait=True)
+        self.frames.clear()
 
     def release(self, engine):
         require(len(self.frames) == 8, "short_history")
+        if self.worker:
+            require(all(k.done() for k in self.frames), "history_not_ready")
+            self.frames = [k.result() for k in self.frames]
+        for f in self.frames:
+            self.digest.update(f.crc.to_bytes(4, "big"))
+            engine.native_crc[f.seq] = f.crc
         arrival = clock()
         frames = [replace(f, first_s=arrival, complete_s=arrival) for f in self.frames]
         joined = len(frames)
@@ -101,26 +123,31 @@ def rates(times):
                 max_interval_ms=round(1000.*np.max(np.diff(stamps)), 2))
 
 
-def run(mode, seed=811):
+def run(mode, seed=811, *, overlap=False, hold=False, rebin=False, offload=False):
     room()
     camera = Projector(seed)
-    dispatch = History()
-    source = sha256(f"analytic-pinhole-v1/{seed}/{mode}".encode()).hexdigest()
+    dispatch = History(offload)
+    tag = f"analytic-pinhole-v1/{seed}/{mode}"
+    if overlap or hold:
+        tag += f"/{int(overlap)}/{int(hold)}"
+    source = sha256(tag.encode()).hexdigest()
     engine = Session(PROFILE, camera.cam, source=source, grid_sha=sha256(b"identity").hexdigest(),
                      mode="extent", confirmed=True, same_support=True, fixed=False, native_crc={},
-                     live_crc={}, authorize=dispatch.authorize)
+                     live_crc={}, authorize=dispatch.authorize, rebin=rebin)
     times, projection, decision, states = [], [], [], []
     stream = sha256()
     begin = clock()
     try:
-        for seq, placement in enumerate(sequence(camera.left.angles, mode), 1):
+        moves = sequence(camera.left.angles, mode, overlap=overlap, hold=hold)
+        for seq, placement in enumerate(moves, 1):
             if seq % 16 == 0:
                 room()
             due = begin+(seq-1)*STEP
             if due > clock():
                 sleep(max(0., due-clock()))
             start = clock()
-            f, full = camera.capture(seq, placement, 0 <= dispatch.offset(seq) < 8)
+            f, full = camera.capture(seq, placement, 0 <= dispatch.offset(seq) < 8,
+                                     worker=dispatch.worker)
             stamp = clock()
             frame = replace(f, first_s=start, complete_s=stamp)
             stream.update(frame.crc.to_bytes(4, "big"))
@@ -135,6 +162,7 @@ def run(mode, seed=811):
                 dispatch.release(engine)
             require(not engine.failure, engine.failure)
     finally:
+        dispatch.close()
         engine.close()
     require(not engine.failure, engine.failure)
     result = {"source": {"stop": times[-1]}}
@@ -144,6 +172,10 @@ def run(mode, seed=811):
     report = engine.report or {}
     require(not status["authorized"] and not report.get("metric_authorized"), "bad_authority")
     events = status["session"]["events"]
+    ready = [int(np.searchsorted(times, a["ready"]))+1 for a in engine.audit]
+    require(all(not flag or (report.get("accepted") and seq >= ready[-1]
+                and any(k[0] == seq for k in engine.track.permits))
+                for seq, _, flag, _ in states), "unwitnessed_joint")
     require(not any(row[1] for row in states[:18]+states[-14:]), "stale_overlay")
     require(not any(row[1] and not entry[2] for row, entry in zip(states, engine.log, strict=True)),
             "retired_pose")
@@ -151,6 +183,9 @@ def run(mode, seed=811):
         require(not any(row[2] for row in states), "false_joint")
     return dict(analytic_only=True, firmware=False, device=False, display=False,
                 mode=mode, seed=seed, live_digest=stream.hexdigest(), authorized=False,
+                rebin=rebin, overlap=overlap, hold=hold,
+                offload=offload, history_digest=dispatch.digest.hexdigest(),
+                ready_by=ready, plan=report.get("detail",{}).get("frozen"),
                 **rates(times), synthetic_input_ms=describe(projection),
                 observer_ms=describe(decision), tracking_ms=describe([t[5] for t in engine.track.path]),
                 commands=dispatch.commands, joins=dispatch.checks,
@@ -162,6 +197,11 @@ def run(mode, seed=811):
                 solved_late=status["solved_after_end"], queue=status["peak_queued"],
                 motion_error=status["tracking_error"], continuity=proof.get("reason"),
                 solver_ms=[round(a["add_ms"], 2) for a in engine.audit],
+                admission_ms=[round(a["admission_ms"], 2) for a in engine.audit],
+                joint_split_ms=[round(report.get(k, 0.),2) for k in
+                                ("prepare_joint_ms", "check_joint_ms")],
+                first_joint=next((i for i,_,j,_ in states if j), None),
+                last_joint=next((i for i,_,j,_ in reversed(states) if j), None),
                 joint_ms=engine.audit[-1]["solver_ms"] if engine.audit else None,
                 decision=report.get("reason"), vetoes=report.get("detail", {}).get("vetoes"),
                 overlays=sum(row[1] for row in states), joint=sum(row[2] for row in states),
@@ -171,4 +211,8 @@ def run(mode, seed=811):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--mode", choices=("turn", "swap", "lost"), default="turn")
-    print(json.dumps(run(parser.parse_args().mode), indent=2))
+    parser.add_argument("--overlap", action="store_true", help="turn during history replay")
+    parser.add_argument("--hold", action="store_true", help="allow a longer final dwell")
+    parser.add_argument("--rebin", action="store_true", help="test refitted wall support")
+    parser.add_argument("--offload", action="store_true", help="serialize history generation separately")
+    print(json.dumps(run(**vars(parser.parse_args())), indent=2))

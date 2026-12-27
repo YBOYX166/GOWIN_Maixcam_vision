@@ -21,13 +21,14 @@ NATIVE = (H, W)
 EXPAND = (np.arange(256, dtype="u1") >> 4)*17
 
 
-def sequence(angles, mode):
+def sequence(angles, mode, *, overlap=False, hold=False):
     """Fixed before looking at output. Smooth rotations with no position labels."""
     a, b, c = angles
     yield from [(None, 0)] * 18
     for i, yaw in enumerate((a, b, c)):
         other = int(mode == "swap" and i > 0)
-        for j in range((162, 162, 198)[i]):
+        stop = 92 if overlap else 162
+        for j in range((stop, stop, 300 if hold else 198)[i]):
             if mode == "lost" and i == 1 and j == 80:
                 yield None, 0
             else:
@@ -64,14 +65,14 @@ class Projector:
         y = np.broadcast_to(np.arange(H, dtype="f")[:, None], NATIVE)
         b.white = cv2.remap(a.white, x, y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
         self.prev = self.cache = self.packed = self.second = None
+        self.right_placement = None
         self.rng = np.random.default_rng(1809+seed)
 
-    def capture(self, seq, placement, history):
+    def capture(self, seq, placement, history, *, worker=None):
         yaw, other = placement
         if self.prev != placement:
             self.cache = self.left.project(yaw, other=other)
             self.packed = live_bytes(self.cache[1], self.cache[2], self.cache[0])
-            self.second = None
             self.prev = placement
         gray, base, quality, (x, y, r, b) = self.cache
         left, q, flags = gray.copy(), base.copy(), quality.copy()
@@ -97,8 +98,19 @@ class Projector:
                            crc32(self.packed), invalid, excluded, 550123, 0., 0., 0, *arrays, None)
         if not history:
             return frame, None
-        if self.second is None:
+        left.flags.writeable = False
+        if worker is not None:
+            return frame, worker.submit(self.history, frame, placement, left)
+        return frame, self.history(frame, placement, left)
+
+    def history(self, frame, placement, left):
+        # Only one serialized producer ever touches the right projection.
+        # It sees the exact immutable exposure requested, never a newer LIVE.
+        seq = frame.seq
+        yaw, other = placement
+        if self.right_placement != placement:
             self.second = self.right.project(yaw, other=other)
+            self.right_placement = placement
         right, _, _, (x, y, r, b) = self.second
         area = np.s_[y:b, x:r]
         eye = right.copy()
@@ -109,7 +121,7 @@ class Projector:
         # Ideal pinholes with identity rectification.
         field["raw_left"] = field["left"] = left
         field["raw_right"] = field["right"] = eye
-        field["disp_q"], field["conf"] = q, flags
+        field["disp_q"], field["conf"] = frame.q, frame.conf
         immutable = field.tobytes()
         q, c, t, l, f = wire.unpack(immutable, True)
-        return frame, replace(frame, crc=crc32(immutable), q=q, conf=c, trusted=t, preview=l, pixels=f)
+        return replace(frame, crc=crc32(immutable), q=q, conf=c, trusted=t, preview=l, pixels=f)

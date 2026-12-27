@@ -54,6 +54,10 @@ class Angles:
     sessions or pauses. The caller attests the hardware and scene setup.
     """
 
+    # Only the automatic session has a sequenced history ledger that
+    # prevents re-arming while earlier packets are still outstanding.
+    _pipeline_history = False
+
     def __init__(
         self,
         profile,
@@ -157,10 +161,18 @@ class Angles:
 
     def _harvest(self):
         if self.future is not None and self.future.done() and not self.failure:
-            self.screen, model, event = self.future.result()
+            screen, model, event = self.future.result()
             self.future = None
+            if self._pipeline_history:
+                need(event.get("visit") == len(self.audit)+1 and
+                     event["visit"] in (self.count-1, self.count), "wrong_result_order")
             self.audit.append(event)
-            self.report = model
+            if self._pipeline_history and event["visit"] != self.count:
+                # The next exposure is already armed. A previous check must
+                # not even run against this frame, irrespective of geometry.
+                self.screen = self.report = None
+                return
+            self.screen, self.report = screen, model
 
     def still(self, f, receipt):
         if self.failure:
@@ -177,12 +189,17 @@ class Angles:
             )
             burst.append(f)
             if len(burst) == 8:
+                if self._pipeline_history:
+                    # A previous fit can finish between LIVE and the last
+                    # history packet. Do not queue another burst behind it.
+                    self._harvest()
+                    need(len(self.audit) == self.count-1, "previous_fit_pending")
                 need("released_s" in receipt and not self.future, "invalid_release")
                 self.future = self.pool.submit(
                     self._run, tuple(burst), tuple(marks), tuple(tail), dict(receipt)
                 )
                 self.armed = None
-        except (ValueError, KeyError) as e:
+        except (ValueError, KeyError, RuntimeError) as e:
             self.cut(e)
 
     def live(self, f, receipt):
@@ -201,12 +218,13 @@ class Angles:
             if receipt and f.seq == receipt["fence"] + 1:
                 need(
                     not self.armed
-                    and self.future is None
+                    and (self.future is None or (self._pipeline_history and self.count >= 1
+                         and len(self.audit) == self.count-1))
                     and self.count < 3
                     and receipt["generation"] == self.count + 1,
                     "overlap",
                 )
-                self.screen = None
+                self.screen = self.report = None
                 self.count += 1
                 self.armed = (f.seq, [], [], [])
             if self.armed is not None:

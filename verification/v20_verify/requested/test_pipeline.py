@@ -1,0 +1,84 @@
+"""Request n+1 while fitting n. One work item maximum, no stale presentation."""
+from concurrent.futures import Future
+from pathlib import Path
+from unittest import TestCase, main
+from unittest.mock import Mock, patch
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"multi_chain"))
+from test_flow import station, picture, tp, Angles
+from geometry_v11.v20.requested import Session
+
+
+class Pipeline(TestCase):
+    def setUp(self):
+        for target in (patch.object(tp,"Book"), patch.object(tp,"mark",side_effect=lambda f:f.seq)):
+            target.start()
+            self.addCleanup(target.stop)
+        self.a = station()
+        self.addCleanup(self.a.close)
+        self.a._pipeline_history = Session._pipeline_history
+        self.a.count = 1
+        self.job = self.a.future = Future()
+        self.screen = Mock()
+        self.screen.active.side_effect = AssertionError("stale_check")
+
+    def collect(self):
+        for seq in range(131,142):
+            state = self.a.live(picture(seq), dict(generation=2, fence=130))
+            self.assertEqual(state, (False,False,False,"no_current_measurement"))
+        self.assertEqual(self.a.armed[1], list(range(131,139)))
+        self.assertEqual([x.seq for x in self.a.armed[2]], [139,140,141])
+
+    def release(self):
+        for seq in range(131,139):
+            f = picture(seq)
+            f.full = True
+            self.a.still(f, dict(first=131,generation=2,released_s=1.))
+
+    def test_late_job_observed_not_displayed(self):
+        self.collect()
+        self.job.set_result((self.screen,{"accepted":True},dict(visit=1,eligible=True)))
+        state = self.a.live(picture(142), None)
+        self.assertFalse(any(state[:3]))
+        self.assertIsNone(self.a.report)
+        self.assertIsNone(self.a.screen)
+        self.assertEqual([a["visit"] for a in self.a.audit], [1])
+        self.screen.active.assert_not_called()
+
+    def test_ready_in_final_history_gap(self):
+        self.collect()
+        self.job.set_result((self.screen,None,dict(visit=1)))
+        with patch.object(self.a.pool,"submit",return_value=Future()) as post:
+            self.release()
+            post.assert_called_once()
+        self.assertFalse(self.a.failure)
+        self.assertIsNone(self.a.screen)
+        self.assertEqual(len(self.a.audit),1)
+
+    def test_worker_not_ready_no_second_queue(self):
+        self.collect()
+        with patch.object(self.a.pool,"submit") as post:
+            self.release()
+            post.assert_not_called()
+        self.assertEqual(self.a.failure,"previous_fit_pending")
+        self.assertTrue(self.job.cancelled())
+        self.assertIsNone(self.a.armed)
+
+    def test_wrong_result_generation_cuts_session(self):
+        self.collect()
+        self.job.set_result((self.screen,None,dict(visit=2)))
+        self.assertEqual(self.a.live(picture(142),None)[-1],"wrong_result_order")
+        self.assertFalse(self.a.audit)
+
+    def test_no_rearm_during_history(self):
+        self.collect()
+        self.assertEqual(self.a.live(picture(142),dict(generation=3,fence=141))[-1],"overlap")
+
+    def test_static_replay_cannot_overlap(self):
+        self.a._pipeline_history = Angles._pipeline_history
+        self.assertEqual(self.a.live(picture(131),dict(generation=2,fence=130))[-1],"overlap")
+
+
+if __name__ == "__main__":
+    main()
