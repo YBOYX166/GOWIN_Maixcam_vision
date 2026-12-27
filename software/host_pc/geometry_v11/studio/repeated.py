@@ -94,7 +94,10 @@ class Series:
             if last:
                 receipt["summary"]=multiview.summarize(items,[v.corners for v in visits],report["cam"])
             else:
-                receipt["next_view"]=multiview.plan(visit.corners,report["cam"],items)
+                # The first instruction must leave room for a new command
+                # relative to wherever the operator actually stops.
+                from ..v20 import tour
+                receipt["next_view"]=tour.plan(visit.corners,report["cam"],items)
             # Bounded post-measurement calculation, never on the live receiver.
             # The existing novelty, projection and depth decisions stand.
             from ..v20 import vantage

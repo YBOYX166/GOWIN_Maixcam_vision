@@ -1560,8 +1560,12 @@
    }
    s.lastSeen=when();
    if(state==='rotate'){
-     if(s.message!=='rotate')write('已记 '+s.prior.length+' / 3。'+
-       (repeatTurn(repeatState,true)||'请转出新的侧面比例，角度需与每次相差至少 15°。'));
+     const now=when(), reading=Math.round(a.angle);
+     if(s.message!=='rotate'||(now-s.cueAt>=300&&Math.abs(reading-s.cueAngle)>=2)){
+       const turn=repeatTurn(repeatState,true,a.angle);
+       write('已记 '+s.prior.length+' / 3。'+(turn||'请转出新的侧面比例，角度需与每次相差至少 15°。'));
+       s.cueAt=now;s.cueAngle=reading;
+     }
    }else if(state==='settle'&&s.message!=='settle'){
      write('视角已改变 · 保持纸箱和相机静止，正在检查连续新帧。');
    }
@@ -1610,12 +1614,13 @@
        throw Error('自动复测回执不匹配');
      repeatState={...receipt,saved:id};
      s.prior.push(p);s.anchor=s.last=null;s.message='rotate';
+     s.cueAt=when();s.cueAngle=Math.round(p.angle);
      if(receipt.summary){
        turning=null;refreshRepeat();write('三视角完成 · 实时画面仍显示当前帧。');showRepeat(receipt);
      }else{
        s.reading=false;s.lastSeen=when();s.waitUntil=when()+350;
        refreshRepeat();
-       write('已记 '+receipt.total+' / 3。'+(repeatTurn(receipt,true)||
+       write('已记 '+receipt.total+' / 3。'+(repeatTurn(receipt,true,p.angle)||
          '同一箱子换个角度，保持箱底朝下。与每次视向差至少 15°。'));
      }
    }catch(e){
@@ -1658,7 +1663,7 @@
    if(!notes.length)return '';
    return '取景估计 · '+notes.join('，')+'。'+(all?'下组让两个侧面都露得更充分。覆盖率不代表实际尺寸误差。':'');
  }
- function repeatTurn(memo,brief=false){
+ function repeatTurn(memo,brief=false,current=null){
    const cue=memo?.next_view;
    if(!cue||!cue.simulated||cue.accuracy_verified!==false||![1,2].includes(memo.total)||
       !['left','right'].includes(cue.away)||!Number.isInteger(cue.angle_deg)||
@@ -1667,6 +1672,17 @@
       !Number.isInteger(cue.separation_deg)||cue.separation_deg<15)return '';
    const side=cue.away==='left'?'左端':'右端';
    const turn='绕箱底中心，把画面'+side+'往远处转约 '+cue.angle_deg+'°';
+   const band=cue.bearing_window_deg;
+   if(memo.guided===true&&cue.support_checked===true&&Array.isArray(band)&&band.length===2&&
+      band.every(Number.isInteger)&&band[0]>=0&&band[0]<band[1]&&band[1]<=90){
+     const read=Number.isFinite(current)&&current>=0&&current<=90?'当前约 '+Math.round(current)+'°，':'';
+     const target='宽面正对为 0°，'+read+'建议停在 '+band[0]+'°～'+band[1]+'°。';
+     const next=memo.total!==1?'':cue.future_opening===true?
+       '预计还能转到第三个角度。':'转好后再判断第三个角度。';
+     if(brief)return faceNote(memo)+'从上次静置位置'+turn+'，松手静置。'+target;
+     return '从第 '+memo.total+' 次静置位置'+turn+'。'+target+next+
+       '按实测姿态重新规划。仍须核对遮挡和实际视差。';
+   }
    if(brief)return faceNote(memo)+turn+'，松手后静置测量。';
    return '从已记的第 '+memo.total+' 次姿态出发，'+turn+'。若已经转过，请勿重复转动。预计两眼都能看见两个立面，较窄处约 '+cue.min_face_px+' 像素以上。仅为几何建议，仍须核对遮挡和真实视差。';
  }

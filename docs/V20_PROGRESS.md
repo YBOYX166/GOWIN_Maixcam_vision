@@ -39,6 +39,8 @@
 
 ## 下一批实拍怎样减少反复
 
+- 工作站自动三视角已接入[两步转向提示](V20_MULTIVIEW.md)。同条件重算时，19 个有坐标的 VGA 实拍起点里，可安排后两次转向的从 1 个增至 4 个。21 个高清合成起点里从 4 个增至 7 个。尚未按提示做现场复测。
+
 - 新电脑按 [06/07](../verification/teammate_field_kit/v20/README.md) 采 OSV8 原始双目。已注册 E99 OSC9 的原接收机才用 [08/09](../verification/teammate_field_kit/v20/osc9/README.md) 取同帧原生 Q6。二者都是 VGA，选一条即可。原生 OSC9 通过 09 后用[只读离线求解](V20_OSC9_SOLVE.md)。保持现有设备绑定。
 - 箱底两条对角线的交点是地面标记。可用 [10_Reference.html](../verification/teammate_field_kit/v20/10_Reference.html) 复核两条独立尺量。页面仅在本机计算。三次转面保留箱底中心和同一底面，尺量单独记录，拟合不读这些值。
 - 远距复核先看[水平偏差](V20_RANGE_AUDIT.md)和[远距平面靶](V20_FAR_CHECK.md)的适用条件。保持盲测隔离，GitHub 只回报完成组数、通过情况和故障类别，原图、逐组尺量和站点信息留在本机。

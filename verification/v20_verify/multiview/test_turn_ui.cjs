@@ -63,6 +63,14 @@ async function feed(i,count,options={}){
  assert.ok(s.faceNote(memo).includes('窄面横向可覆盖约 17.3%'));
  assert.ok(s.repeatTurn(memo,true).includes('绕箱底中心'));
  assert.ok(s.repeatTurn(memo,true).includes('取景估计'));
+ assert.ok(s.repeatTurn(memo,true,22.6).includes('当前约 23°'));
+ assert.ok(s.repeatTurn(memo,true,22.6).includes('宽面正对为 0°'));
+ assert.ok(s.repeatTurn(memo).includes('第三个角度'));
+ assert.ok(!s.repeatTurn(memo,true,NaN).includes('当前约'));
+ for(const band of [null,[10,NaN],[30,15],[0,91],[-1,40]]){
+   const bad={...memo,next_view:{...memo.next_view,bearing_window_deg:band}};
+   assert.ok(!s.repeatTurn(bad,true,21).includes('建议停在'));
+ }
  assert.ok(s.faceNote(memo,true).includes('不代表实际尺寸误差'));
  s.startTurns();
  await feed(0,18,{partial:true});

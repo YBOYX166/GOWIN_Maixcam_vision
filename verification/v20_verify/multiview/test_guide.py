@@ -46,6 +46,10 @@ class Guided(unittest.TestCase):
             if n<3:
                 self.assertNotIn("summary", info)
                 self.assertTrue(info["next_view"]["simulated"])
+                self.assertTrue(info["next_view"]["support_checked"])
+                a, b = info["next_view"]["bearing_window_deg"]
+                self.assertTrue(0 <= a < b <= 90)
+                self.assertEqual(info["next_view"]["future_opening"], n == 1)
         self.assertIsNone(state)
         self.assertTrue(info["summary"]["show_model"])
         self.assertTrue(info["summary"]["aspect_check"]["diagnostic_only"])
