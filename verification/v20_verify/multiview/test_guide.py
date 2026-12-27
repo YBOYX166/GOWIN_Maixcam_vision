@@ -27,8 +27,21 @@ class Guided(unittest.TestCase):
             state, receipt = repeated.Series.add(state, "guided" if not state else state.token,
                                                   obs, 1, float(n))
             records.append(dict(m=obs,receipt=receipt))
+        # Retain the original free-turn receipts for the legacy display.
+        # For the feedback flow use three independently remeasured poses.
+        guided, state = [], None
+        for n, a in enumerate((27.,67.,47.),1):
+            obs = report(n, pose(a,x=15.,swapped=n==2))
+            obs["request"] = "aim"+str(n)
+            state, receipt = repeated.Series.add(state, "aimed" if not state else state.token,
+                                                obs, 1, float(n))
+            guided.append(dict(m=obs,receipt=receipt))
+        controls = [dict(m=report(4,pose(a,x=15.))) for a in (0.,43.,-67.,27.)]
+        # A certified box cannot be clipped. Corrupt a browser fixture only.
+        controls[-1]["m"]["box"]["corners"] = pose(27., x=-330.).tolist()
+        data = dict(legacy=records, turns=guided, controls=controls)
         subprocess.run(["node", str(Path(__file__).with_name("test_turn_ui.cjs"))],
-                       input=json.dumps(records,allow_nan=False).encode(), check=True, timeout=10)
+                       input=json.dumps(data,allow_nan=False).encode(), check=True, timeout=10)
 
     def test_complete(self):
         state = None

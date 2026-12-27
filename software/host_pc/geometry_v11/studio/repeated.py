@@ -65,16 +65,18 @@ class Series:
     token: str
     until: float
     guided: bool = False
+    target: object = None
 
     @classmethod
     def add(cls,previous,token,report,gen,now):
-        require_more=token not in ("start","guided")
+        require_more=token not in ("start","guided","aimed")
         if require_more:
             need(previous and previous.until>now and len(previous.visits)<replicate.COUNT and
                  isinstance(token,str) and token.isascii() and
                  secrets.compare_digest(token,previous.token),"expired_series")
         old=previous.visits if require_more else ()
-        guided=previous.guided if require_more else token=="guided"
+        guided=previous.guided if require_more else token in ("guided","aimed")
+        feedback=previous.target is not None if require_more else token=="aimed"
         visit=Visit.from_report(report,gen)
         for obs in old:
             visit.after(obs)
@@ -84,15 +86,30 @@ class Series:
             multiview.novelty([v.shape for v in old],visit.shape)
         visits=(*old,visit)
         last=len(visits)==replicate.COUNT
-        state=cls(visits,"" if last else secrets.token_hex(12),previous.until if old else now+180.,guided)
+        target=None
+        if feedback:
+            # Recheck the server's eight-frame result. The browser only has
+            # the opaque series token, not the authority to select a target.
+            from ..v20 import aimed
+            aimed.check_view(visit.corners,report["cam"],visit.shape)
+            if old:
+                previous.target.check(old[-1].corners,visit.corners,visit.shape,report["cam"])
+            if not last:
+                target=aimed.plan(visit.corners,report["cam"],[v.shape for v in visits])
+                need(target is not None,"aim_no_route")
+        state=cls(visits,"" if last else secrets.token_hex(12),previous.until if old else now+180.,guided,target)
         receipt=dict(phase="recorded",total=len(visits),next=state.token,
                      remaining_s=max(0.,state.until-now),repeat_only=True,accuracy_verified=False,
                      frames=[v.last["id"] for v in visits],mm=[v.shape.spans for v in visits])
         if guided:
             receipt.update(guided=True,bearings=[multiview.bearing(v.shape) for v in visits])
+            if feedback:
+                receipt["feedback"]=True
             items = [v.shape for v in visits]
             if last:
                 receipt["summary"]=multiview.summarize(items,[v.corners for v in visits],report["cam"])
+            elif feedback:
+                receipt["next_view"]=target.receipt()
             else:
                 # The first instruction must leave room for a new command
                 # relative to wherever the operator actually stops.

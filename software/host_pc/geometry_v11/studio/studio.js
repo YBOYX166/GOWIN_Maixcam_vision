@@ -1479,27 +1479,107 @@
    }
  }
  // BEGIN guided-turn
- // Trigger hints only. The server remeasures the next eight frames, checks
- // continuity and pose novelty and never accepts client-proposed dimensions.
+ // Use the two optical centres and all eight corners, not a bounding box.
+ // Axes are unsigned except for the upward edge. The receiver independently
+ // checks a fresh, stationary eight-frame result before adding a view.
+ const dot3=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+ const sub3=(a,b)=>[a[0]-b[0],a[1]-b[1],a[2]-b[2]];
+ function turnSight(cam,p,basis){
+   const {fx,fy,cx,cy,baseline_mm:B,d_cx:dx,width:w=640,height:h=480}=cam;
+   if(![fx,fy,cx,cy,dx].every(Number.isFinite)||fx<=0||fy<=0||
+      !(w===640&&h===480||w===1280&&h===720)||basis[0].u[1]>=-.45)return 'pose';
+   const views=[[],[]];
+   for(const [x,y,z] of p){
+     const q=fx*B/z+dx,u=fx*x/z+cx,v=fy*y/z+cy;
+     if(z<=60||q<=1||q>=94)return 'range';
+     if(v<8||v>=h-8||Math.min(u,u-q)<8||Math.max(u,u-q)>=w-8)return 'edge';
+     views[0].push([u,v]);views[1].push([u-q,v]);
+   }
+   let narrow=Infinity,limited='';
+   for(let k=1;k<=2;k++){
+     const {n,u}=basis[k],l=-dot3(u,p[0]),r=l+B*u[0];
+     const back=Math.min(l,r)>n,stride=1<<(3-k),start=back?1<<k:0;
+     let span=0;
+     if(back||Math.max(l,r)<0){
+       span=Infinity;
+       for(const eye of views){
+         const f=[start,start+1,start+1+stride,start+stride].map(i=>eye[i]);
+         for(let i=0;i<4;i++){
+           const a=f[i],b=f[(i+1)%4],c=f[(i+2)%4];
+           const x=b[0]-a[0],y=b[1]-a[1],t=c[0]-a[0],v=c[1]-a[1];
+           span=Math.min(span,Math.abs(x*v-y*t)/Math.max(1e-8,Math.hypot(x,y),Math.hypot(t,v)));
+         }
+       }
+     }
+     if(span<narrow){narrow=span;limited=n>=basis[3-k].n?'short':'long'}
+   }
+   return narrow>=22?'':limited;
+ }
  function turnSample(m,b){
    if(!m||!b||!Array.isArray(b.corners)||b.corners.length!==8||
       !b.corners.every(p=>Array.isArray(p)&&p.length===3&&p.every(Number.isFinite)&&p[2]>0)||
       !Array.isArray(b.dims)||b.dims.length!==3||!b.dims.every(x=>Number.isFinite(x)&&x>0)||
       b.dims[0]<b.dims[1]||!Number.isFinite(m.cam?.baseline_mm)||m.cam.baseline_mm<=0)return null;
-   const p=b.corners,a=p[0],center=[-m.cam.baseline_mm/2,0,0];
+   const p=b.corners,center=[-m.cam.baseline_mm/2,0,0];
    for(const v of p)for(let i=0;i<3;i++)center[i]+=v[i]/8;
    const len=Math.hypot(...center);
-   const cos=[2,4].map(k=>{
-     const d=p[k].map((x,i)=>x-a[i]),n=Math.hypot(...d);
-     return [n,Math.abs(d.reduce((s,x,i)=>s+x*center[i],0)/(n*len))];
-   }).sort((a,b)=>b[0]-a[0]);
-   const angle=Math.atan2(cos[0][1],cos[1][1])*180/Math.PI;
-   if(!Number.isFinite(angle)||Math.hypot(cos[0][1],cos[1][1])<=.25||
-      !cos.every((pair,i)=>Math.abs(pair[0]-b.dims[i])<.1))return null;
-   return {angle,dims:b.dims.slice(),center,len,id:m.frame.id,crc:m.frame.crc};
+   const axes=[1,2,4].map(k=>{
+     const d=sub3(p[k],p[0]),n=Math.hypot(...d);
+     return {n,u:d.map(x=>x/n)};
+   });
+   const [major,minor]=axes.slice(1).sort((a,b)=>b.n-a.n),up=axes[0].u;
+   if(![major,minor,axes[0]].every(({n},i)=>n>0&&Math.abs(n-b.dims[i])<.1))return null;
+   const x=dot3(major.u,center),y=dot3(minor.u,center);
+   const angle=Math.atan2(Math.abs(x),Math.abs(y))*180/Math.PI;
+   if(!Number.isFinite(angle)||Math.hypot(x,y)<=.25*len)return null;
+   return {angle,dims:b.dims.slice(),center,len,id:m.frame.id,crc:m.frame.crc,
+           up,axis:major.u,sight:turnSight(m.cam,p,axes)};
+ }
+ function turned(a,b){
+   const u=a.up,x=a.axis,y=b.axis;
+   if(dot3(u,b.up)<=0)return NaN;
+   const c=dot3(x,y),s=dot3(u,[x[1]*y[2]-x[2]*y[1],x[2]*y[0]-x[0]*y[2],x[0]*y[1]-x[1]*y[0]]);
+   if(Math.hypot(s,c)<=.5)return NaN;
+   const period=Math.min(a.dims[0]/a.dims[1],b.dims[0]/b.dims[1])<=1.08?90:180;
+   return (Math.atan2(s,c)*180/Math.PI+2.5*period)%period-period/2;
+ }
+ function isTurnTarget(c){
+   const band=c?.stop_deg;
+   return c?.feedback_required===true&&c.simulated===true&&c.accuracy_verified===false&&
+     c.support_checked===true&&['left','right'].includes(c.away)&&
+     Number.isInteger(c.angle_deg)&&c.angle_deg>=20&&c.angle_deg<=60&&[2,5].includes(c.tolerance_deg)&&
+     Number.isInteger(c.min_face_px)&&c.min_face_px>=22&&Number.isInteger(c.separation_deg)&&c.separation_deg>=15&&
+     Array.isArray(band)&&band.length===2&&band.every(Number.isFinite)&&
+     band[0]>=0&&band[0]<band[1]&&band[1]<=90&&band[1]-band[0]<=2*c.tolerance_deg+1e-6;
+ }
+ function turnArrival(s,a){
+   if(!a)return 'wait';
+   if(a.sight)return a.sight;
+   if(!s.prior.length)return '';
+   const cue=s.target;
+   if(!isTurnTarget(cue))return 'plan';
+   const step=turned(s.prior.at(-1),a),goal=cue.angle_deg*(cue.away==='right'?1:-1);
+   if(!Number.isFinite(step)||Math.abs(goal-step)>cue.tolerance_deg+1e-7||
+      a.angle<cue.stop_deg[0]-1e-7||a.angle>cue.stop_deg[1]+1e-7||!turnFresh(a,s.prior))return 'rotate';
+   return '';
+ }
+ function turnHelp(s,a,reason){
+   const note={edge:'纸箱靠近画面边缘，保持相机不动，将箱子居中。',range:'当前距离超出视差范围，请停止后调整取景。',
+     pose:'取景信息不完整，请检查相机和标定。',plan:'缺少可信转向，请停止本组并重新开始。',
+     short:'窄面太薄，请多露出窄面。',long:'宽面太薄，请多露出宽面。'};
+   if(!s.prior.length)return note[reason]||'请让双眼都看清两个侧面。';
+   if(!['short','long','rotate'].includes(reason)||!isTurnTarget(s.target))return note[reason]||'等待测量依据';
+   const cue=s.target,move=turned(s.prior.at(-1),a),goal=cue.angle_deg*(cue.away==='right'?1:-1);
+   if(!Number.isFinite(move))return '转向不清楚，请保持同一个底面。';
+   const diff=goal-move;
+   if(Math.abs(diff)>cue.tolerance_deg)
+     return '把画面'+(diff>0?'右':'左')+'端再往远处转约 '+Math.round(Math.abs(diff))+'°，到位后松手。';
+   if(note[reason])return note[reason];
+   const mid=(cue.stop_deg[0]+cue.stop_deg[1])/2;
+   return '当前视角 '+a.angle.toFixed(1)+'°，请靠近 '+mid.toFixed(1)+'°。若挪动了箱子，请对准原底心。';
  }
  function turnStable(a,b){
-   return !!a&&!!b&&Math.abs(a.angle-b.angle)<=3&&
+   return !!a&&!!b&&Math.abs(turned(a,b))<=3&&Math.abs(a.angle-b.angle)<=3&&
      Math.hypot(...a.center.map((x,i)=>x-b.center[i]))<=Math.max(3,.009*a.len)&&
      a.dims.every((x,i)=>Math.abs(x/b.dims[i]-1)<.035);
  }
@@ -1509,9 +1589,10 @@
       Math.abs(a.angle+p.angle-90)>=15));
  }
  function turnStep(s,a,now){
-   if(!a||!turnFresh(a,s.prior)){
-     s.anchor=null;s.last=null;
-     return a?'rotate':'wait';
+   const help=turnArrival(s,a);
+   if(help){
+     s.anchor=null;s.last=null;s.count=0;
+     return help;
    }
    if(s.last){
      const delta=(a.id-s.last.id)>>>0;
@@ -1539,9 +1620,9 @@
  }
  function startTurns(){
    if(!canRotate()||busy||repeatState){write('等待双摄实时画面，确认没有正在进行的测量。');return}
-   turning={profile:cameraKey(shown.m),generation,prior:[],started:when(),waitUntil:0};
+   turning={profile:cameraKey(shown.m),generation,prior:[],started:when(),lastSeen:when(),waitUntil:0};
    refreshRepeat();
-   write('自动三视角 0 / 3 · 请让两眼看全纸箱，手离开后静置。再次点自动按钮可停止。');
+   write('自动三视角 0 / 3 · 两眼都需看清宽面和窄面。松手后静置，再点自动按钮可停止。');
  }
  function onTurnFrame(){
    const s=turning;
@@ -1554,20 +1635,19 @@
    const a=shown.spatialKind==='cuboid'?turnSample(m,shown.box):null;
    const state=turnStep(s,a,when());
    if(state==='wait'){
-     if(!a&&s.lastSeen&&when()-s.lastSeen>15000)
+     if(!a&&when()-s.lastSeen>15000)
        endTurns('超过 15 秒没有完整模型。本组结束，重新确认实物再测。');
      return;
    }
    s.lastSeen=when();
-   if(state==='rotate'){
-     const now=when(), reading=Math.round(a.angle);
-     if(s.message!=='rotate'||(now-s.cueAt>=300&&Math.abs(reading-s.cueAngle)>=2)){
-       const turn=repeatTurn(repeatState,true,a.angle);
-       write('已记 '+s.prior.length+' / 3。'+(turn||'请转出新的侧面比例，角度需与每次相差至少 15°。'));
-       s.cueAt=now;s.cueAngle=reading;
+   if(state!=='settle'&&state!=='take'){
+     const now=when(), note=turnHelp(s,a,state);
+     if(s.message!==state||now-s.cueAt>=250&&s.cueText!==note){
+       write('已记 '+s.prior.length+' / 3。'+note);
+       s.cueAt=now;s.cueText=note;
      }
    }else if(state==='settle'&&s.message!=='settle'){
-     write('视角已改变 · 保持纸箱和相机静止，正在检查连续新帧。');
+     write('取景到位 · 保持纸箱和相机静止，正在检查连续新帧。');
    }
    s.message=state;
    if(state==='take'){
@@ -1597,24 +1677,30 @@
         m.mode!=='measure'||m.outcome!=='solid'||m.evidence?.solver!=='v19_refine'||
         m.evidence?.used_reference!==false||m.evidence?.visibility!=='checked'||
         cameraKey(m)!==s.profile||!p)throw Error('未获得本次静置主解。确认没有加载空场，露出两面重试。');
-     if(!turnStable(a,p)||!turnFresh(p,s.prior)||shown.spatialKind!=='cuboid'||
-        !turnStable(p,turnSample(shown.m,shown.box)))throw Error('静置期间姿态有变，请等测量完成后再转动');
-     const headers={'X-Series':repeatState?.next||'guided','X-Observation':id,'X-Upright':'confirmed'};
+     const current=shown.spatialKind==='cuboid'?turnSample(shown.m,shown.box):null;
+     if(turnArrival(s,p)||turnArrival(s,current)||!turnStable(a,p)||!turnStable(p,current))
+       throw Error('静置期间取景已改变，当前角度未记录。请等测量完成后再转动');
+     const headers={'X-Series':repeatState?.next||'aimed','X-Observation':id,'X-Upright':'confirmed'};
      const receipt=(await request('/repeat',{method:'POST',headers})).m;
      if(!valid())throw Error('取景已改变');
      if(receipt.phase!=='recorded'){
-       const hint={different_shapes:'三边跨度过大，无法确认为同一只箱',repeat_bearing:'与已记录的朝向太相似'};
+       const hint={different_shapes:'三边跨度过大，无法确认为同一只箱',repeat_bearing:'与已记录的朝向太相似',
+          aim_turn:'精测转向与建议不符',aim_bearing:'箱底中心偏离，请对准原位置',
+          aim_outside:'两眼内都需给箱子四周留边',aim_two_walls:'请让宽窄两面都看得清',
+          aim_support:'两眼看清的区域不够，请调整角度',
+          aim_no_route:'当前角度无法安排剩余取景。请换个起始角度，或用手动静置复测'};
        throw Error(hint[receipt.reason]||why(receipt.reason));
      }
-     if(!receipt.guided||!receipt.repeat_only||receipt.accuracy_verified!==false||
+     if(receipt.feedback!==true||index<2&&!isTurnTarget(receipt.next_view)||
+        !receipt.guided||!receipt.repeat_only||receipt.accuracy_verified!==false||
         receipt.total!==index+1||receipt.frames?.[index]!==p.id||
         receipt.mm?.length!==index+1||Boolean(receipt.summary)!==(index===2)||
         Math.abs(receipt.bearings?.[index]-p.angle)>.01||
         !Number.isFinite(receipt.bearings?.[index])||index<2&&!receipt.next)
        throw Error('自动复测回执不匹配');
      repeatState={...receipt,saved:id};
-     s.prior.push(p);s.anchor=s.last=null;s.message='rotate';
-     s.cueAt=when();s.cueAngle=Math.round(p.angle);
+     s.prior.push(p);s.anchor=s.last=null;s.message='rotate';s.target=receipt.next_view;
+     s.cueAt=when();s.cueText=null;
      if(receipt.summary){
        turning=null;refreshRepeat();write('三视角完成 · 实时画面仍显示当前帧。');showRepeat(receipt);
      }else{
@@ -1673,6 +1759,9 @@
       !Number.isInteger(cue.separation_deg)||cue.separation_deg<15)return '';
    const side=cue.away==='left'?'左端':'右端';
    const turn='绕箱底中心，把画面'+side+'往远处转约 '+cue.angle_deg+'°';
+   if(memo.feedback&&isTurnTarget(cue)){
+     return '从上一次静置位置'+turn+'。跟随剩余角度提示，误差在 ±'+cue.tolerance_deg+'° 内且两面清楚时松手。';
+   }
    const band=cue.bearing_window_deg;
    if(memo.guided===true&&cue.support_checked===true&&Array.isArray(band)&&band.length===2&&
       band.every(Number.isInteger)&&band[0]>=0&&band[0]<band[1]&&band[1]<=90){
@@ -1712,7 +1801,7 @@
      if(!memo&&canRotate()){
        dialog('三视角自动建模',[
          '只转同一个箱子，保持同一底面。请勿换箱、离开或移动相机。外观相同的箱子无法仅靠画面区分。',
-         '开始后等纸箱静止，系统自动测量。看到“已记”再按提示转动。三次都使用全新 8 帧，3 分钟内完成。',
+         '先斜放，宽面窄面都看清。看到“已记”再转，按剩余角度微调后松手。三次各测全新 8 帧，限时 3 分钟。',
          '只在内存记录测量值，不保存照片。若要手动复测，可直接关闭本页后点“静置测量”。'],
          [['确认同一只箱，开始自动三视角',startTurns]]);
        return;

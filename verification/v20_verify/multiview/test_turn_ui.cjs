@@ -5,10 +5,10 @@ const fs=require('node:fs'),vm=require('node:vm'),path=require('node:path'),asse
 const code=fs.readFileSync(path.join(__dirname,'../../../software/host_pc/geometry_v11/studio/studio.js'),'utf8');
 const source=code.slice(code.indexOf(' // BEGIN guided-turn'),code.indexOf(' async function keepVisit'));
 assert.ok(source.includes('function recordTurn'));
-const records=JSON.parse(fs.readFileSync(0,'utf8'));
+const {legacy,turns:records,controls}=JSON.parse(fs.readFileSync(0,'utf8'));
 const noop=()=>{},dom={open:false,classList:{toggle:noop}};
 const canvas={style:{},setAttribute:noop,getContext:()=>new Proxy({},{get:()=>noop})};
-let posts=0, start=0, now=1, message='', result='', s, race=false;
+let posts=0, start=0, now=1, message='', result='', s, race=false, move=false;
 const frame=(r,id)=>{
  const m=structuredClone(r.m);
  m.origin='hardware';m.live=true;m.accuracy_verified=false;
@@ -31,11 +31,12 @@ const sx={
     if(url==='/state')return {m:{phase:'ready',request:r.m.request,has_report:true}};
     if(url.startsWith('/observation?')){
       if(race)s.generation++;
+      if(move)s.shown=frame(controls[2],9876);
       return {m:r.m,raw:true};
     }
     assert.equal(url,'/repeat');
     assert.equal(o.headers['X-Upright'],'confirmed');
-    assert.equal(o.headers['X-Series'],posts?records[posts-1].receipt.next:'guided');
+    assert.equal(o.headers['X-Series'],posts?records[posts-1].receipt.next:'aimed');
     assert.equal(o.headers['X-Observation'],r.m.request);
     posts++;
     return {m:r.receipt};
@@ -46,14 +47,14 @@ vm.runInContext(source,s);
 let id=1;
 async function feed(i,count,options={}){
  for(let k=0;k<count;k++){
-   s.shown=frame(records[i],options.repeated?id:id++);
+   s.shown=frame(options.control??records[i],options.repeated?id:id++);
    if(options.partial)s.shown.spatialKind=null;
    now+=26;s.onTurnFrame();
    if(s.busy)await new Promise(setImmediate);
  }
 }
 (async()=>{
- const memo={...records[0].receipt,wall_coverage:[{diagnostic_only:true,verified_depth:false,
+ const memo={...legacy[0].receipt,wall_coverage:[{diagnostic_only:true,verified_depth:false,
     sufficient:false,limited_face:'short',direction:'across',min_fraction:.1733,count_min:406}]};
  assert.equal(s.faceNote({...memo,guided:false}),'');
  assert.equal(s.faceNote({...memo,total:2}),'');
@@ -83,18 +84,40 @@ async function feed(i,count,options={}){
    assert.ok(!s.repeatTurn(bad,true,21).includes('建议停在'));
  }
  assert.ok(s.faceNote(memo,true).includes('不代表实际尺寸误差'));
+ const measured=r=>s.turnSample(r.m,r.m.box);
+ const [origin,next]=records.map(measured),[front,early,wrong,clipped]=controls.map(measured);
+ assert.equal(front.sight,'short');
+ assert.equal(clipped.sight,'edge');
+ assert.ok(s.turnFresh(early,[origin])&&early.sight==='');
+ assert.ok(Math.abs(wrong.angle-next.angle)<1e-8&&!s.turnStable(wrong,next));
+ assert.equal(s.turnArrival({prior:[origin],target:records[0].receipt.next_view},wrong),'rotate');
+ assert.equal(s.turnArrival({prior:[origin],target:null},next),'plan');
+ assert.ok(s.repeatTurn(records[0].receipt,true).includes('±2°'));
  s.startTurns();
  await feed(0,18,{partial:true});
  await feed(0,18,{repeated:true});
+ await feed(0,22,{control:controls[0]});
+ await feed(0,22,{control:controls[3]});
+ assert.equal(start,0);
  assert.equal(posts,0);
  await feed(0,18); assert.equal(posts,1,message);
  await feed(0,30); assert.equal(posts,1);
+ await feed(1,22,{control:controls[1]});
+ await feed(1,22,{control:controls[2]});
+ assert.equal(start,1,'new bearing but insufficient turn or opposite direction');
+ assert.equal(posts,1);
  await feed(1,22); assert.equal(posts,2,message);
  await feed(0,30); assert.equal(posts,2);
  await feed(2,22); assert.equal(posts,3,message);
  assert.equal(start,3);
  assert.ok(result.includes('跨度通过'),result);
  assert.equal(s.repeatState.total,3);
+ s.dropRepeat();s.startTurns();move=true;posts=0;
+ await feed(0,18);
+ assert.equal(posts,0);
+ assert.equal(s.repeatState,null);
+ assert.ok(message.includes('取景已改变'),message);
+ move=false;
  s.dropRepeat();s.startTurns();race=true;posts=0;
  await feed(0,18);
  assert.equal(posts,0);

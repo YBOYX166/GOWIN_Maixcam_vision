@@ -138,8 +138,9 @@ class Arc:
         delta = abs(a-b)
         return np.minimum(delta, abs(a+b-90.)) if self.nearly else delta
 
-    def options(self, starts, *, first=False, support=True):
+    def options(self, starts, *, first=False, support=True, radius=R):
         """Test each possible endpoint once, then slide the error window."""
+        need(type(radius) is int and 0 < radius <= R, "invalid_turn_tolerance")
         starts = np.asarray(starts, dtype=int)
         move = np.arange(-q.LIMIT, q.LIMIT+1)[None,:]
         origin = starts[:,None]
@@ -165,25 +166,26 @@ class Arc:
         def worst(a):
             # Sliding windows share storage. Select columns only *after*
             # reduction to avoid an nStart x nCommand x nError allocation.
-            windows = np.lib.stride_tricks.sliding_window_view(a,len(HAND),axis=1)
-            return windows.min(2)[:,DELTA+q.LIMIT-R]
+            windows = np.lib.stride_tricks.sliding_window_view(a,2*radius+1,axis=1)
+            return windows.min(2)[:,DELTA+q.LIMIT-radius]
 
         gap, width = worst(sep), worst(width)
         allowed = (gap>=mv.MIN_SEPARATION+1.e-7) & (width>=q.MIN_SPAN+1.e-7)
         return np.where(allowed,width,0.),gap
 
-    def routes(self, *, support=True):
-        aperture, sep = self.options([ZERO], first=True, support=support)
+    def routes(self, *, support=True, radius=R):
+        aperture, sep = self.options([ZERO], first=True, support=support, radius=radius)
+        hand = np.arange(-radius, radius+1)
         width = aperture[0]
-        third = np.zeros((len(COMMANDS), len(HAND)))
+        third = np.zeros((len(COMMANDS), len(hand)))
         active = np.flatnonzero(width)
         if self.count == 1 and len(active):
             # For every second pose within tolerance, there must exist a
             # relative command passing ALL of its own hand-error samples.
             # Replanning may choose a different command for each measured pose.
-            angle = ZERO+DELTA[active,None]+HAND
+            angle = ZERO+DELTA[active,None]+hand
             unique, index = np.unique(angle.ravel(), return_inverse=True)
-            future = self.options(unique, support=support)[0].max(1)
+            future = self.options(unique, support=support, radius=radius)[0].max(1)
             third[active] = future[index].reshape(angle.shape)
         return width, sep[0], third
 
