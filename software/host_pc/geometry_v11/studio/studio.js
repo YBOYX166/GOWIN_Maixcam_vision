@@ -1638,6 +1638,26 @@
    return snapshot&&m?.origin==='inspection'&&m.mode==='measure'&&m.outcome==='solid'&&
           m.evidence?.route==='review'&&m.evidence?.visibility==='checked'&&m.box&&!trialView;
  }
+ function faceNote(memo,all=false){
+   const rows=memo?.wall_coverage;
+   if(memo?.guided!==true||!Array.isArray(rows)||rows.length!==memo.total||
+      ![1,2,3].includes(memo.total))return '';
+   const notes=[];
+   for(const [i,r] of rows.entries()){
+     if(!all&&i+1!==memo.total)continue;
+     if(r?.diagnostic_only!==true||r.verified_depth!==false||r.sufficient!==false||
+        !['short','long'].includes(r.limited_face)||!['across','height'].includes(r.direction)||
+        !Number.isFinite(r.min_fraction)||r.min_fraction<0||r.min_fraction>1||
+        !Number.isInteger(r.count_min)||r.count_min<0)continue;
+     const side=r.limited_face==='short'?'窄面':'宽面';
+     const axis=r.direction==='across'?'横向':'纵向';
+     const why=r.count_min<4?'双眼共同可用的位置太少':
+       side+axis+'可覆盖约 '+(100*r.min_fraction).toFixed(1)+'%';
+     notes.push('第 '+(i+1)+' 次'+why);
+   }
+   if(!notes.length)return '';
+   return '取景估计 · '+notes.join('，')+'。'+(all?'下组让两个侧面都露得更充分。覆盖率不代表实际尺寸误差。':'');
+ }
  function repeatTurn(memo,brief=false){
    const cue=memo?.next_view;
    if(!cue||!cue.simulated||cue.accuracy_verified!==false||![1,2].includes(memo.total)||
@@ -1647,7 +1667,7 @@
       !Number.isInteger(cue.separation_deg)||cue.separation_deg<15)return '';
    const side=cue.away==='left'?'左端':'右端';
    const turn='绕箱底中心，把画面'+side+'往远处转约 '+cue.angle_deg+'°';
-   if(brief)return turn+'，松手后静置测量。';
+   if(brief)return faceNote(memo)+turn+'，松手后静置测量。';
    return '从已记的第 '+memo.total+' 次姿态出发，'+turn+'。若已经转过，请勿重复转动。预计两眼都能看见两个立面，较窄处约 '+cue.min_face_px+' 像素以上。仅为几何建议，仍须核对遮挡和真实视差。';
  }
  function guideRepeat(){
@@ -1733,6 +1753,8 @@
    const volumeSpan='三次分别计算的体积范围为 '+fmt(Math.min(...volumes),3)+'～'+fmt(Math.max(...volumes),3)+' L。';
    const check=summary.ok&&summary.projection;
    const advice=[];
+   const coverage=faceNote(memo,true);
+   if(coverage)advice.push(coverage);
    if(check){
      const n=check.visit;
      if(check.compatible)advice.push('三次姿态下，两眼角点最大移动 '+fmt(Math.max(...check.movement_px),2)+' px。');

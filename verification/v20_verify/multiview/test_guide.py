@@ -36,6 +36,11 @@ class Guided(unittest.TestCase):
             state, info = add(state, n, angle, swapped=n==2)
             self.assertEqual(info["total"], n)
             self.assertTrue(info["guided"])
+            self.assertEqual(len(info["wall_coverage"]), n)
+            for diagnostic in info["wall_coverage"]:
+                self.assertTrue(diagnostic["diagnostic_only"])
+                self.assertFalse(diagnostic["verified_depth"])
+                self.assertTrue(0. <= diagnostic["min_fraction"] <= 1.)
             self.assertNotIn("corners", json.dumps(info,allow_nan=False))
             self.assertFalse(info["accuracy_verified"])
             if n<3:

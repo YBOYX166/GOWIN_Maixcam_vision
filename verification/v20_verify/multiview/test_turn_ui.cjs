@@ -53,6 +53,17 @@ async function feed(i,count,options={}){
  }
 }
 (async()=>{
+ const memo={...records[0].receipt,wall_coverage:[{diagnostic_only:true,verified_depth:false,
+    sufficient:false,limited_face:'short',direction:'across',min_fraction:.1733,count_min:406}]};
+ assert.equal(s.faceNote({...memo,guided:false}),'');
+ assert.equal(s.faceNote({...memo,total:2}),'');
+ assert.equal(s.faceNote({...memo,wall_coverage:[{...memo.wall_coverage[0],verified_depth:true}]}),'');
+ assert.equal(s.faceNote({...memo,wall_coverage:[{...memo.wall_coverage[0],min_fraction:NaN}]}),'');
+ assert.equal(s.faceNote({...memo,wall_coverage:[{...memo.wall_coverage[0],sufficient:true}]}),'');
+ assert.ok(s.faceNote(memo).includes('窄面横向可覆盖约 17.3%'));
+ assert.ok(s.repeatTurn(memo,true).includes('绕箱底中心'));
+ assert.ok(s.repeatTurn(memo,true).includes('取景估计'));
+ assert.ok(s.faceNote(memo,true).includes('不代表实际尺寸误差'));
  s.startTurns();
  await feed(0,18,{partial:true});
  await feed(0,18,{repeated:true});

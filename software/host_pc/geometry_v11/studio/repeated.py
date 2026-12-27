@@ -95,6 +95,13 @@ class Series:
                 receipt["summary"]=multiview.summarize(items,[v.corners for v in visits],report["cam"])
             else:
                 receipt["next_view"]=multiview.plan(visit.corners,report["cam"],items)
+            # Bounded post-measurement calculation, never on the live receiver.
+            # The existing novelty, projection and depth decisions stand.
+            from ..v20 import vantage
+            try:
+                receipt["wall_coverage"]=[vantage.report(v.corners,report["cam"]) for v in visits]
+            except (ValueError, ArithmeticError):
+                receipt["wall_coverage"]=[]
         elif last:
             summary=replicate.compare([v.shape for v in visits])
             if summary["ok"] and all(v.corners for v in visits):
