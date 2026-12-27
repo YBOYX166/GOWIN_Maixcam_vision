@@ -280,9 +280,19 @@ def mr_count():
     return mr.COUNT
 
 
-def test(data, receipt, output_name, fit=None):
+def test(data, receipt, output_name, fit=None, packed=False):
     b.cv2.setNumThreads(1)
     free = b.memory()
+    screen_type = StatusScreen
+    if packed:
+        from geometry_v11.v20.compact_view import CompactView
+        from importlib.metadata import version
+        import lz4.block
+
+        class PackedScreen(CompactView, StatusScreen):
+            pass
+
+        screen_type = PackedScreen
     s = Sequence(data, receipt)
     require(not (s.scan["shard"] is None and fit is None), "provide_sealed_fit")
     target = output(output_name, create=True)
@@ -290,7 +300,10 @@ def test(data, receipt, output_name, fit=None):
     for f in (HERE / "latch.hpp", HERE.parent/"viewer"/"trial.cjs",
               b.BASE / "viewer"/"scan.html"):
         before[f.relative_to(b.ROOT).as_posix()] = digest(f)
-    with StatusScreen(synthetic=True, audit=True) as screen, bench.browser(screen) as read:
+    if packed:
+        decoder = b.BASE / "compact_view/unpack.js"
+        before[decoder.relative_to(b.ROOT).as_posix()] = digest(decoder)
+    with screen_type(synthetic=True, audit=True) as screen, bench.browser(screen) as read:
         result, trace, f = bench.run(
             s, screen, "extent", session_factory=partial(Session, authorize=s.authorize),
             decoder_factory=partial(LimitedDuplex, count=len(s.starts))
@@ -298,6 +311,11 @@ def test(data, receipt, output_name, fit=None):
         page = json.loads(read("sample"))
         trace["labels"] = json.loads(read("draw_labels"))
     assess(s, result, trace, f, screen, page, fit, before)
+    if packed:
+        counts = dict(screen.payload_stats)
+        require(counts["frames"] == screen.events["sent"] and
+                counts["wire_bytes"] <= counts["raw_bytes"], "payload_accounting")
+        result["compact_view"] = dict(counts, lz4_version=version("lz4"))
     result.update(
         versions=before,
         transport_library=digest(s.library),
@@ -327,4 +345,5 @@ if __name__ == "__main__":
     for k in ("data", "receipt", "output_name"):
         p.add_argument(k)
     p.add_argument("--fit", nargs=2, metavar=("NAME", "SHA"))
+    p.add_argument("--packed", action="store_true", help="opt-in lossless loopback display only")
     test(**vars(p.parse_args()))
