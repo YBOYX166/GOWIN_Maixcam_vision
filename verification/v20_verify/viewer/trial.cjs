@@ -35,6 +35,11 @@ async function test() {
     for (;;) {
       const cmd=await line();
       if(cmd==="sample")await sample();
+      else if(cmd==="draw_labels"){
+        const v=await page.evaluate(()=>globalThis.__pg200DrawLabels);
+        assert(Array.isArray(v) && v.length<=2500);
+        console.log(JSON.stringify(v));
+      }
       else if(cmd==="toggle"){await page.locator("#mode").click();console.log("changed");}
       else if(cmd==="stop")break;
       else throw Error("unrecognized");

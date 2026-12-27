@@ -18,7 +18,8 @@ from geometry_v11.v20.multi_chain import Angles
 import numpy as np
 
 
-def run(s, screen, method, *, hardware_timer=False):
+def run(s, screen, method, *, hardware_timer=False, session_factory=Angles,
+        decoder_factory=driver.ExpressDuplex):
     lib = b.ingress.library()
     rx, tx = b.sockets()
     frames = []
@@ -26,9 +27,9 @@ def run(s, screen, method, *, hardware_timer=False):
     display = None
     with rx, tx, ThreadPoolExecutor(1) as pool:
         peer = replace(s.profile, peer=tx.getsockname())
-        decoder = driver.ExpressDuplex(peer, s.grid, s.grid_sha, 3)
+        decoder = decoder_factory(peer, s.grid, s.grid_sha, 3)
         buf = b.fast.Buffer()
-        engine = Angles(
+        engine = session_factory(
             peer,
             s.camera,
             source=s.origin,
@@ -142,6 +143,8 @@ def run(s, screen, method, *, hardware_timer=False):
         spans=[{k: getattr(v, k) for k in b.TIME_NAMES} for v in s.spans],
         ohx1_unlock=decoder.ends,
     )
+    if hasattr(engine, "append_evidence"):
+        engine.append_evidence(out, trace)
     deadline = clock() + 1.0
     while (not screen.records or screen.records[-1]["seq"] != display.seq) and clock() < deadline:
         sleep(0.005)

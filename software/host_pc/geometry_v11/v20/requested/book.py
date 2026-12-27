@@ -1,0 +1,147 @@
+"""One fixed-camera capture session. No imagery reaches the status path."""
+
+from dataclasses import replace
+from copy import deepcopy
+from threading import Lock
+from time import perf_counter
+from .. import trackproof as tp, constrained, hd_probe, hd
+from ..auto_pose.timeline import Request
+from ...panels import need
+
+
+class CaptureBook:
+    """Same admission checks as trackproof, with a different estimator.
+
+    Only eight verified pictures inform each visit, including a partial
+    initialization if permitted by constrained. The per-visit Q6 verdict
+    never flows back into preparation or fit. No late rescue of a failed
+    exposure. Declared identity and support are hypotheses for simulation.
+    """
+
+    def __init__(self, profile, camera, *, source, grid_sha):
+        self.cam = hd_probe.camera(camera, require_hd=True)
+        self.profile = profile
+        self.header = tp._header(profile, self.cam, grid_sha, source)
+        self.serial = Lock()
+        self.guard = Lock()
+        self.abort = None
+        self.visits = []
+        self.outcome = None
+        self.windows = []
+
+    def lock_window(self, request, seq):
+        """Latch exactly once at the last live check, long before OHX1 release.
+
+        Keep an invalid generation for transport ordering, never as a pose.
+        A later withdrawal after this cutoff revokes the live overlay only.
+        """
+        with self.guard:
+            need(not self.abort and type(request) is Request
+                 and request.generation == len(self.windows)+1 <= 3
+                 and seq == request.first + 10, "wrong_window")
+            self.windows.append((request.first, request.record(seq)["stationary"]))
+
+    def cut(self, why):
+        with self.guard:
+            self.abort = self.abort or str(why)[:96] or "cut"
+            self.visits.clear()
+            self.outcome = None
+            self.windows.clear()
+
+    def add(self, burst, marks, tail, *, record, native_crc, live_crc):
+        with self.serial:
+            with self.guard:
+                need(not self.abort, "cut")
+                previous = tuple(row[0] for row in self.visits)
+            begin = perf_counter()
+            try:
+                need(len(previous) < 3, "too_many")
+                visit = tp.bind(
+                    self.profile, tuple(burst), tuple(marks), tuple(tail), deepcopy(record), previous
+                )
+                verified = tp._reference(visit, native_crc, live_crc, True)
+                stamp = tp._visit(self.header, visit, "constrained", verified)
+                with self.guard:
+                    idx = len(previous)
+                    need(not self.abort and visit.generation == idx + 1
+                         and idx < len(self.windows)
+                         and self.windows[idx][0] == visit.stamps[0].seq, "unverified_window")
+                    stationary = self.windows[idx][1]
+                    if not stationary:
+                        self.visits.append((replace(visit, images=()), None, (), stamp))
+                        return dict(tp._failed("moving_stop"), stop=visit.generation,
+                                    evidence=stamp, fit_ms=0.,
+                                    admission_ms=1000.*(perf_counter()-begin))
+                admitted = perf_counter()
+                prepared = constrained.prepare(visit.images[:8], self.cam)
+                final = visit.images[8:]
+                independent = constrained._one(prepared.initial, self.cam, list(final))
+                visible = prepared.ordinary and independent["strict"]
+                reason = independent["reason"] if prepared.ordinary else prepared.reason
+                # Prior checks need stamps, eye hashes and times, not the raw burst.
+                entry = (replace(visit, images=()), prepared, final, stamp)
+                response = dict(
+                    tp._FLAGS,
+                    stop=visit.generation,
+                    evidence=stamp,
+                    eligible=bool(visible),
+                    model=prepared.initial if visible else None,
+                    reason=reason,
+                    window=independent.get("original"),
+                    admission_ms=(admitted - begin) * 1000.0,
+                    fit_ms=(perf_counter() - admitted) * 1000.0,
+                )
+            except tp._REJECT as e:
+                self.cut(e)
+                raise ValueError(str(e)) from e
+            with self.guard:
+                need(not self.abort, "cancelled")
+                self.visits.append(entry)
+            return deepcopy(response)
+
+    def solve(self, mode, *, confirmed=False, same_support=False):
+        with self.serial:
+            with self.guard:
+                need(
+                    not self.abort
+                    and mode == "extent"
+                    and confirmed is True
+                    and same_support is True,
+                    "explicit_diagnostic_required",
+                )
+                need(len(self.visits) == 3, "three_stops")
+                if self.outcome is not None:
+                    return deepcopy(self.outcome)
+                visits = list(self.visits)
+                if any(e[1] is None for e in visits):
+                    return tp._refusal("moving_stop")
+            begin = perf_counter()
+            try:
+                plan = constrained.freeze([e[1] for e in visits], confirmed=True, same_support=True)
+                sealed = perf_counter()
+                held = [[(f["disp_q"], f["conf"]) for f in e[2]] for e in visits]
+                result = constrained.review(plan, held, independent=True)
+                proof = dict(
+                    self.header,
+                    visit_sha=[e[3]["visit_sha"] for e in visits],
+                    plan=plan.digest,
+                    solver="constrained",
+                    hypothesis_only=True,
+                )
+                result.update(
+                    evidence=dict(proof, series_sha=tp.digest(proof)),
+                    current=False,
+                    eligible=bool(result["accepted"]),
+                    eligibility_reason=result["reason"],
+                    prepare_joint_ms=1000.0 * (sealed - begin),
+                    check_joint_ms=1000.0 * (perf_counter() - sealed),
+                    solve_ms=1000.0 * (perf_counter() - begin),
+                )
+                result = hd._plain(result)
+            except tp._REJECT as e:
+                self.cut(e)
+                raise ValueError(str(e)) from e
+            with self.guard:
+                need(not self.abort, "cancelled")
+                self.outcome = result
+            return deepcopy(result)
