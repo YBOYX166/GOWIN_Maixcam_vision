@@ -1,0 +1,41 @@
+{
+  "kind": "V20_TRACKPROOF-memory-only-v1",
+  "reported": "Summary transcribed from the final local unittest and smoke outputs. SHA-256 below covers the four bridge and verification sources, not a build of upstream DLLs.",
+  "hardware": false,
+  "network_io": false,
+  "camera": false,
+  "blind": false,
+  "accuracy_measured": false,
+  "throughput_measured": false,
+  "physical_authority": false,
+  "file_sha256": {
+    "software/host_pc/geometry_v11/v20/trackproof/__init__.py": "495ef2da5617768b8dea2d236b478931e448e8ac397fc384bfd42916e4b2a51a",
+    "software/host_pc/geometry_v11/v20/trackproof/contract.py": "c236c3947ebdd407cb723b1765d4a0437007a69c6aee2a67d668cc0393eaf98b",
+    "verification/v20_verify/trackproof/test_trackproof.py": "e856aeb3029e3b9808c7fb884db16a2348b7580deccdfe432bf273f66594c2aa",
+    "verification/v20_verify/trackproof/express_smoke.py": "4ec727677772fc080d82d4ac05528c791d999a3c031e0a3fdd6df3b9484e4af1"
+  },
+  "unit": {
+    "entry": "test_trackproof.py",
+    "count": 10,
+    "failures": 0,
+    "errors": 0,
+    "stdout_summary": "Ran 10 tests in 3.187s\n\nOK"
+  },
+  "in_memory": {
+    "entry": "express_smoke.py",
+    "source": "artificial dark empty fixture, identity warp, accelerated in-memory delivery",
+    "native_reconstructed": 8,
+    "native_sha256_equal_to_sender": 8,
+    "source_crc_native_equal": 8,
+    "source_crc_live_equal": 11,
+    "holdout_live": 3,
+    "holdout_raw": 0,
+    "holdout_fields": [
+      "disp_q",
+      "conf"
+    ],
+    "inverted_history_order": true,
+    "erased_history_data_packets": 8,
+    "stdout": "PASS 8 native 3 live {'live': 8, 'matched': 8, 'complete': 1} {'recovered': 8} empty refused {'upright': 'no_support', 'extent': 'no_support'}"
+  }
+}
