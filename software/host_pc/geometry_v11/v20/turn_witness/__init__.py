@@ -25,6 +25,9 @@ ERRORS=(ValueError,TypeError,OverflowError,KeyError,IndexError,AttributeError,
         FloatingPointError,np.linalg.LinAlgError,cv2.error)
 HISTORY=2048
 TOKEN=Struct(">II")
+# Replication of a 4-bit LIVE sample yields exactly 0, 17, ..., 255.
+_INVALID_LUMA=np.arange(256,dtype=np.uint8)%17
+_INVALID_LUMA.flags.writeable=False
 
 
 def _reason(error):
@@ -39,13 +42,18 @@ def _decode(preview,q,conf,low4):
     for image,dtype in ((preview,"u1"),(q,"<u2"),(conf,"u1")):
         need(isinstance(image,np.ndarray) and image.dtype==dtype
              and image.shape==(scene.H,scene.W),"wrong_native_raster")
+    # One scratch plane per call. Do not change the shared, read-only LIVE
+    # arrays or retain the scratch with the trajectory. Check every pixel.
+    scratch=np.empty(preview.shape,np.uint8)
     if low4:
         need(preview.max()<=15,"not_packed_luma")
         preview=preview*17
     else:
-        need(np.array_equal(preview>>4,preview&15),"not_live_luma")
-    need(not np.any(conf & (255^wire.CONF_LIVE)),"not_live_flags")
-    need(not np.any((q>=6144)&(q!=65535)), "illegal_disparity")
+        need(not cv2.countNonZero(cv2.LUT(preview,_INVALID_LUMA,scratch)),"not_live_luma")
+    need(not cv2.countNonZero(cv2.bitwise_and(conf,255^wire.CONF_LIVE,scratch)),
+         "not_live_flags")
+    # inRange includes both bounds. Zero and the 0xffff sentinel stay legal.
+    need(not cv2.countNonZero(cv2.inRange(q,6144,65534,scratch)),"illegal_disparity")
     return preview
 
 
