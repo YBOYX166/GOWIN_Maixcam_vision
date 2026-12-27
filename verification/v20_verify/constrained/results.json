@@ -1,0 +1,367 @@
+{
+  "independent_objects": false,
+  "raw_input": "synthetic_development",
+  "physical": false,
+  "blind": false,
+  "source": "2477b134f6bdeb3565171852e7855e9a6d65ed6e8c7fac6f663ee23665a45bd7",
+  "assessment": "6378ad0d2f7887b1cbede11c2209c95f4310f4d262f77049498aab0eea27eef2",
+  "key": [
+    "L",
+    "W",
+    "H",
+    "V",
+    "range"
+  ],
+  "peak_linked_pct": [
+    0.351313816359744,
+    0.9304690352571088,
+    0.8329276005458963,
+    1.5946971901697915,
+    0.06767696480542984
+  ],
+  "rows": [
+    {
+      "case_id": "material_mid_0",
+      "same": true,
+      "limit_pct": 2,
+      "identity": "unobserved_scale",
+      "vetoes": [
+        "unobserved_scale"
+      ],
+      "false_empty": false,
+      "wrong_merge": false,
+      "accepted": false,
+      "fit_ms": 1104.25,
+      "legacy": true,
+      "initial": {
+        "worst": [
+          0.6107362351672863,
+          4.774926938355928,
+          0.639087964830054,
+          4.298957942000725,
+          0.26092237701240695
+        ],
+        "five": false,
+        "live": true
+      },
+      "shape": {
+        "worst": [
+          0.13800617475484556,
+          1.2759171996432395,
+          0.48150626151753917,
+          1.886869140391223,
+          0.05765672126010202
+        ],
+        "five": true,
+        "live": true,
+        "transfer": null,
+        "stability": "ok"
+      },
+      "linked": {
+        "worst": [
+          0.26299469718181756,
+          0.7187998821995389,
+          0.5114939594419221,
+          1.4863859825923975,
+          0.03102070573529625
+        ],
+        "five": true,
+        "live": true,
+        "transfer": "ok",
+        "stability": "ok"
+      }
+    },
+    {
+      "case_id": "material_mid_1",
+      "same": true,
+      "limit_pct": 2,
+      "identity": "insufficient_borders",
+      "vetoes": [
+        "independent_veto",
+        "live_veto",
+        "insufficient_borders"
+      ],
+      "false_empty": false,
+      "wrong_merge": false,
+      "accepted": false,
+      "fit_ms": 1172.99,
+      "legacy": false,
+      "initial": {
+        "worst": [
+          0.2361706313150802,
+          4.3317528294258505,
+          0.6543840241945764,
+          3.6906977461966473,
+          0.20054248043114287
+        ],
+        "five": false,
+        "live": false
+      },
+      "shape": {
+        "worst": [
+          0.30400244511119556,
+          0.2610543420582645,
+          0.8856353462417754,
+          1.4449012076995116,
+          0.04980378965057097
+        ],
+        "five": true,
+        "live": false,
+        "transfer": null,
+        "stability": "ok"
+      },
+      "linked": {
+        "worst": [
+          0.20147083559370893,
+          0.5208758306697203,
+          0.8329276005458963,
+          1.5482169700155368,
+          0.02028685966819488
+        ],
+        "five": true,
+        "live": false,
+        "transfer": "ok",
+        "stability": "ok"
+      }
+    },
+    {
+      "case_id": "material_mid_2",
+      "same": false,
+      "limit_pct": 2,
+      "identity": "metric_disagreement",
+      "vetoes": [
+        "independent_veto",
+        "projection_disagrees",
+        "metric_disagreement"
+      ],
+      "false_empty": false,
+      "wrong_merge": false,
+      "accepted": false,
+      "fit_ms": 1334.93,
+      "legacy": false,
+      "initial": {
+        "worst": [
+          0.8343597918010204,
+          1.7093733269452072,
+          0.47095840831656854,
+          1.7507274614771418,
+          0.17028218531593975
+        ],
+        "five": true,
+        "live": false
+      },
+      "shape": {
+        "transfer": null,
+        "proposed": true,
+        "numeric_score": "withheld_on_swap",
+        "stability": "projection_disagrees"
+      },
+      "linked": {
+        "transfer": "ok",
+        "proposed": true,
+        "numeric_score": "withheld_on_swap",
+        "stability": "projection_disagrees"
+      }
+    },
+    {
+      "case_id": "material_ready_0",
+      "same": true,
+      "limit_pct": 3,
+      "identity": "insufficient_borders",
+      "vetoes": [
+        "independent_veto",
+        "live_veto",
+        "insufficient_borders"
+      ],
+      "false_empty": false,
+      "wrong_merge": false,
+      "accepted": false,
+      "fit_ms": 1087.84,
+      "legacy": false,
+      "initial": {
+        "worst": [
+          3.636388386743483,
+          2.6626986909089156,
+          0.35741594190825676,
+          5.8670129393884825,
+          0.33311514463968406
+        ],
+        "five": false,
+        "live": false
+      },
+      "shape": {
+        "worst": [
+          0.13981941242788842,
+          1.0335001357860918,
+          0.6011338884351458,
+          1.765963867995879,
+          0.05826329358711302
+        ],
+        "five": true,
+        "live": false,
+        "transfer": null,
+        "stability": "ok"
+      },
+      "linked": {
+        "worst": [
+          0.12746246458623656,
+          0.5495459325552399,
+          0.6064362322069528,
+          1.2786427882157003,
+          0.022505837324049427
+        ],
+        "five": true,
+        "live": false,
+        "transfer": "ok",
+        "stability": "ok"
+      }
+    },
+    {
+      "case_id": "material_ready_1",
+      "same": false,
+      "limit_pct": 3,
+      "identity": "insufficient_borders",
+      "vetoes": [
+        "independent_veto",
+        "projection_disagrees",
+        "live_veto",
+        "insufficient_borders"
+      ],
+      "false_empty": false,
+      "wrong_merge": false,
+      "accepted": false,
+      "fit_ms": 1478.28,
+      "legacy": false,
+      "initial": {
+        "worst": [
+          2.213532959857567,
+          3.6921853638601343,
+          0.410362977502543,
+          4.352170270555655,
+          0.5304262296777384
+        ],
+        "five": false,
+        "live": false
+      },
+      "shape": {
+        "transfer": null,
+        "proposed": true,
+        "numeric_score": "withheld_on_swap",
+        "stability": "projection_disagrees"
+      },
+      "linked": {
+        "transfer": "ok",
+        "proposed": true,
+        "numeric_score": "withheld_on_swap",
+        "stability": "projection_disagrees"
+      }
+    },
+    {
+      "case_id": "material_ready_2",
+      "same": true,
+      "limit_pct": 3,
+      "identity": "insufficient_borders",
+      "vetoes": [
+        "independent_veto",
+        "live_veto",
+        "insufficient_borders"
+      ],
+      "false_empty": false,
+      "wrong_merge": false,
+      "accepted": false,
+      "fit_ms": 1210.47,
+      "legacy": false,
+      "initial": {
+        "worst": [
+          2.313166638948616,
+          2.843161534645644,
+          0.4395483974493297,
+          3.5579155249211625,
+          0.46035258409066193
+        ],
+        "five": false,
+        "live": false
+      },
+      "shape": {
+        "worst": [
+          0.13139789736877905,
+          1.4046478787681727,
+          0.5239707825669071,
+          2.0501321206642054,
+          0.12551448561678447
+        ],
+        "five": true,
+        "live": false,
+        "transfer": null,
+        "stability": "ok"
+      },
+      "linked": {
+        "worst": [
+          0.12691607510589842,
+          0.9304690352571088,
+          0.5366048549646174,
+          1.5871414075561807,
+          0.06767696480542984
+        ],
+        "five": true,
+        "live": false,
+        "transfer": "ok",
+        "stability": "ok"
+      }
+    },
+    {
+      "case_id": "shift_walk_0",
+      "same": true,
+      "limit_pct": 2,
+      "identity": "insufficient_borders",
+      "vetoes": [
+        "independent_veto",
+        "projection_disagrees",
+        "live_veto",
+        "insufficient_borders"
+      ],
+      "false_empty": false,
+      "wrong_merge": false,
+      "accepted": false,
+      "fit_ms": 1138.01,
+      "legacy": false,
+      "initial": {
+        "worst": [
+          4.287849261922871,
+          3.81817657648047,
+          0.9067640359597062,
+          4.623423937285686,
+          0.4996707711318993
+        ],
+        "five": false,
+        "live": false
+      },
+      "shape": {
+        "worst": [
+          0.24032760307893808,
+          1.7863481379116863,
+          0.6237177108597391,
+          2.6334864053977225,
+          0.16240340509967588
+        ],
+        "five": false,
+        "live": false,
+        "transfer": null,
+        "stability": "ok"
+      },
+      "linked": {
+        "worst": [
+          0.351313816359744,
+          0.7392053769222029,
+          0.5123488850916402,
+          1.5946971901697915,
+          0.05246475821002461
+        ],
+        "five": true,
+        "live": false,
+        "transfer": "ok",
+        "stability": "projection_disagrees"
+      }
+    }
+  ]
+}
