@@ -48,3 +48,32 @@ python -B -X utf8 "$p/compare.py" 02 (Read-Host 'SCORE hgt') (Read-Host 'SCORE r
 | ray 预测 | `0e41baa2c1cae0c31bd918f19422f588fdcc22b0aa28a293537cd0cee872c0b9` |
 | hgt 评分 | `36355e792ad03b55d31e6540e37d03be5e3796523f9f2ac37533fca89ff9f686` |
 | ray 评分 | `192102a5d3b96141e16c42d1f71bd5ee0f36e03393dd437033e61095a3e18f1d` |
+
+## 边界移动后重建支撑的结果
+
+按上一轮发现的问题，追加两个相互隔离的[实验分支](../software/host_pc/geometry_v11/v20/edge_fit/__init__.py)。rebin 在采纳外棱位置后重新分配 48 列、拟合双墙和顶沿，并检查移动棱在两眼里的新位置。local 用同一个观测起点，保持支撑面固定，拟合高、两侧跨度、两个切平面位置和转角 6 个量。后者只在已有原生面片和线段时运行。失败要撤销资格，记录中的初始候选仍保留。没有放开中心距、体积或可见面门槛。
+
+| 方法 | 单次五项合格 | 长 % | 宽 % | 高 % | 体积 % | 中心距 % | 宽度误差最大 % |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| rebin 单次候选 | 8/15 | 1.0038 | 1.8839 | 0.3562 | 2.3497 | 0.1802 | 7.1872 |
+| local 单次候选 | 8/15 | 0.8227 | 2.8688 | 0.2107 | 2.8840 | 0.1818 | 11.2964 |
+| rebin 联合候选 | 15/15 | 0.1978 | 0.6974 | 0.5809 | 1.4696 | 0.0312 | 0.8690 |
+| local 联合候选 | 15/15 | 0.1982 | 0.6975 | 0.5811 | 1.4702 | 0.0314 | 0.8693 |
+
+联合的三边共享，分别为 5/5 组数值过线、1/5 联合 LIVE 通过、0/5 正式放行。两种实现都没有空场初模或错误合并。独立求单幅的高度误差变小不能抵偿宽度最差误差加倍。停止推进 local。保留 rebin 作原理检查和采集时序压测，工作站继续用原主解。后续需要检查机位能否同时见到顶面和窄面以及各面的原生证据，避免用更多自由度补遮挡。
+
+[四项几何测试](../verification/v20_verify/edge_fit/test_support.py)覆盖两侧支撑消失、单眼和越界、二次拟合、底角落地。[同源评测](../verification/v20_verify/edge_fit/trial.py)共用只读观测，分别联合求解，不再运行缺角消融。先封存两个预测，再按相同规则复核全部后续原生帧，最后计分。进程峰值 163.58 和 138.05 MiB。
+
+```powershell
+$p = 'verification/v20_verify/edge_fit'
+python -B -X utf8 "$p/test_support.py" -v
+python -B -X utf8 "$p/trial.py" 02
+python -B -X utf8 "$p/trial.py" 02 --score (Read-Host 'SEALED rebin') (Read-Host 'SEALED local')
+```
+
+| 本次运行 01 | SHA-256 |
+|---|---|
+| rebin 预测 | `c1129137b54032810968a269cbdf675a03fcd276911c00e757a0a45d8b537e2d` |
+| local 预测 | `a84750b9f40bf49f6e1da50663b998d436ebcca0af1fe3ba70cf273a1f0b6058` |
+| rebin 评分 | `5ceb23f818ab12bdef75d238273f46a4ea0f04b46b0999f5c71ce82fb6b70ad5` |
+| local 评分 | `ea4d9f80bbefd426b29e1e4559031b574a9de3dcc41f82c62a5067db66d2b7c3` |
