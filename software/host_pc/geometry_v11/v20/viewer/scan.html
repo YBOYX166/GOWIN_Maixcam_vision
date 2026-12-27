@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OmniStereo · 720p 帧监视器</title>
+<style>
+*{box-sizing:border-box}body{background:#0b131b;color:#f3f7fb;font:15px/1.4 "Segoe UI","Microsoft YaHei",sans-serif;margin:0;font-variant-numeric:tabular-nums}
+main{max-width:1320px;margin:auto;padding:0 16px}header,footer,section{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header,footer{padding:13px 0;justify-content:space-between}strong{font-size:19px}
+em{font:inherit;color:#ffce7a}b{color:#65efc6;font-size:18px}small,footer{color:#acc7d7}
+canvas{width:100%;height:auto;display:block;border-radius:6px;border:1px solid #203041;background:#08121b}
+button{background:#133333;color:#72f6d5;padding:7px 13px;border-radius:6px;border:1px solid #295053;font:inherit;cursor:pointer}
+#state{font-size:14px;color:#b2ddf7}.old{opacity:.62}
+</style></head>
+<body><main>
+<header><section><strong>OmniStereo</strong><small>PG200 / 1280 × 720</small><em id="source">等待来源确认</em></section>
+<section><span id="seq">—</span><span>新画面 <b id="rate">—</b> FPS</span><button id="mode">看灰度预览</button></section></header>
+<canvas width="1280" height="720" aria-label="当前整帧视差或灰度"></canvas>
+<footer><span id="info">尚未收到双目数据</span><span id="state">等待完整帧</span><span id="budget"></span></footer>
+</main><script>
+"use strict";
+(()=>{
+ const $=id=>document.getElementById(id);
+ const canvas=document.querySelector('canvas'),ctx=canvas.getContext('2d',{alpha:false});
+ const W=1280,H=720, N=W*H;
+ const pane=ctx.createImageData(W,H),pixels=new Uint32Array(pane.data.buffer);
+ const ws=new WebSocket('ws://'+location.host+location.pathname+'screen');
+ ws.binaryType='arraybuffer';
+ const send=obj=>{if(ws.readyState===1)ws.send(JSON.stringify(obj));};
+ let sequence=null,tick=null,shown=0,last=-Infinity,requested=false;
+ let syncs=0,start=0,rtt=Infinity,zero=0,valid=false,gray=false;
+ let palette,boot,backlog=[],run=0,stale=true,history=[];
+ const linear=Uint32Array.from({length:256},(_,i)=>0xff000000+i*65793);
+ const stamp=()=>performance.now();
+ function lost(why) {
+   $('state').textContent=why;
+   if(!stale){stale=true;canvas.classList.add('old');$('rate').textContent='—';history=[];}
+ }
+ function sync(){start=stamp();send(['sync']);}
+ function setup(data,now) {
+   const v=JSON.parse(data);
+   if (!boot) {
+     if(typeof v.synthetic!=='boolean'||v.age_ms!==120)throw Error('来源不明');
+     boot=v;$('source').textContent=boot.synthetic?'合成双目 · RTL 回放 · 本机 UDP':'本机直连 · 等待完整帧';
+     return;
+   }
+   if(!palette||v.length!==1||!Number.isFinite(v[0]))throw Error('时钟异常');
+   // A server sample occurred between start and now. The upper bound on
+   // age includes return transport, scheduling and quantization tolerance.
+   if(now-start<rtt){rtt=now-start;zero=v[0]*1000-start;}
+   if(++syncs<7) sync();
+   else {
+     valid=true;
+     pixels.fill(0xff15120c);
+     ctx.putImageData(pane,0,0);
+     requestAnimationFrame(()=>{send(['ready']);document.body.dataset.ready='1';});
+   }
+ }
+ function draw() {
+   requested=false;
+   if(!backlog.length||!valid)return;
+   const {id,flags,words,arrival,done,chip}=backlog.shift();
+   if(backlog.length){requested=true;requestAnimationFrame(draw);}
+   const now=stamp(),age=now+zero-done;
+   if(document.hidden||age>boot.age_ms||age< -1) {
+     send([id,document.hidden?'hidden':'late',arrival,now,stamp()]);
+     lost('当前观测过期，已停用模型');return;
+   }
+   if(flags&8) {
+     for(let i=0;i<N;i++)pixels[i]=linear[words[i]];
+   } else {
+     for(let i=0;i<N;i++) {
+       const offset=((words[N+(i>>3)]>>>(i&7))&1)<<8;
+       pixels[i]=palette[offset|words[i]];
+     }
+   }
+   ctx.putImageData(pane,0,0);
+   const t=stamp();
+   if(t+zero-done>boot.age_ms){
+     lost('此帧绘制超时');
+     send([id,'late',arrival,now,t]);
+     return;
+   }
+   last=done-zero;
+   history.push(t);
+   while(history.length&&history[0]<=t-1000)history.shift();
+   if(stale){stale=false;canvas.classList.remove('old');run=t;}
+   const group=Boolean(flags&2), fresh=Boolean(flags&1);
+   $('seq').textContent='#'+id;
+   $('state').textContent=group?'三次历史观测相符 · 当前姿态通过复查':
+      fresh?'当前姿态通过复查':flags&16?'未标定 · 只显示图像':'未确认当前箱体';
+   const color=flags&8?'左目亮度 · 16 级预览':'视差 0–96 px · 黑色为未采信';
+   $('info').textContent=color;
+   $('rate').textContent=t-run<1000?'—':String(history.length);
+   $('budget').textContent='收齐至绘制 ≤ '+Math.ceil(t-last+1)+' ms';
+   shown++; tick=chip;sequence=id;
+   send([id,'draw',arrival,now,t]);
+ }
+ function binary(data,arrival) {
+   if(!palette){
+     if(!boot||data.byteLength!==256*4)throw Error('色表错误');
+     palette=new Uint32Array(512);palette.fill(0xff000000);
+     palette.set(new Uint32Array(data),256);sync();return;
+   }
+   if(!valid||data.byteLength<52)throw Error('数据不足');
+   const a=new DataView(data),u=p=>a.getUint32(p,true);
+   const id=u(12),chip=a.getBigUint64(16,true),done=a.getFloat64(32,true)*1000,flags=u(40);
+   const n=flags&8?1:9;
+   if(a.getUint32(0)!==0x4f503230||u(4)!==W||u(8)!==H||!Number.isFinite(done)||
+      !!(flags&4)!==boot.synthetic||flags>31||(flags&3)===2||u(44)!==n||u(48)!==N||
+      data.byteLength!==52+N+(n===9?N/8:0))throw Error('数据格式或来源改变');
+   const waiting=backlog.at(-1),prev=waiting?waiting.id:sequence,clock=waiting?waiting.chip:tick;
+   if(prev!==null&&((id-prev>>>0)>0x7fffffff||id===prev||BigInt.asUintN(64,chip-clock)>0x7fffffffffffffffn||clock===chip))
+     throw Error('检测到重复或过期曝光');
+   const words=new Uint8Array(data,52);
+   if(backlog.length>=2)throw Error('待画帧过多');
+   backlog.push({id,flags,words,arrival,done,chip});
+   if(!requested){requested=true;requestAnimationFrame(draw);}
+ }
+ ws.onmessage=e=>{
+   const now=stamp();
+   try { if(typeof e.data==='string')setup(e.data,now);else binary(e.data,now); }
+   catch(err){lost(err.message);valid=false;ws.close();console.error(err);}
+ };
+ addEventListener("pagehide",()=>{if(ws.readyState===1)ws.close(1000);});
+ ws.onclose=()=>{valid=false;lost('接收已停止，保留末帧');};
+ setInterval(()=>{if(!stale && stamp()-last>boot.age_ms)lost('没有新帧，保留末帧');},25);
+ $('mode').onclick=()=>{
+   if(!valid)return;
+   gray=!gray;
+   send([gray?'gray':'color']);$('mode').textContent=gray?'看视差':'看灰度预览';
+ };
+})();
+</script></body></html>
