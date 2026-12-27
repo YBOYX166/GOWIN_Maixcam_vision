@@ -1,0 +1,34 @@
+{
+  "raster": [
+    112,
+    17
+  ],
+  "output_tokens": 1904,
+  "bubble_and_flush": true,
+  "verilog_refined": 215,
+  "covered_pixels": 523,
+  "assessed_after_inversion": 523,
+  "asserted_risk_bits_LSB_first": [
+    234,
+    150,
+    201,
+    205
+  ],
+  "disagreements": 0,
+  "owner": {
+    "tokens": 6081,
+    "over_one_pixel": 5509,
+    "disagreements": 0
+  },
+  "sha256": {
+    "verification/v20_verify/surface_check/check_micro.py": "5e32d19e367da846bb182d956e59043a54155abc0c40f9acb047daada9ab509b",
+    "verification/v20_verify/surface_check/tb_surface_check.sv": "873a51532729e8e1b1431bf576e817bf229d3ebb021b1102e04088598e0af733",
+    "hardware/pds_board_vga64/contest_v20/surface_check/surface_check_v20.v": "c3dca9443c624bc6d0b1cbf21baf43030718ff7c298b6f2d5b727a640f46b357",
+    "hardware/pds_board_vga64/contest_v20/surface_check/median_owner_v20.v": "fd59b3eea998e9db01111bc8d5dcae9f2fa7865e4cad1bbc7ad7da2fe2bfe94e",
+    "verification/v20_verify/surface_check/tb_median_owner.sv": "67ea6f1afdc3ef3c779c39f870c50523797811623860db882ed44961356a0a6e",
+    "hardware/fpga_core/log2_q16_v5.v": "c2f1b7fd91ea5faecf3040abaa26a492c714d88ba3ab3c75bcc0bbc4091d6654",
+    "hardware/fpga_core/zncc11_refine_v6.v": "5c5f9d67b956e2bec9ac6bf1fc27e93e658e42311cc2eb766eba00d8027f6f7d",
+    "verification/v20_verify/surface_check/reference.py": "f40dacf80a45edadae023e4dde51d05b53aa493138d88c9511dc3b505d3ed382"
+  },
+  "sampled_peak_mib": 73.36
+}
