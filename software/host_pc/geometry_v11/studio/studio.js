@@ -1488,6 +1488,18 @@
    return snapshot&&m?.origin==='inspection'&&m.mode==='measure'&&m.outcome==='solid'&&
           m.evidence?.route==='review'&&m.evidence?.visibility==='checked'&&m.box&&!trialView;
  }
+ function repeatTurn(memo,brief=false){
+   const cue=memo?.next_view;
+   if(!cue||!cue.simulated||cue.accuracy_verified!==false||![1,2].includes(memo.total)||
+      !['left','right'].includes(cue.away)||!Number.isInteger(cue.angle_deg)||
+      cue.angle_deg<20||cue.angle_deg>60||cue.angle_deg%5||
+      !Number.isInteger(cue.min_face_px)||cue.min_face_px<22||
+      !Number.isInteger(cue.separation_deg)||cue.separation_deg<15)return '';
+   const side=cue.away==='left'?'左端':'右端';
+   const turn='绕箱底中心，把画面'+side+'往远处转约 '+cue.angle_deg+'°';
+   if(brief)return turn+'，松手后静置测量。';
+   return '从已记的第 '+memo.total+' 次姿态出发，'+turn+'。若已经转过，请勿重复转动。预计两眼都能看见两个立面，较窄处约 '+cue.min_face_px+' 像素以上。仅为几何建议，仍须核对遮挡和真实视差。';
+ }
  function guideRepeat(){
    if(busy||archive)return;
    const memo=repeatState;
@@ -1502,7 +1514,8 @@
           '当前使用了空场参照。先在“空场参照”中清除参照，再做静置测量。':
           memo?'返回实时，换角度或距离，点“静置测量”。能量出三边时再点“复测”。':
           '点“静置测量”，能量出三边后点“三次复测”。单面、转面拼合和空场辅助结果不能加入。';
-     dialog(title,[note,...rules],[...(memo?[reset]:[]),...(snapshot&&!trialView?[['返回实时',back]]:[])]);
+     const plan=repeatTurn(memo);
+     dialog(title,[...(plan?[plan]:[]),note,...rules],[...(memo?[reset]:[]),...(snapshot&&!trialView?[['返回实时',back]]:[])]);
      return;
    }
    const m=shown.m;
@@ -1516,8 +1529,10 @@
    for(const [i,a] of memo.mm.entries())body.push(['#'+memo.frames[i],...a.map(v=>fmt(v))]);
    if(summary.ok)body.push(['复测中位值',...summary.median_mm.map(v=>fmt(v))]);
    body.push(['相对跨度',...summary.span_pct.map(v=>nicePercent(v,2))]);
-   const desc=summary.ok?'三边中位数 '+summary.median_mm.map(v=>fmt(v)).join(' × ')+' mm，估算体积 '+fmt(summary.median_volume_cm3/1000.,3)+' L。':
+   const desc=summary.ok?'三边中位数 '+summary.median_mm.map(v=>fmt(v)).join(' × ')+' mm，三边中位数相乘为 '+fmt(summary.median_volume_cm3/1000.,3)+' L。':
      summary.reason==='different_shapes'?'至少一边的跨度大于 8%。三次结果不一致，暂不汇总。':'距离和视角过于相似，暂不汇总。换大一些的角度重测。';
+   const volumes=memo.mm.map(([l,w,h])=>l*w*h/1e6);
+   const volumeSpan='三次分别计算的体积范围为 '+fmt(Math.min(...volumes),3)+'～'+fmt(Math.max(...volumes),3)+' L。';
    const check=summary.ok&&summary.projection;
    const advice=[];
    if(check){
@@ -1528,7 +1543,7 @@
      advice.push('仅用八角坐标核对中位尺寸，固定两眼都看见的面，未重读照片。');
    }
    dialog('同箱复测 · '+(summary.ok?(check&&!check.compatible?'建议复核':'跨度通过'):'未通过'),[
-     desc,table(body),...advice,'视线方向最大相差 '+fmt(summary.angle_deg)+'°，最远距离为最近的 '+fmt(summary.ratio,2)+' 倍。',
+     desc,table(body),volumeSpan,...advice,'视线方向最大相差 '+fmt(summary.angle_deg)+'°，最远距离为最近的 '+fmt(summary.ratio,2)+' 倍。',
      '仅检验重复性。复测后的汇总不对应单张图，画面中仍显示当次观测和当次距离。'],
      [['结束本组',dropRepeat]]);
  }
@@ -1550,7 +1565,7 @@
      if(m.summary)showRepeat(m);
      else{
        back();
-       write('已记 '+m.total+' / 3。同一箱子换个角度，静置测量后点“复测”。');
+       write('已记 '+m.total+' / 3。'+(repeatTurn(m,true)||'同一箱子换个角度，静置测量后点“复测”。'));
      }
    }catch(e){write('复测未确认 · '+e.message)}
    finally{lock(false)}

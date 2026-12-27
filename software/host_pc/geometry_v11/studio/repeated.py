@@ -8,7 +8,7 @@ import secrets
 from udp_contest_v9 import CLOCK
 from . import cadence
 from ..panels import need
-from ..quality import replicate, repeat_projection
+from ..quality import replicate, repeat_projection, pose_advice
 
 
 def tick_span(a,b):
@@ -88,4 +88,9 @@ class Series:
                 summary["projection"]=repeat_projection.check(
                     [v.corners for v in visits],summary["median_mm"],report["cam"])
             receipt["summary"]=summary
+        elif all(v.corners for v in visits):
+            # Explicitly requested, already accepted static visits only.
+            # No planning work in the receiver or per-frame tracker.
+            receipt["next_view"]=pose_advice.suggest(
+                visit.corners,report["cam"],[v.shape for v in visits])
         return (None if last else state),receipt
