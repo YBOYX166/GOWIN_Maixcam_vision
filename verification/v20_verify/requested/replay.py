@@ -11,6 +11,7 @@ from payload import Sequence
 from latch import b, w, ex, require, output, path, digest, save, np, HERE, frozen
 import check_chain as bench
 from geometry_v11.v20.requested import Session
+from geometry_v11.v20.requested.reserve import preflight
 from geometry_v11.v20 import hd
 from geometry_v11.v20.viewer import palette
 from ledger import unchanged
@@ -27,9 +28,8 @@ class LimitedDuplex(bench.driver.ExpressDuplex):
     """
     def __init__(self, peer, grid, grid_sha, maximum, *, count):
         require(maximum == 3 and type(count) is int and 0 <= count <= maximum, "bad_capacity")
-        super().__init__(peer, grid, grid_sha, 1 if count < 2 else maximum)
-        while len(self.reserve) > count:
-            self.reserve.pop().close()
+        super().__init__(peer, grid, grid_sha, 1)
+        preflight(self.reserve, count)
 
 
 def authorized(s, trace, source):
