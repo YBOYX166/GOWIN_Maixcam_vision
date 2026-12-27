@@ -1,0 +1,253 @@
+{
+  "budget": {
+    "extra_21": {
+      "packets": 15360,
+      "periods": 80,
+      "quota_seconds": 1.9220338983050846,
+      "raw_service_seconds": 1.9220338983050846,
+      "udp_bytes": 20705280
+    },
+    "extra_21_xor": {
+      "packets": 15840,
+      "periods": 83,
+      "quota_seconds": 1.9941101694915253,
+      "raw_service_seconds": 1.9820974576271186,
+      "udp_bytes": 21352320
+    },
+    "extra_33": {
+      "packets": 24144,
+      "periods": 126,
+      "quota_seconds": 3.0272033898305084,
+      "raw_service_seconds": 3.021197033898305,
+      "udp_bytes": 32546112
+    },
+    "full": {
+      "packets": 40320,
+      "periods": 210,
+      "quota_seconds": 5.045338983050847,
+      "raw_service_seconds": 5.045338983050847,
+      "udp_bytes": 54351360
+    }
+  },
+  "clock_hz": 54000000,
+  "generated_loss": {
+    "counts": {
+      "erasure": 96,
+      "recovered": 462,
+      "redundant": 8
+    },
+    "delivered": 15464,
+    "distinct_flags": 256,
+    "final_join_ms": 27.701,
+    "full_sha256": "31c12fae656a2781fd204b1c7cd3dbc5e5cfb45299c149b97b1db45c77e44465",
+    "grid_sha256": "b3586e42eab28b2ea0c678d3bc694964cf1c0073bdc69c695495b211289b7efd",
+    "losses": true,
+    "name": "generated",
+    "peak_mb": 237.508,
+    "period_s": 0.02402542372881356,
+    "physical": false,
+    "sentinel_counts": {
+      "0": 1200,
+      "65535": 17280
+    },
+    "slots": 8,
+    "source_sha256": null,
+    "synthetic": true,
+    "timings_ms": [
+      42.5,
+      42.096,
+      48.534,
+      34.613,
+      37.153,
+      37.112,
+      40.585,
+      33.815
+    ],
+    "verified_bytes": 51609600,
+    "wire": "OHX1",
+    "xorless_temporal_estimate": [
+      1920,
+      1900,
+      1892,
+      1892,
+      1892,
+      1900,
+      1900,
+      1900
+    ]
+  },
+  "identity": {
+    "counts": {
+      "recovered": 0,
+      "redundant": 8
+    },
+    "delivered": 15840,
+    "distinct_flags": 28,
+    "final_join_ms": 19.737,
+    "full_sha256": "ce158de2f068adbf4f48874e3876ffde27e35f7cdea4fa2ae178119c33356a3b",
+    "grid_sha256": "b3586e42eab28b2ea0c678d3bc694964cf1c0073bdc69c695495b211289b7efd",
+    "losses": false,
+    "name": "identity",
+    "peak_mb": 235.754,
+    "period_s": 0.02402542372881356,
+    "physical": false,
+    "sentinel_counts": {
+      "0": 0,
+      "65535": 254673
+    },
+    "slots": 8,
+    "source_sha256": "ce158de2f068adbf4f48874e3876ffde27e35f7cdea4fa2ae178119c33356a3b",
+    "synthetic": true,
+    "timings_ms": [
+      46.488,
+      31.083,
+      37.906,
+      39.485,
+      38.795,
+      33.175,
+      42.53,
+      28.737
+    ],
+    "verified_bytes": 51609600,
+    "wire": "OHX1",
+    "xorless_temporal_estimate": [
+      1920,
+      1146,
+      1145,
+      1146,
+      1146,
+      1146,
+      1146,
+      1146
+    ]
+  },
+  "optics_loss": {
+    "counts": {
+      "erasure": 96,
+      "recovered": 462,
+      "redundant": 8
+    },
+    "delivered": 15464,
+    "distinct_flags": 28,
+    "final_join_ms": 23.366,
+    "full_sha256": "940d33bd1f0b8a99f398e855a3519967629a12a20e74d459e2dbc50b10fb442f",
+    "grid_sha256": "60dd49d818ddfdf10eae17a9a96d5b7bb77a9e6aa269fed5ede361ead89d847c",
+    "losses": true,
+    "name": "optics",
+    "peak_mb": 233.039,
+    "period_s": 0.02402542372881356,
+    "physical": false,
+    "sentinel_counts": {
+      "0": 0,
+      "65535": 219372
+    },
+    "slots": 8,
+    "source_sha256": "fdd5b1692eb8ce22a4f5e10b895776740981b00e9e9361465300a82ec7068a32",
+    "synthetic": true,
+    "timings_ms": [
+      36.944,
+      34.234,
+      30.966,
+      34.928,
+      31.283,
+      37.449,
+      42.137,
+      30.881
+    ],
+    "verified_bytes": 51609600,
+    "wire": "OHX1",
+    "xorless_temporal_estimate": [
+      1920,
+      1560,
+      1697,
+      1560,
+      1560,
+      1560,
+      1556,
+      1560
+    ]
+  },
+  "packet_credit_per_live": 192,
+  "period_s": 0.02402542372881356,
+  "physical": false,
+  "reject": {
+    "faults": {
+      "bad_age": "live_tail",
+      "bad_control_crc": "length or CRC",
+      "bad_exposure": "exposure",
+      "bad_grid_crc": "header",
+      "bad_live_counter": "live_tail",
+      "bad_live_crc": "live_tail",
+      "bad_metadata": "exposure",
+      "bad_session": "header",
+      "bad_src_seq": "header",
+      "bad_xor": "inconsistent_parity",
+      "clock": "host_clock",
+      "descriptor_restart": "live_gap",
+      "direction": "header",
+      "disagree": "conflicting_data",
+      "frame_swap": "verified_live_required",
+      "grid_sha": "grid_sha256",
+      "invalid_id": "synthetic_profile",
+      "late_poison": "conflicting_data",
+      "live_reorder": "live_gap",
+      "live_skip": "live_gap",
+      "lost_pair_same_stripe": "incomplete",
+      "memory_error": "control",
+      "no_live": "missing_first_live",
+      "premature": "certificate",
+      "prior_receipt": "generation_or_partial",
+      "reservation": "header",
+      "restart_arm": "duplicate_arm",
+      "right_rect_low_bit": "full_frame_crc",
+      "terminal_conflict": "conflicting_terminal",
+      "timeout": "expired",
+      "unsafe_peer": "synthetic_profile",
+      "unsupported_raw": "synthetic_profile",
+      "wrong_epoch": "header"
+    },
+    "peak_mb": 141.719,
+    "period_s": 0.02402542372881356,
+    "physical": false,
+    "synthetic": true,
+    "wire": "OHX1"
+  },
+  "rtl": {
+    "app_bytes": 88968,
+    "app_sha256": "dfafa83e5d5fd1483a34ae37697b1bdf38f571a8e297c1759a68b7b0c5a6debb",
+    "cycles": 239768,
+    "mux_history_ethernet": 9,
+    "mux_live_dummies": 82,
+    "mux_pressure": 20159,
+    "mux_sha256": "15eb2baa7c6fc6e5369218844ee035bce5e05df611cec119e68db7c62efcb173",
+    "packets": 66,
+    "poison_tests": 9,
+    "source_pixels": 30720,
+    "stalls": 30181,
+    "stripes": 2
+  },
+  "schema": "OHX1-synthetic-1",
+  "simulation_only": true,
+  "sources": {
+    "hardware/pds_board_vga64/contest_v20/compact/ohx1_history_v20.v": "e7eb0ee91bcae05f5cdd11518e7615f5c81a04137494f33c76c91197541595ad",
+    "hardware/pds_board_vga64/contest_v20/compact/ohx1_tx_v20.v": "d698925fe2f274a5cbcc3f7e6398b40dc21ddd75b650a6f39e43a4ea3ba8253b",
+    "hardware/pds_board_vga64/contest_v20/osh4_crc40_v20.v": "66136284d062f4d927e48caa4d7e91d2e3b6689f9840ece76c4a4e046cfe0f2c",
+    "hardware/pds_board_vga64/contest_v20/osh4_mux_v20.v": "6702a626cc4f501471664dc03fa5df3c927296cacac14a682f0df1001fa068a3",
+    "hardware/pds_board_vga64/contest_v9/contest_crc_v9.v": "d10421dbca2a23a4e75f52b5ce4091f21772e99c8be3222dbfbef23d74e1724d",
+    "software/host_pc/geometry_v11/v20/calibration/warp.py": "c04f08072d21839bb651e216deffc4718ecf493d21aa5c7c08b1f26ffb28947d",
+    "software/host_pc/geometry_v11/v20/compact/__init__.py": "b07c0598d48c4505694cbc443c20ff34e5af266c5411ba8a9f2f4f72c978a49b",
+    "software/host_pc/geometry_v11/v20/compact/codec.py": "0486124816cb3af3f5093db094c39108ab2c8f7b706b4c8cdbadb79cce88a097",
+    "software/host_pc/geometry_v11/v20/compact/receiver.py": "023df15bf9b97143696a71db9bc7924e112bdb998f3d12e94557a5515b6fc3af",
+    "software/host_pc/geometry_v11/v20/link.py": "7ec4a970da098f11dcdf50cb7257a9a7fdb7a800d880fbaf5de517edbae187bf",
+    "software/host_pc/geometry_v11/v20/wire.py": "576c8d3bda7e98082e3d349cd69282802081cade19f12490a29bb8139bbe4400",
+    "software/host_pc/geometry_v11/v20/wire_native.cpp": "fb32f0d5e3cf142ba64fb2c53c4cace4b3da33bcdee5b8932107693812f56c1e",
+    "software/host_pc/geometry_v11/v20/wire_native.py": "398afd0cb047cb9c2edc70b8caa225114f0f4c11839365d99f939783094b6593",
+    "verification/v20_verify/combo/command.py": "3acaf42c32c35d3af69696fc9ea5a8b6e599f983e414eb3ee2963e2e20a9ecb9",
+    "verification/v20_verify/compact/check.py": "4933499dd181926413d003c480cc3ba4bb40f28cea1d6ce201fccb262c311ee0",
+    "verification/v20_verify/compact/reference.py": "69811296141ef94a20298c840617d2378958a470d6d706791822691f8e8d91c4",
+    "verification/v20_verify/compact/rtl.py": "6281445f4da6c59fecd7c38d276047f44fe48398fd03de5f88c6688ee76e9f5a",
+    "verification/v20_verify/compact/tb_ohx1.sv": "947ce48e50f1c445b20b1abeff43526fffbe6fe496c04ff932b4b72014b99eff",
+    "verification/v20_verify/compact/tb_tx.sv": "beb552f982ae07b85c799193906539c9183ff6743effe0ca68e0e4b2b7fd49dd",
+    "verification/v20_verify/fixture.py": "124d3b673c046cdea057a8f85124706e264fef75fe0618308dd2e3fc87c686bd"
+  }
+}
