@@ -20,7 +20,10 @@ class CaptureBook:
     """
 
     def __init__(self, profile, camera, *, source, grid_sha, fast=False, rebin=False,
-                 packed=False):
+                 packed=False, isolated_identity=False):
+        need(type(isolated_identity) is bool and (not isolated_identity or rebin),
+             "invalid_identity_mode")
+        self.isolated_identity = isolated_identity
         need(type(packed) is bool, "invalid_scan_mode")
         if packed:
             from ..trackproof.packed import connect
@@ -167,7 +170,10 @@ class CaptureBook:
                     solver = differential
                     options["parallel_check"] = True
                     options["batched"] = True
+                    if self.isolated_identity:
+                        options["isolated_usage"] = {}
                 plan = solver.freeze([e[1] for e in visits], confirmed=True, same_support=True, **options)
+                identity_usage = options.get("isolated_usage")
                 diagnostic = (floor_shift.before_release(plan, [e[1] for e in visits])
                               if self.engine is still_fast else None)
                 sealed = perf_counter()
@@ -197,6 +203,9 @@ class CaptureBook:
                     reviewer=reviewer.__name__.rsplit(".",1)[-1],
                     hypothesis_only=True,
                 )
+                if self.isolated_identity:
+                    proof["isolated_identity"] = True
+                    result["identity_usage"] = identity_usage
                 result.update(
                     evidence=dict(proof, series_sha=tp.digest(proof)),
                     current=False,

@@ -25,7 +25,7 @@ BASES = {
 }
 
 
-def check(name, r):
+def check(name, r, *, isolated_identity=False):
     mode = "turn" if name=="held" else name
     hold = name!="turn"
     require(r["mode"]==mode and r["seed"]==811 and r["hold"] is hold and
@@ -34,6 +34,12 @@ def check(name, r):
             not any(r[k] for k in ("authorized","firmware","device","display")),"wrong_route")
     require((r["live_digest"],r["history_digest"])==BASES[name],"changed_input")
     require(r["plan"]==PLANS[name],"changed_plan")
+    require(r.get("isolated_identity",False) is isolated_identity, "identity_route")
+    if isolated_identity:
+        usage = r.get("identity_usage") or {}
+        require(usage.get("launched") is True and 0 < usage["peak_bytes"] < 60*2**20
+                and abs(r["peak_sum_mib"]-r["peak_mib"]-usage["peak_bytes"]/2**20)<.11
+                and r["peak_sum_mib"]<320, "missing_identity_receipt")
     n = 576 if hold else 474
     require(r["tracked"]==r["deliveries"]==n==sum(r["status_counts"].values())
             and not r["motion_error"] and r["queue"] <=12, "incomplete_tracker")
@@ -74,8 +80,11 @@ def check(name, r):
 if __name__ == "__main__":
     parser = ArgumentParser()
     parser.add_argument("name",choices=list(BASES))
-    a = parser.parse_args().name
+    parser.add_argument("--isolated-identity",action="store_true")
+    args = parser.parse_args()
+    a = args.name
     r = run("turn" if a=="held" else a,overlap=True,hold=a!="turn",
-            offload=True,staged=True,packed=True,paced=True,rebin=True)
+            offload=True,staged=True,packed=True,paced=True,rebin=True,
+            isolated_identity=args.isolated_identity)
     print(json.dumps(r,allow_nan=False,separators=(",",":")),flush=True)
-    print("CHECK",json.dumps(check(a,r),sort_keys=True))
+    print("CHECK",json.dumps(check(a,r,isolated_identity=args.isolated_identity),sort_keys=True))

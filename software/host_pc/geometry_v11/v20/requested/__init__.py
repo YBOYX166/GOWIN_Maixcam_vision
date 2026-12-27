@@ -147,14 +147,17 @@ class Session(Angles):
     _pipeline_history = True
 
     def __init__(self, profile, camera, *, authorize, fast_still=True, rebin=False,
-                 packed=False, **kw):
+                 packed=False, isolated_identity=False, **kw):
         need(type(packed) is bool, "invalid_scan_mode")
+        need(type(isolated_identity) is bool and (not isolated_identity or rebin),
+             "invalid_identity_mode")
         need(type(fast_still) is bool and type(rebin) is bool and (not rebin or fast_still),
              "invalid_preparation_mode")
         need(kw["mode"] == "extent" and kw["fixed"] is False, "moving_diagnostic_only")
         super().__init__(profile, camera, **kw)
         self.actor = CaptureBook(profile, camera, source=kw["source"], grid_sha=kw["grid_sha"],
-                                 fast=fast_still, rebin=rebin, packed=packed)
+                                 fast=fast_still, rebin=rebin, packed=packed,
+                                 isolated_identity=isolated_identity)
         self.fast_still = fast_still
         self.rebin = rebin
         self.packed = packed

@@ -94,10 +94,12 @@ def solve(visits,cam, *, all_stages, batched=False):
 
 
 def freeze(visits, *, confirmed, same_support, all_stages=False, parallel_check=False,
-           batched=False):
+           batched=False, isolated_usage=None):
     need(confirmed is True and same_support is True,"witness_required")
     need(type(all_stages) is bool and type(parallel_check) is bool
          and type(batched) is bool and not (all_stages and batched),"linearization_mode")
+    need(isolated_usage is None or (parallel_check and type(isolated_usage) is dict
+         and not isolated_usage),"identity_usage")
     need(len(visits)==3,"three_static_visits_required")
     cam = hd_probe.camera(visits[0].cam,require_hd=True)
     need(all(k.cam==cam for k in visits),"sensor_changed")
@@ -109,7 +111,11 @@ def freeze(visits, *, confirmed, same_support, all_stages=False, parallel_check=
             # Reads the three independent seeds and the second half of each
             # burst. No access to shared dimensions or future LIVE frames.
             with ThreadPoolExecutor(1,thread_name_prefix="original_views") as worker:
-                identity_job = worker.submit(reference._identity,tuple(visits),cam)
+                if isolated_usage is None:
+                    identity_job = worker.submit(reference._identity,tuple(visits),cam)
+                else:
+                    from . import local_witness
+                    identity_job = worker.submit(local_witness.check,tuple(visits),cam,isolated_usage)
                 fits = solve(slots,cam,all_stages=all_stages,batched=batched)
                 identity = identity_job.result()
         else:

@@ -124,7 +124,7 @@ def rates(times):
 
 
 def run(mode, seed=811, *, overlap=False, hold=False, rebin=False, offload=False, staged=False,
-        packed=False, paced=False):
+        packed=False, paced=False, isolated_identity=False):
     room()
     setup = clock()
     camera = Projector(seed)
@@ -140,7 +140,8 @@ def run(mode, seed=811, *, overlap=False, hold=False, rebin=False, offload=False
     source = sha256(tag.encode()).hexdigest()
     engine = Session(PROFILE, camera.cam, source=source, grid_sha=sha256(b"identity").hexdigest(),
                      mode="extent", confirmed=True, same_support=True, fixed=False, native_crc={},
-                     live_crc={}, authorize=dispatch.authorize, rebin=rebin, packed=packed)
+                     live_crc={}, authorize=dispatch.authorize, rebin=rebin, packed=packed,
+                     isolated_identity=isolated_identity)
     times, projection, decision, states = [], [], [], []
     observed, lateness, finish_age = [], [], []
     stream = sha256()
@@ -216,7 +217,13 @@ def run(mode, seed=811, *, overlap=False, hold=False, rebin=False, offload=False
     worst = [dict(seq=int(i+2),gap=round(1000*intervals[i],2),
                   source=round(projection[i+1],2),observer=round(decision[i+1],2),
                   late=round(finish_age[i+1],2)) for i in np.argsort(intervals)[-3:][::-1]]
+    usage = report.get("identity_usage")
+    used = (usage or {}).get("peak_bytes",0)
+    parent_peak = room()
+    total = round(parent_peak+used/2**20, 2)
+    require(total < 320, "combined_memory_guard")
     return dict(analytic_only=True, firmware=False, device=False, display=False,
+                isolated_identity=isolated_identity, identity_usage=usage, peak_sum_mib=total,
                 mode=mode, seed=seed, live_digest=stream.hexdigest(), authorized=False,
                 rebin=rebin, overlap=overlap, hold=hold,
                 offload=offload, history_digest=dispatch.digest.hexdigest(),
@@ -244,7 +251,7 @@ def run(mode, seed=811, *, overlap=False, hold=False, rebin=False, offload=False
                 joint_ms=engine.audit[-1]["solver_ms"] if engine.audit else None,
                 decision=report.get("reason"), vetoes=report.get("detail", {}).get("vetoes"),
                 overlays=sum(row[1] for row in states), joint=sum(row[2] for row in states),
-                status_counts=dict(Counter(row[3] for row in states)), peak_mib=room())
+                status_counts=dict(Counter(row[3] for row in states)), peak_mib=parent_peak)
 
 
 if __name__ == "__main__":
@@ -257,4 +264,5 @@ if __name__ == "__main__":
     parser.add_argument("--staged", action="store_true", help="cache clean synthetic patches before timing")
     parser.add_argument("--packed", action="store_true", help="prebuilt one-pass history extraction")
     parser.add_argument("--paced", action="store_true", help="generate in slot, dispatch at or after due time")
+    parser.add_argument("--isolated-identity", action="store_true", help="one local holdout check via pipe")
     print(json.dumps(run(**vars(parser.parse_args())), indent=2))

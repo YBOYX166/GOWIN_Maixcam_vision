@@ -67,6 +67,17 @@ class Qualification(unittest.TestCase):
         self.assertFalse(result["ten_consecutive"])
         self.assertTrue(result["callback_rate"])
 
+    def test_isolated_peak_includes_child(self):
+        s = dict(scenario(),isolated_identity=True,peak_mib=250,peak_sum_mib=300,
+                 identity_usage=dict(launched=True,peak_bytes=50*2**20))
+        self.assertTrue(check("turn",s,isolated_identity=True)["structure"])
+        with self.assertRaisesRegex(ValueError,"identity_route"):
+            check("turn",s)
+        for patch in (dict(peak_sum_mib=250),dict(peak_sum_mib=320,peak_mib=270),
+                      dict(identity_usage={}),dict(identity_usage=None)):
+            with self.assertRaisesRegex(ValueError,"missing_identity_receipt"):
+                check("turn",dict(s,**patch),isolated_identity=True)
+
 
 if __name__ == "__main__":
     unittest.main()
