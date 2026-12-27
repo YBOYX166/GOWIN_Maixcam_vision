@@ -99,7 +99,7 @@ class CaptureBook:
                                     admission_ms=1000.*(perf_counter()-begin))
                 admitted = perf_counter()
                 if self.rebin:
-                    from ..edge_fit import refit
+                    from .regions import refit
                     prepared = refit(visit.images[:8], self.cam)
                 else:
                     prepared = self.engine.prepare(visit.images[:8], self.cam)
@@ -193,6 +193,7 @@ class CaptureBook:
                     packed=self.packed,
                     parallel_identity=self.rebin,
                     batched_difference=self.rebin,
+                    ordered_seed_rows=self.rebin,
                     reviewer=reviewer.__name__.rsplit(".",1)[-1],
                     hypothesis_only=True,
                 )

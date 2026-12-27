@@ -210,6 +210,12 @@ def run(mode, seed=811, *, overlap=False, hold=False, rebin=False, offload=False
     for _,_,selected,_ in states:
         streak = streak + 1 if selected else 0
         longest = max(longest,streak)
+    intervals = np.diff(times)
+    # Report the real elapsed time and both sides of the largest gap,
+    # including non-solver work at a history hand-over.
+    worst = [dict(seq=int(i+2),gap=round(1000*intervals[i],2),
+                  source=round(projection[i+1],2),observer=round(decision[i+1],2),
+                  late=round(finish_age[i+1],2)) for i in np.argsort(intervals)[-3:][::-1]]
     return dict(analytic_only=True, firmware=False, device=False, display=False,
                 mode=mode, seed=seed, live_digest=stream.hexdigest(), authorized=False,
                 rebin=rebin, overlap=overlap, hold=hold,
@@ -217,7 +223,7 @@ def run(mode, seed=811, *, overlap=False, hold=False, rebin=False, offload=False
                 staged=staged, template_bytes=cached, synthetic_setup_ms=setup_ms,
                 packed=packed, paced=paced, longest_joint=longest,
                 delivery_lag_ms=describe(lateness), callback_lag_ms=describe(finish_age),
-                replay_ms=round((times[-1]-begin)*1000.,2),
+                replay_ms=round((times[-1]-begin)*1000.,2), worst_gaps_ms=worst,
                 ready_by=ready, observed_by=observed, plan=report.get("detail",{}).get("frozen"),
                 **rates(times), synthetic_input_ms=describe(projection),
                 observer_ms=describe(decision), tracking_ms=describe([t[5] for t in engine.track.path]),
