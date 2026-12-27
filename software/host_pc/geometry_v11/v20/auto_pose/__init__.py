@@ -10,6 +10,7 @@ from collections import deque
 import numpy as np
 import cv2
 from .. import wire, hd_probe
+from . import coverage
 from ..perimeter.scene import _floor
 from ...panels import need
 
@@ -234,6 +235,7 @@ class Selector:
         self.failure = None
         self.sample = None
         self.locked = None
+        self.witness = None
         self.settled = 0
         self.requests = []
         self.lastseq = None
@@ -241,7 +243,7 @@ class Selector:
 
     def cut(self, why):
         self.failure = self.failure or str(why)
-        self.previous = self.sample = self.locked = None
+        self.previous = self.sample = self.locked = self.witness = None
         self.settled = 0
         self.recent.clear()
 
@@ -309,7 +311,11 @@ class Selector:
         shift = None
         if self.locked is not None:
             shift = difference(self.locked, obj)
-            if shift.steady:
+            if shift.steady or (
+                coverage.can_check(shift) and self.witness is not None
+                and coverage.agrees(self.witness, coverage.collect(self.plane, obj, q, conf, STEP),
+                                    self.locked.occupancy, obj.occupancy)
+            ):
                 self.sample = None
                 self.settled = 0
                 return Decision(seq, "held", 0, False, True, shift)
@@ -334,6 +340,7 @@ class Selector:
             )
         self.requests.append(seq)
         self.locked = obj
+        self.witness = coverage.collect(self.plane, obj, q, conf, STEP)
         self.sample = None
         self.settled = 0
         return Decision(seq, "request", WAIT, True, True, shift)
