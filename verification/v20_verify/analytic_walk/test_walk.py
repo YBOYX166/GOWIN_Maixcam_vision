@@ -77,6 +77,20 @@ class Motion(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "history_not_ready"):
             h.release(None)
 
+    def test_staged_input_preserves_both_eyes_and_every_byte(self):
+        a,b = Projector(211),Projector(211)
+        x,y,z = a.left.angles
+        tape = [(None,0),(x,0),(x,0),((x+y)/2,0),(z,1),(y,1),(None,0)]
+        self.assertLess(b.templates(tape),40*2**20)
+        for n,pt in enumerate(tape,1):
+            p,l = a.capture(n,pt,True)
+            q,r = b.capture(n,pt,True)
+            self.assertEqual(p.crc,q.crc)
+            np.testing.assert_array_equal(a.packed,b.packed)
+            np.testing.assert_array_equal(l.pixels,r.pixels)
+        with self.assertRaisesRegex(ValueError,"already_rendering"):
+            b.templates(tape)
+
     def test_prefix_and_turn_are_fixed(self):
         def run(**kw):
             return list(sequence((.1,.6,.8), "turn", **kw))

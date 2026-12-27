@@ -67,20 +67,49 @@ class Projector:
         self.prev = self.cache = self.packed = self.second = None
         self.right_placement = None
         self.rng = np.random.default_rng(1809+seed)
+        self.prepared = None
+
+    def templates(self, placements):
+        """Benchmark input only. Render clean pinhole patches before timing.
+
+        No full exposures, noisy samples, right images, timing or requests
+        are known to the receiver. Changing pose cannot leak pixels from
+        the previous patch into the static background.
+        """
+        if self.prev is not None or self.prepared is not None:
+            raise ValueError("already_rendering")
+        self.background = live_bytes(self.left.floor,self.left.trusted,self.left.white)
+        total = self.background.nbytes
+        prepared = {}
+        for k in dict.fromkeys(placements):
+            mono,q,conf,bounds = self.left.project(k[0],other=k[1])
+            if conf is not self.left.trusted:
+                raise ValueError("varying_trust")
+            x,y,r,b = bounds
+            value = mono[y:b,x:r].copy(),q[y:b,x:r].copy(),bounds
+            total += value[0].nbytes+value[1].nbytes
+            if total > 40*2**20:
+                raise ValueError("source_cache_limit")
+            prepared[k] = value
+        self.prepared = prepared
+        return total
 
     def capture(self, seq, placement, history, *, worker=None):
-        yaw, other = placement
-        if self.prev != placement:
-            self.cache = self.left.project(yaw, other=other)
-            self.packed = live_bytes(self.cache[1], self.cache[2], self.cache[0])
-            self.prev = placement
-        gray, base, quality, (x, y, r, b) = self.cache
-        left, q, flags = gray.copy(), base.copy(), quality.copy()
+        if self.prepared is not None:
+            mono,base,(x,y,r,b) = self.prepared[placement]
+            left,q,flags = self.left.white.copy(),self.left.floor.copy(),self.left.trusted.copy()
+            if self.prev != placement:
+                self.packed = self.background.copy()
+                self.prev = placement
+        else:
+            left,q,flags,(x,y,r,b) = self._base(placement)
+            mono = left[y:b,x:r]
+            base = q[y:b,x:r]
         area = np.s_[y:b, x:r]
         def noise(n):
             return self.rng.integers(-n, n+1, (b-y, r-x), dtype="i2")
-        left[area] = np.clip(gray[area]+noise(4), 0, 255)
-        q[area] = base[area] + noise(9)
+        left[area] = np.clip(mono+noise(4), 0, 255)
+        q[area] = base + noise(9)
         toss = noise(20)
         flags[area][toss > 15] = 0x10
         q[area][toss < -18] = 65535
@@ -102,6 +131,14 @@ class Projector:
         if worker is not None:
             return frame, worker.submit(self.history, frame, placement, left)
         return frame, self.history(frame, placement, left)
+
+    def _base(self, placement):
+        if self.prev != placement:
+            self.cache = self.left.project(placement[0], other=placement[1])
+            self.packed = live_bytes(self.cache[1], self.cache[2], self.cache[0])
+            self.prev = placement
+        gray,base,quality,box = self.cache
+        return gray.copy(),base.copy(),quality.copy(),box
 
     def history(self, frame, placement, left):
         # Only one serialized producer ever touches the right projection.

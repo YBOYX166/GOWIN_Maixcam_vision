@@ -90,6 +90,13 @@ def _freeze(a):
     return np.frombuffer(a.tobytes(),a.dtype).reshape(NATIVE)
 
 
+def _same(a,b):
+    # Shape, element type, data address and strides specify the same
+    # storage exactly. Detached or pickled data still needs a byte check.
+    return (a.shape==b.shape and a.dtype==b.dtype and a.strides==b.strides
+            and a.ctypes.data==b.ctypes.data) or np.array_equal(a,b)
+
+
 def reopen(f):
     """Restore read-only storage after transport, without fixing any values.
 
@@ -101,7 +108,7 @@ def reopen(f):
         return replace(f,q=_freeze(f.q),conf=_freeze(f.conf),trusted=_freeze(f.trusted),
                        preview=_freeze(f.preview))
     p = _freeze(f.pixels)
-    need(all(np.array_equal(p[k],a) for k,a in
+    need(all(_same(p[k],a) for k,a in
              (("disp_q",f.q),("conf",f.conf),("left",f.preview))),"spliced_history_plane")
     return replace(f,q=p["disp_q"],conf=p["conf"],trusted=_freeze(f.trusted),
                    preview=p["left"],pixels=p)
@@ -179,8 +186,9 @@ def check_record(record, stamps, burst):
     return generation
 
 
-def bind(profile, burst, witness, tail, record, prior):
+def bind(profile, burst, witness, tail, record, prior, *, packed=False):
     """Validate a new stop and return read-only frame fields. Never pads a LIVE."""
+    need(type(packed) is bool,"invalid_scan_mode")
     burst,witness,tail = tuple(burst),tuple(witness),tuple(tail)
     need((len(burst),len(witness),len(tail))==(8,8,3),"need_8_joined_and_3_live")
     need(all(type(f) is w.Frame and f.full for f in burst)
@@ -210,13 +218,18 @@ def bind(profile, burst, witness, tail, record, prior):
         _planes(f)
         f=reopen(f)
         need(crc32(f.pixels)==f.crc,"full_frame_crc")
-        validate_planes(f)
-        need(live_crc(f)==a.crc,"wrong_live_crc")
-        for eye in ("raw_left","raw_right"):
+        if packed:
+            from .packed import checked_eyes
+            photos = checked_eyes(f,a.crc)
+        else:
+            validate_planes(f)
+            need(live_crc(f)==a.crc,"wrong_live_crc")
+            photos = (np.ascontiguousarray(f.pixels[k]) for k in ("raw_left","raw_right"))
+        for pixels in photos:
             # Preserve the original turnset raw-eye CRC guard and independently
             # test byte identity. Neither hash is an identity credential.
-            pixels = np.ascontiguousarray(f.pixels[eye])
             original.append((crc32(pixels),sha256(pixels).digest()))
+        del photos,pixels
         fields.append(f.pixels)
     eyes=tuple(original)+tuple(k for v in prior for k in v.original)
     need(all(len(set(column))==len(eyes) for column in zip(*eyes,strict=True)),

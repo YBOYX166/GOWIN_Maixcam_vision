@@ -123,9 +123,16 @@ def rates(times):
                 max_interval_ms=round(1000.*np.max(np.diff(stamps)), 2))
 
 
-def run(mode, seed=811, *, overlap=False, hold=False, rebin=False, offload=False):
+def run(mode, seed=811, *, overlap=False, hold=False, rebin=False, offload=False, staged=False,
+        packed=False):
     room()
+    setup = clock()
     camera = Projector(seed)
+    cached = 0
+    if staged:
+        cached = camera.templates(sequence(camera.left.angles,mode,overlap=overlap,hold=hold))
+        room()
+    setup_ms = round((clock()-setup)*1000,1)
     dispatch = History(offload)
     tag = f"analytic-pinhole-v1/{seed}/{mode}"
     if overlap or hold:
@@ -133,7 +140,7 @@ def run(mode, seed=811, *, overlap=False, hold=False, rebin=False, offload=False
     source = sha256(tag.encode()).hexdigest()
     engine = Session(PROFILE, camera.cam, source=source, grid_sha=sha256(b"identity").hexdigest(),
                      mode="extent", confirmed=True, same_support=True, fixed=False, native_crc={},
-                     live_crc={}, authorize=dispatch.authorize, rebin=rebin)
+                     live_crc={}, authorize=dispatch.authorize, rebin=rebin, packed=packed)
     times, projection, decision, states = [], [], [], []
     stream = sha256()
     begin = clock()
@@ -185,6 +192,8 @@ def run(mode, seed=811, *, overlap=False, hold=False, rebin=False, offload=False
                 mode=mode, seed=seed, live_digest=stream.hexdigest(), authorized=False,
                 rebin=rebin, overlap=overlap, hold=hold,
                 offload=offload, history_digest=dispatch.digest.hexdigest(),
+                staged=staged, template_bytes=cached, synthetic_setup_ms=setup_ms,
+                packed=packed,
                 ready_by=ready, plan=report.get("detail",{}).get("frozen"),
                 **rates(times), synthetic_input_ms=describe(projection),
                 observer_ms=describe(decision), tracking_ms=describe([t[5] for t in engine.track.path]),
@@ -215,4 +224,6 @@ if __name__ == "__main__":
     parser.add_argument("--hold", action="store_true", help="allow a longer final dwell")
     parser.add_argument("--rebin", action="store_true", help="test refitted wall support")
     parser.add_argument("--offload", action="store_true", help="serialize history generation separately")
+    parser.add_argument("--staged", action="store_true", help="cache clean synthetic patches before timing")
+    parser.add_argument("--packed", action="store_true", help="prebuilt one-pass history extraction")
     print(json.dumps(run(**vars(parser.parse_args())), indent=2))

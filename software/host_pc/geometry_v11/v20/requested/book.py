@@ -19,7 +19,13 @@ class CaptureBook:
     exposure. Declared identity and support are hypotheses for simulation.
     """
 
-    def __init__(self, profile, camera, *, source, grid_sha, fast=False, rebin=False):
+    def __init__(self, profile, camera, *, source, grid_sha, fast=False, rebin=False,
+                 packed=False):
+        need(type(packed) is bool, "invalid_scan_mode")
+        if packed:
+            from ..trackproof.packed import connect
+            connect()
+        self.packed = packed
         need(type(fast) is bool and type(rebin) is bool and (not rebin or fast),
              "invalid_preparation_mode")
         self.engine = still_fast if fast else constrained
@@ -71,7 +77,8 @@ class CaptureBook:
             try:
                 need(len(previous) < 3, "too_many")
                 visit = tp.bind(
-                    self.profile, tuple(burst), tuple(marks), tuple(tail), deepcopy(record), previous
+                    self.profile, tuple(burst), tuple(marks), tuple(tail), deepcopy(record), previous,
+                    packed=self.packed
                 )
                 verified = tp._reference(visit, native_crc, live_crc, True)
                 stamp = tp._visit(self.header, visit, self.detector, verified)
@@ -170,6 +177,7 @@ class CaptureBook:
                     plan=plan.digest,
                     solver=self.detector,
                     linearization="fixed_pairs_13" if self.rebin else "finite_difference",
+                    packed=self.packed,
                     reviewer=reviewer.__name__.rsplit(".",1)[-1],
                     hypothesis_only=True,
                 )
