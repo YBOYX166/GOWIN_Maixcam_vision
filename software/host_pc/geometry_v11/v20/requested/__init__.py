@@ -113,15 +113,21 @@ class Motion:
                 except TimeoutError:
                     return False
             self._pop()
+        # A subsequent box retains the source frame numbers. A stop ID
+        # must identify a row in *this* uninterrupted local track.
+        if not self.path:
+            return False
+        seal = self.evidence["request"][-1][1]
+        index = seal - self.path[0][0]
         eligible = bool(
             not self.failure
             and self.evidence["chain_still_observed"]
             and self.path
             and seq == self.path[-1][0] == self.finished[-1][0]
             and self.ready <= self.finished[-1][1] <= deadline
-            and 0 < self.evidence["request"][-1][1] <= len(self.path)
+            and 0 <= index < len(self.path) and self.path[index][0] == seal
             and self.path[-1][1] is not None
-            and self.path[-1][1] == self.path[self.evidence["request"][-1][1] - 1][1]
+            and self.path[-1][1] == self.path[index][1]
         )
         if eligible:
             self.permits.append((seq, self.path[-1][1], self.finished[-1][1], deadline))
@@ -147,7 +153,9 @@ class Session(Angles):
     _pipeline_history = True
 
     def __init__(self, profile, camera, *, authorize, fast_still=True, rebin=False,
-                 packed=False, isolated_identity=False, **kw):
+                 packed=False, isolated_identity=False, first_seq=1, **kw):
+        need(type(first_seq) is int and 0 < first_seq <= 0xffffffff, "invalid_first_seq")
+        self.first_seq = first_seq
         need(type(packed) is bool, "invalid_scan_mode")
         need(type(isolated_identity) is bool and (not isolated_identity or rebin),
              "invalid_identity_mode")
@@ -176,7 +184,8 @@ class Session(Angles):
 
     def _take(self, f, record):
         seq = f.seq
-        need((self.log and seq == self.log[-1][0] + 1) or (not self.log and seq == 1), "sequence")
+        need((self.log and seq == self.log[-1][0] + 1) or
+             (not self.log and seq == self.first_seq), "sequence")
         t = perf_counter()
         # The final exposure window is sealed. No later frame can start
         # another one, so independent tracking need not wait for selection.
