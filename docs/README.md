@@ -4,7 +4,13 @@
 
 更新工程时先查[旧目录和启动器对照](REPOSITORY_LAYOUT.md)。模块入口按[硬件](../hardware/README.md)、[软件](../software/README.md)、[验证](../verification/README.md)分组。
 
-**第一次接手请按这个顺序读。** 先看 [V19 进度与门槛](V19_PROGRESS.md)，再读 [现场链路与速率](V19_CHAIN.md)、[实拍尺量结果](V19_PRECISION.md)和[复验步骤](../verification/v19_verify/README.md)。历史对照见 [V18](V18_STATION_REVIEW.md)。V 编号表示开发阶段，E97、E98、E99 区分数据和固件配置，选择镜像前务必核对本机记录。
+**第一次接手先看 [V20 当前进度与接手步骤](V20_PROGRESS.md)。** 再按需要查 [V19 进度与门槛](V19_PROGRESS.md)、[现场链路与速率](V19_CHAIN.md)、[实拍尺量结果](V19_PRECISION.md)和[复验步骤](../verification/v19_verify/README.md)。历史对照见 [V18](V18_STATION_REVIEW.md)。V 编号表示开发阶段，E97、E98、E99 区分数据和固件配置，选择镜像前务必核对本机记录。
+
+### V20 分工
+
+* 采集同学按[任务 #2](https://github.com/canyu12343/-FPGA-/issues/2)选择[采集机对应的入口](../verification/teammate_field_kit/v20/README.md)。[取景建议](V20_CAPTURE_ENVELOPE.md)和[尺量交叉检查](../verification/teammate_field_kit/v20/10_Reference.html)用于减少重拍。
+* 算法同学核对[实拍多视角](V20_TRIAD.md)、[中心距误差](V20_REAL_JOINT.md)、[720p 联合求解与拒测](V20_CONSTRAINED.md)和[姿态关联](V20_CONTINUITY.md)。
+* 联调同学从[实机自动转面](V20_MULTIVIEW.md)、[原生离线测量](V20_OSC9_SOLVE.md)、[转动与撤销](V20_IN_MOTION.md)、[网页绘制验收](V20_REQUESTED.md)进入。
 
 ### V19 分工
 
