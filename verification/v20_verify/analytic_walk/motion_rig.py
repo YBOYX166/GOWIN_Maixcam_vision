@@ -94,7 +94,7 @@ class Projector:
         self.prepared = prepared
         return total
 
-    def capture(self, seq, placement, history, *, worker=None):
+    def capture(self, seq, placement, history, *, worker=None, segment=0):
         if self.prepared is not None:
             mono,base,(x,y,r,b) = self.prepared[placement]
             left,q,flags = self.left.white.copy(),self.left.floor.copy(),self.left.trusted.copy()
@@ -124,7 +124,7 @@ class Projector:
         invalid = int(np.count_nonzero(q == 65535))
         excluded = wire.COUNT - int(np.count_nonzero(arrays[2]))
         frame = wire.Frame(PROFILE, seq, round(seq * PERIOD), 0, 865, 865,
-                           crc32(self.packed), invalid, excluded, 550123, 0., 0., 0, *arrays, None)
+                           crc32(self.packed), invalid, excluded, 550123, 0., 0., segment, *arrays, None)
         if not history:
             return frame, None
         left.flags.writeable = False
