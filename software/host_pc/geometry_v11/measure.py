@@ -40,9 +40,18 @@ def compact(row):
                 range_mm=float(np.linalg.norm(v[6:9])), method=row.get("route", row.get("method", "Q6")))
 
 
-def geometry(dims, corners, cam, center=None, sensor=(640,480)):
+def geometry(dims, corners, cam, center=None, sensor=None):
     # Reprojection of the *same* rigid model into both cameras. Reject a
     # non-orthogonal, clipped or spliced model rather than closing it by eye.
+    if sensor is None:
+        # Older VGA cameras carry no size. Internal fits have the intrinsics
+        # but no image buffer, so carry an explicit shape for other sensors.
+        if ("width" in cam) != ("height" in cam):
+            raise ValueError("incomplete_sensor_shape")
+        sensor = (cam.get("width", 640), cam.get("height", 480))
+        if not all(isinstance(n, (int, np.integer)) and not isinstance(n, bool)
+                   and n > 0 for n in sensor):
+            raise ValueError("invalid_sensor_shape")
     a = np.asarray(corners, np.float64)
     dims = np.asarray(dims, np.float64)
     if (a.shape!=(8,3) or dims.shape!=(3,) or not np.isfinite(a).all() or

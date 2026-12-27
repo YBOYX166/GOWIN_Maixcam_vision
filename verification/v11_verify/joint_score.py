@@ -20,14 +20,14 @@ def sealed(name, *, archived_e97=False):
     if archived_e97:
         # Read only the established development roster. The migrated runner's
         # single edit is the new project path to the six geometry modules.
-        from e97_archive import same_lab, same_inputs
+        from e97_archive import same_lab, same_inputs, same_engine
         saved = data["source"]
         sources_ok = (name == history.JOINT_PRED and digest == history.JOINT_SHA
                       and set(saved) == set(current) == {"previous", "runner", "archive", "engine"}
                       and (saved["runner"], current["runner"]) == (
                           "75cca758975df628f2378313527336aeeab3b4e6974eadaa77a86e128d240f1d",
                           "1f63a5d63432bd20647b9804911c00b60507d0455547c328626bbb301916f18e")
-                      and all(saved[k] == current[k] for k in ("archive", "engine"))
+                      and saved["archive"] == current["archive"] and same_engine(saved, current)
                       and same_lab(saved["previous"], current["previous"]))
     require(get(local(path.with_suffix(".seal.json"))) == dict(sha256=digest, methods=list(METHODS))
             and sources_ok and data["development_only"] and

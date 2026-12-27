@@ -60,8 +60,10 @@ class Columns:
 
 
 def accumulate(chart, q, mask):
-    h, w = 720, 384
     need(q.shape == mask.shape and q.ndim == 2 and mask.dtype == bool, "bad_grid")
+    # Contact is projected in focal pixels and can exceed the image height.
+    # Keep native one-pixel bins for 720p without doubling VGA workspaces.
+    h, w = (1440, 768) if q.shape == (720, 1280) else (720, 384)
     v, u = np.nonzero(mask & (q > 0) & (q < 96*64))
     need(len(u) >= 100, "no_strong_pixels")
     x, y, d = chart.chart(np.column_stack([u, v]), q[v, u]/64.)

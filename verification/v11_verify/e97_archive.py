@@ -5,6 +5,10 @@ line endings and content are significant. The audited differences in 188bc52
 are 12 path edits and two V9 line endings. No differences are permitted in
 the runtime, binaries, field records, seals or any other provenance fields.
 Only studio_history selects this mode, after it verifies the report digest.
+
+V20 adds a second exact destination tuple for the native-HD branch. In the
+VGA case geometry() still uses (640,480), and upright voting still allocates
+720 by 384 bins. These hashes only permit reading the pinned old archive.
 """
 from hashlib import sha256
 import json
@@ -30,10 +34,27 @@ def _same_except(a, b, *keys):
             and all(a[k] == b[k] for k in a.keys() - set(keys)))
 
 
+V20_CORE = ("afa7c5aa955fa475541263c97a0956cca317e877752b490176b134c30d4c5e83",
+            "ef7dd4483159f834faa22dc7db1337d8982bfea02d08c54711faee49be0b12ed")
+E97_JOINT = "e15b9783ce5ef5015fba8d6a7bed001e184b72488f82685f802192f6a8187f82"
+V20_JOINT = "c00d29bd924a13096354f7312d87cb603f26efaaee413ccf9cec39d04a501c9f"
+
+
+def _pair(core):
+    return digest(core["scripts"]), digest(core["baseline"])
+
+
 def same_core(recorded, current):
     return (_same_except(recorded, current, "scripts", "baseline")
-            and (digest(recorded["scripts"]), digest(current["scripts"])) == SCRIPTS
-            and (digest(recorded["baseline"]), digest(current["baseline"])) == BASELINE)
+            and _pair(recorded) == (SCRIPTS[0], BASELINE[0])
+            and _pair(current) in ((SCRIPTS[1], BASELINE[1]), V20_CORE))
+
+
+def same_engine(recorded, current):
+    # Refuse mixed HD / VGA source trees, even when both files are known.
+    return (digest(recorded["engine"]) == E97_JOINT and
+            (_pair(current["previous"]["core"]), digest(current["engine"])) in
+            (((SCRIPTS[1], BASELINE[1]), E97_JOINT), (V20_CORE, V20_JOINT)))
 
 
 def same_lab(recorded, current):
