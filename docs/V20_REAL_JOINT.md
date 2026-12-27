@@ -192,3 +192,26 @@ python -B -X utf8 "$k/center_fit.py" opposite02
 $sha = Read-Host "上一步打印的 sealed SHA-256"
 python -s -B -X utf8 "$k/center_score.py" opposite02 $sha
 ```
+
+#### 只剩部分棱线时，立面能否补回箱心
+
+将[局部可见棱段和两面几何](../software/host_pc/geometry_v11/v20/continuity/flanks.py)作为独立分支。初始候选只给左眼二维区域和可见面组合。每个立面用可信原生 Q6 拟合平面，按 5 × 5 区域等权。平面 `nᵢ·X=cᵢ` 的视差为 `fx·B·(nᵢ·r)/cᵢ`，r 是归一化相机射线。两个平面相交的边只用观测到的像素约束 `r·(cᵢ nⱼ−cⱼ nᵢ)=0`，不要求端点可见。联合求解一个旋转与六个面偏移。顶盖后棱有时能补上被遮的外竖棱，但轮廓本身对所有偏移的共同缩放不敏感，绝对尺度仍靠 Q6。
+
+第一遍定位后，在两眼都能容纳匹配窗的内部重新独立解出一组。右眼灰度仅检查投影。两半各四帧再算箱心与三边，分别要求相对整组偏差不超过距离的 1% 和各边的 3%。[4 项合成测试](../verification/v20_verify/continuity/test_flanks.py)通过。可见顶盖的遮挡例中，初模放大 35% 后仍能还原原结果。去掉唯一补充边界时拒测。
+
+| E97 开发对照 | 成模 /21 | 三边 /21 | 含体积 /21 | 有尺量并成模 /10 | 五项 /10 | 空场误报 /6 |
+|---|---:|---:|---:|---:|---:|---:|
+| 单次原模型 | 19 | 9 | 4 | 10 | 2 | 0 |
+| 局部棱段 | 2 | 0 | 0 | 1 | 0 | 0 |
+| 只平移原模型到新箱心 | 2 | 1 | 1 | 1 | 0 | 0 |
+
+剩下的 19 个候选中，5 个看不全两立面，3 个在首轮面内视差检查就不一致，2 个解算后可见面发生变化，另 7 个分别在边界、视差、投影、几何或覆盖检查被拒。仅有的 2 个交集样本，原算法三边和四项均通过 1 个，替换形状后失去这 1 个。唯一有独立距离读数的交集样本两种算法距离都不达标。**停止把独立两面定尺度当作主方法。** 保留单次与已有三视角闭合对照，继续检验多姿态之间能否形成独立的尺度信息。工作站和原评分未改。
+
+[离线复现](../verification/v20_verify/continuity/partial_bench.py)使用相同白名单，峰值 142.53 MiB。预测 `partial01` 为 `91e53532a9e7bb04ada6946eca74042c430d6bad4155c5597d4859530463ace7`，汇总为 `b839ab3f4891d3d4d4f38dedfa8d926caa4678ea26cf2de234de63109cb4a8bb`。现场可选用[对角两点尺量复核](../verification/teammate_field_kit/v20/10_Reference.html)，不更改过往读数。
+
+```powershell
+python -B -X utf8 "$k/test_flanks.py"
+python -B -X utf8 "$k/partial_bench.py" partial02
+$sha = Read-Host "上一步预测 SHA-256"
+python -s -B -X utf8 "$k/partial_bench.py" partial02 --grade $sha
+```
