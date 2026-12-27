@@ -8,6 +8,7 @@ assert.ok(source.includes('function recordTurn'));
 const {legacy,turns:records,controls}=JSON.parse(fs.readFileSync(0,'utf8'));
 const noop=()=>{},dom={open:false,classList:{toggle:noop}};
 const canvas={style:{},setAttribute:noop,getContext:()=>new Proxy({},{get:()=>noop})};
+let pending=null;
 let posts=0, start=0, now=1, message='', result='', s, race=false, move=false;
 const frame=(r,id)=>{
  const m=structuredClone(r.m);
@@ -28,7 +29,10 @@ const sx={
       assert.equal(o.method,'POST');
       return {m:{phase:'running',request:r.m.request}};
     }
-    if(url==='/state')return {m:{phase:'ready',request:r.m.request,has_report:true}};
+    if(url==='/state'){
+      if(pending)await pending;
+      return {m:{phase:'ready',request:r.m.request,has_report:true}};
+    }
     if(url.startsWith('/observation?')){
       if(race)s.generation++;
       if(move)s.shown=frame(controls[2],9876);
@@ -52,6 +56,41 @@ async function feed(i,count,options={}){
    now+=26;s.onTurnFrame();
    if(s.busy)await new Promise(setImmediate);
  }
+}
+async function whileReading(mode){
+  s.dropRepeat();
+  race=move=false;posts=start=0;result='';message='';
+  s.shown=frame(records[0],id++);
+  let finish;
+  pending=new Promise(resolve=>{finish=resolve});
+  s.startTurns();
+  await feed(0,13);
+  assert.equal(start,1);assert.ok(s.busy);
+  const task=pending;
+  if(mode==='away'){
+    await feed(0,4,{control:records[1]});
+  }else if(mode==='glitch'){
+    await feed(0,1,{control:records[1]});
+  }else{
+    // Advance the fake monotonic clock, not wall time. The receiver keeps
+    // delivering fresh frames even when there is no usable model.
+    await feed(0,2,{partial:true});
+    now+=mode==='short'?300:16000;
+    if(mode!=='reacquire')await feed(0,1,{partial:true});
+  }
+  await feed(0,3);
+  finish();await task;
+  await new Promise(setImmediate);
+  pending=null;
+  assert.equal(s.busy,false);
+  if(mode==='short'||mode==='glitch'){
+    assert.equal(posts,1,message);
+    assert.equal(s.repeatState.total,1);
+  }else{
+    assert.equal(posts,0,'stale observation was added for '+mode);
+    assert.equal(s.repeatState,null);
+    assert.ok(message.includes(mode==='away'?'移动':'15 秒'),message);
+  }
 }
 (async()=>{
  const memo={...legacy[0].receipt,wall_coverage:[{diagnostic_only:true,verified_depth:false,
@@ -123,5 +162,7 @@ async function feed(i,count,options={}){
  assert.equal(posts,0);
  assert.equal(s.repeatState,null);
  assert.ok(message.includes('停止'),message);
+ for(const mode of ['lost','reacquire','away','short','glitch'])await whileReading(mode);
+ console.log('PASS pending measurement vetoes and short recoveries.');
  console.log('PASS same-item guided session, 3 unique automatic measurements, clipped/duplicate/stale frames excluded.');
 })().catch(e=>{console.error(e);process.exitCode=1});

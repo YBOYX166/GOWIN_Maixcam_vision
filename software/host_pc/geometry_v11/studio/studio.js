@@ -1626,22 +1626,39 @@
  }
  function onTurnFrame(){
    const s=turning;
-   if(!s||s.reading||busy||when()<s.waitUntil)return;
-   if(!canRotate()||generation!==s.generation||s.profile!==cameraKey(shown.m)||when()-s.started>180000){
+   if(!s)return;
+   const now=when();
+   if(!canRotate()||generation!==s.generation||s.profile!==cameraKey(shown.m)||now-s.started>180000){
      endTurns('自动复测已停止。请核对连接、机位和当前实物，重新开始。');return;
+   }
+   // Check the previous LIVE observation before accepting a reappearance.
+   // The solver may still be busy when this group becomes ineligible.
+   if(now-s.lastSeen>15000){
+     endTurns('超过 15 秒没有完整模型。本组结束，重新确认实物再测。');return;
    }
    if($('sheet').open){s.anchor=null;return}
    const m=shown.m;
    const a=shown.spatialKind==='cuboid'?turnSample(m,shown.box):null;
-   const state=turnStep(s,a,when());
-   if(state==='wait'){
-     if(!a&&when()-s.lastSeen>15000)
-       endTurns('超过 15 秒没有完整模型。本组结束，重新确认实物再测。');
-     return;
+   if(a&&(!s.seen||a.id!==s.seen.id&&a.crc!==s.seen.crc)){
+     s.seen=a;s.lastSeen=now;
+     if(s.reading){
+       if(turnStable(s.reading,a))s.conflict=null;
+       else{
+         // Two nearby independent poses must agree with each other and
+         // disagree with the request. One noisy pose cannot kill the turn.
+         const old=s.conflict;
+         if(old&&now-old.at<=180&&((a.id-old.pose.id)>>>0)<=6&&turnStable(old.pose,a)){
+           endTurns('静置期间检测到纸箱移动，本组停止。请保持原位直到测量结束。');return;
+         }
+         s.conflict={pose:a,at:now};
+       }
+     }
    }
-   s.lastSeen=when();
+   if(s.reading||busy||now<s.waitUntil)return;
+   const state=turnStep(s,a,now);
+   if(state==='wait')return;
    if(state!=='settle'&&state!=='take'){
-     const now=when(), note=turnHelp(s,a,state);
+     const note=turnHelp(s,a,state);
      if(s.message!==state||now-s.cueAt>=250&&s.cueText!==note){
        write('已记 '+s.prior.length+' / 3。'+note);
        s.cueAt=now;s.cueText=note;
@@ -1651,13 +1668,13 @@
    }
    s.message=state;
    if(state==='take'){
-     s.reading=true;
+     s.reading=a;s.conflict=null;
      void recordTurn(s,a);
    }
  }
  async function recordTurn(s,a){
    const valid=()=>turning===s&&canRotate()&&s.generation===generation&&
-     s.profile===cameraKey(shown.m)&&!$('sheet').open;
+     s.profile===cameraKey(shown.m)&&!$('sheet').open&&when()-s.lastSeen<=15000&&when()-s.started<=180000;
    if(!valid()){endTurns('取景已改变，停止自动复测。');return}
    const index=s.prior.length;
    lock(true);
@@ -1704,7 +1721,7 @@
      if(receipt.summary){
        turning=null;refreshRepeat();write('三视角完成 · 实时画面仍显示当前帧。');showRepeat(receipt);
      }else{
-       s.reading=false;s.lastSeen=when();s.waitUntil=when()+350;
+       s.reading=null;s.conflict=null;s.waitUntil=when()+350;
        refreshRepeat();
        write('已记 '+receipt.total+' / 3。'+(repeatTurn(receipt,true,p.angle)||
          '同一箱子换个角度，保持箱底朝下。与每次视向差至少 15°。'));
