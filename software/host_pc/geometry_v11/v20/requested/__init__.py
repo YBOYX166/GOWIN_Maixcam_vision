@@ -243,6 +243,7 @@ class Session(Angles):
         result["hands_free"] = dict(
             fast_still=self.fast_still,
             rebin=self.rebin,
+            single_pass_review=self.fast_still,
             session=self.timeline.snapshot() if self.log else None,
             tracking=hd._plain(self.track.evidence),
             tracking_error=self.track.failure,

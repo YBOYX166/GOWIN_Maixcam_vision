@@ -50,3 +50,25 @@ foreach ($mode in 'turn','swap','lost') {
 | turn | `967b8f4931bd2c47448592ff81d1f88fff2b839f6d28bdd480da01abc7a9f28a`<br>`3126178241b6a943b603d5f38bb287fb7c986bc1d18020cf57a4a855e4e852f0`<br>`0b8b2f9d1bd72f7318cf0a0454613c1bd9c2f638f463ee3ed505c5242392546d` |
 | swap | `3e2cdfaf1f0a16125e2cd850d9980002b2b06a4bda2757e03a27fce578f06477`<br>`f232abf3b30efaddca8cf7a70998777846ac6f18515bc38164208561fe01aa99`<br>`f3a21ea111b42d18dcf1fe8147f358e800d67004eb174ed89d8d7eb0f96a3073` |
 | lost | `3092b85323a07eac974ee96f771e17af2d9427d360223fa8151426b8c42147ab`<br>`f203ca31e9bda6c2508dc73f319a47d73b0274063c4630a2c84b2766c43045b2`<br>`24073befa17bb0822a9d00dddd2a18204686b130e37c2fa7239614f465666c52` |
+
+## 保持相同判断，合并重复的 LIVE 计算
+
+[单次复核](../software/host_pc/geometry_v11/v20/review_once/__init__.py)按姿态而非候选遍历。一个停靠点只保留 3 张原生可信掩码。原先每种候选会重复构造相同的全窗口、稀疏面和边界检查。现在同一模型和同一帧只做一次，分别输出首个拒绝原因和全部帧的细分记录。每个角度、每个曝光都独立判断，旧模型与联合模型之间不共享检验结论。自动会话的快速路径已用新版，`fast_still=False` 保留旧复核；诊断记录增加复核器版本。
+
+[交替先后顺序的对照](../verification/v20_verify/review_once/paired.py)使用已有的七个三停和缺一角计划，包含所有换物和拒测。核对输入、计划、全部帧和每个拒绝原因，旧版、新版、封存值 **7/7 逐字段一致**。仅复核耗时中位 633.71 降到 244.31 ms，总计 4525.79 降到 1658.23 ms，七次均缩短。进程峰值 152.34 MiB。三个边界测试另覆盖别名、非法标志、缺面、首个冲突与后续冲突、顶面不可观察。接收端原有的三停、移动和错误 CRC 对照仍拒绝原有的 `unobserved_scale`，释放 35,942,400 字节图像。
+
+[通过场景](../verification/v20_verify/analytic_walk/cost.py)单独按上面的已观测请求序号重新生成三停，校验历史和计划摘要一致。该例不进行新的自动选姿计分。独立复核从 433.8 降至 180.1 ms，许可、模型、全部记录相同。再打开解析源核算三个角度里逐项最差的绝对相对误差。联合模型只共享形状，每次中心距单独算。
+
+| 解析场景 811 | 长 % | 宽 % | 高 % | 体积 % | 中心距 % |
+|---|---:|---:|---:|---:|---:|
+| 三次独立初模，各项取最差 | 0.4375 | 1.2611 | 0.3125 | 1.6851 | 0.0579 |
+| 三次联合，各项取最差 | 0.2900 | 0.6690 | 0.0355 | 0.9968 | 0.0399 |
+
+这是一只模拟物体，Q6 直接带有已知投影的深度信号，不能代表双摄匹配误差。上一表的 576 帧测试在合并前进行，不能将本表复核节省的时间直接折算成屏幕帧率。
+
+```powershell
+python -B -X utf8 verification/v20_verify/review_once/test_review.py -v
+python -B -X utf8 verification/v20_verify/review_once/paired.py
+python -B -X utf8 verification/v20_verify/analytic_walk/cost.py
+python -B -X utf8 verification/v20_verify/requested/test_book.py
+```

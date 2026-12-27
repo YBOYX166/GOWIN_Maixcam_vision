@@ -5,6 +5,7 @@ from copy import deepcopy
 from threading import Lock
 from time import perf_counter
 from .. import trackproof as tp, constrained, hd_probe, hd, still_fast, floor_shift
+from .. import review_once
 from ..auto_pose.timeline import Request
 from ...panels import need
 
@@ -93,7 +94,10 @@ class CaptureBook:
                 else:
                     prepared = self.engine.prepare(visit.images[:8], self.cam)
                 final = visit.images[8:]
-                independent = constrained._one(prepared.initial, self.cam, list(final))
+                if self.engine is still_fast:
+                    independent = review_once.one(prepared.initial, self.cam, review_once.planes(final))
+                else:
+                    independent = constrained._one(prepared.initial, self.cam, list(final))
                 visible = prepared.ordinary and independent["strict"]
                 reason = independent["reason"] if prepared.ordinary else prepared.reason
                 # Prior checks need stamps, eye hashes and times, not the raw burst.
@@ -150,7 +154,8 @@ class CaptureBook:
                     need(not self.abort, "cancelled")
                     self._retire_arrays()
                 del visits
-                result = constrained.review(plan, held, independent=True)
+                reviewer = review_once if self.engine is still_fast else constrained
+                result = reviewer.review(plan, held, independent=True)
                 del held
                 hint = floor_shift.guidance(diagnostic, result)
                 if hint is not None:
@@ -160,6 +165,7 @@ class CaptureBook:
                     visit_sha=stamps,
                     plan=plan.digest,
                     solver=self.detector,
+                    reviewer=reviewer.__name__.rsplit(".",1)[-1],
                     hypothesis_only=True,
                 )
                 result.update(
