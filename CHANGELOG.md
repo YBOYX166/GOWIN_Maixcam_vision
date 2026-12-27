@@ -4,6 +4,12 @@
 
 ## 2026-12-27 · 走廊实拍选型与工作站计量
 
+### 第 241 次 · 发布实拍选型、可复现工具及失败分支
+
+- [完整结果](docs/V19_REAL_GEOMETRY_SELECTION.md)按 10 组有尺量、11 组早期实拍和 6 组空场分别记录。统一对比直线、角点、支撑面、直接灰度、纹理对应、外沿和空场辅助。锁定自动主解，未采用能多报一个箱子却无法排除印刷平面的候选。
+- [预测](verification/v19_verify/duel_run.py)、[评分](verification/v19_verify/duel_score.py)、[核对](verification/v19_verify/duel_table.py)分开运行。最终导出结果另查[接口检查](verification/v19_verify/action_export.py)。本机封存摘要在报告末尾，仓库不含实拍数据。
+- [多视角](verification/v19_verify/duel_mv.py)共享跨度让尺量三边多过一组，双向验收与只取一个搭档后的收益未保持。未给在线系统增加自动跨物体合并。[三次复测数值试验](verification/v19_verify/duel_repeat.py)保留原有中位数规则，重复组合不得当成独立实测。
+
 ### 第 240 次 · 让静置测量使用自动建模的主解，增加双面取景建议
 
 - **触发条件**　[42 帧静置入口](software/host_pc/geometry_v11/studio/high_exposure.py)在已注册、开启前后半窗核对、无空场的精测会话中，改用[联合精测](software/host_pc/geometry_v11/v19/precision_action.py)。每次用刚收到的 8 对重建。不能沿用上一次的尺寸，左右任一原图流重复都拒绝。旧 30 帧、空场、手动两姿态入口保持原样。
