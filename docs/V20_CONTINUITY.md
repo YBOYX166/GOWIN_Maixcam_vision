@@ -109,3 +109,37 @@ python -B -X utf8 "$p/anchor_trials.py" prediction_anchor02
 $sha = Read-Host '上一步 prediction 行末 SHA-256'
 python -B -X utf8 "$p/anchor_score.py" prediction_anchor02 $sha
 ```
+
+## 地面和顶盖平行时，能否独立测高
+
+**不切换工作站算法。** [测高实验](../software/host_pc/geometry_v11/v20/levels/__init__.py)用原模型投影划定取样区。地面取两眼都在箱体包围范围以外的点，箱顶取两眼都能容纳匹配窗的点。每次有 8 对曝光，至少 5 次可信，前后半组分别至少有 2 次。每个可信样本还要按实测视差复核右眼窗口。计算时不读尺量高度。两个采集来源独立计分。
+
+在校正相机中令 `r=((u-cx)/fx,(v-cy)/fy,1)`，`F=fx·B`。沿同一条射线，先减去标定水平主点差。地面视差为 `g·r`，顶面视差为 `d`。机高为 `h=F/‖g‖`，顶盖平行且相机在顶面上方时，`H=h·(1−g·r/d)`。这是由地面拟合外推到箱顶像素的地面视差，计算不需要看到被纸箱遮住的地面。按顶面 4 × 4 区域等权取中位，要求两次半组的高度与整组都相差不超过 3%。用所有选定射线检查视差残差。仅在满足这些条件时，实验才保留原底面八角中的四个底点，沿竖直方向更新顶点，再重算中心和体积。没有更改实物标签、标定和原始五项评分口径。
+
+| 证据 | 独立高度 | 主要阻碍 | 替换原高度后的结果 |
+|---|---:|---|---|
+| VGA 开发实拍，19 个已建模型 | 0/19 | 2 个看不见顶面，5 个无完整窗口，6 个地面支持不足，3 个顶面冲突，2 个时间不稳，1 个取样太集中 | 21 次有箱摆放中，原高度通过 10 次，三边 9 次，加体积 4 次。10 次有尺量的五项仍为 2 次。另有 6 次空场无误报 |
+| 720p 合成，21 个独立初模 | 4/21 | 14 个无完整顶面窗口，3 个顶面冲突 | 初始五项 12/21，替换后 11/21。4 个变化的姿态虽都通过后续 Q6 检查，高度误差中位仍从 0.5627% 升至 1.3835%，体积从 0.8400% 升至 2.1654% |
+
+高清组包含 5 个同箱组合和 2 个换箱组合。上表按每次取景时的实际物体独立评分。测高程序还尝试先用两次估高，再检查第三次，三次轮换。7 组均缺少三个独立合格顶面，未进入三停拟合，不能据此证明识别换箱成功。空场只用于核对没有起点时的拒绝。高清候选数值过线、后三帧相容和正式准入是不同指标。即使名义分辨率足够，顶面在小俯角下也可能过窄。
+
+[解析反例](../verification/v20_verify/levels/test_levels.py)含主点差、滚转、输入高度和初始框高度不同、第三停冲突、重复帧及前后时间变化。VGA [预测与评分](../verification/v20_verify/levels/vga.py)使用原有 E97 白名单。高清[预测与评分](../verification/v20_verify/levels/hd.py)只读已封存的三个合成开发包，沿用原始输入摘要和已提交初模。两次预测峰值分别为 145.60、193.36 MiB，预测和评分分进程。结果均为开发对照，不是新采集或盲测。
+
+| 本地回执 | 预测 SHA-256 | 评分 SHA-256 |
+|---|---|---|
+| VGA level01 | `44966481ec34d51d29d1a882e3a8378b69520d102dbc94362a56abc2d323d9d1` | `178e53c3db2cfe309214d2326ea97cbf0c92ae6c70c2af5dbdfdd620ee6c0367` |
+| 720p prediction_level01 | `b766ae85c79bb7765827d6ab858314b1af2a49a8a77b05f0498689918aba2dda` | `5e45938f6644a551628fa83730230fcb084879bf804a3ffba962e329f790e3f6` |
+
+```powershell
+$env:OPENBLAS_NUM_THREADS = "1"
+$env:MKL_NUM_THREADS = "1"
+$env:OMP_NUM_THREADS = "1"
+$p = "verification/v20_verify/levels"
+python -B -X utf8 "$p/test_levels.py" -v
+python -B -X utf8 "$p/vga.py" level02
+$seal = Read-Host "本次 heights.json 的 SHA-256"
+python -s -B -X utf8 "$p/vga.py" level02 --grade $seal
+python -B -X utf8 "$p/hd.py" prediction_level02
+$seal = Read-Host "本次 levels.json 的 SHA-256"
+python -B -X utf8 "$p/hd.py" prediction_level02 --grade $seal
+```
