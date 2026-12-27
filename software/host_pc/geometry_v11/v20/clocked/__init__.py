@@ -15,9 +15,14 @@ def compose(script):
         ),
         (
             "const f={id,chip,done,flags,arrival,transition,words:",
-            "const due=plan(done,dt,!!previous&&d===1&&!overdue);\n   const f={id,chip,done,flags,arrival,transition,due,words:",
+            # Advance the cadence even on a promotion. Only this exposure
+            # loses its optional wait. A later negative still revokes it
+            # before any queued frame can claim a measurement.
+            "const due=plan(done,dt,!!previous&&d===1&&!overdue);\n"
+            "   const promoted=(flags&3)>(previous ? previous.flags&3 : 0);\n"
+            "   const f={id,chip,done,flags,arrival,transition,due,promoted,words:",
         ),
-        ("!overdue&&!f.transition&&age>=0&&age<MIN_AGE", "!overdue&&age>=0&&now+zero<f.due"),
+        ("!overdue&&!f.transition&&age>=0&&age<MIN_AGE", "!overdue&&!f.promoted&&age>=0&&now+zero<f.due"),
         ("N=W*H,MIN_AGE=16;", "N=W*H;"),
     ):
         need(script.count(marker) == 1, "unexpected_presentation_layer")
