@@ -42,11 +42,15 @@ def inspect(first):
 
 def prepare(first, cam):
     """Use the frozen occupancy, train/check split, contour and plane gates."""
+    return _prepare(first, cam, r.extent.Occupancy)
+
+
+def _prepare(first, cam, reader):
     cam = r.hd.camera(cam, require_hd=True)
     signatures = inspect(first)
     reason = "ok"
     try:
-        columns = r.extent.Occupancy(r.extent.Scene(first, cam))
+        columns = reader(r.extent.Scene(first, cam))
         try:
             vertices = columns.start().points()
             seed = dict(r.hd.geometry(dict(corners=vertices), cam), method="walls")
