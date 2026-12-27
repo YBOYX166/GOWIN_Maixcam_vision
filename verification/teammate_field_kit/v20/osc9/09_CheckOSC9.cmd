@@ -1,0 +1,11 @@
+@echo off
+setlocal
+chcp 65001 >nul
+cd /d "%~dp0"
+set "PYTHONUTF8=1"
+set "PYTHONNOUSERSITE=1"
+python -s -B -X utf8 -u capture_osc9.py check
+set "ERR=%ERRORLEVEL%"
+echo.
+pause
+exit /b %ERR%
