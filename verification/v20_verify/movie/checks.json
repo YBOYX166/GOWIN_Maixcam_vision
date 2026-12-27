@@ -1,0 +1,50 @@
+{
+  "kind": "movie_hd_osh4_11_v1-preflight",
+  "note": "Manual summary of the independent Python test outputs. No launch of the HD renderer, trial.exe or board, no scoring.",
+  "source_sha256": {
+    "movie_motion.py": "d1f43a3a9a86d1e41e9af1c69fe994dddddce45207d786f304625868bc7db7de",
+    "movie_reader.py": "bc58eeced1a1cf5253ab4fcbd5c657511429107fac7b525df931abbaf7c4f44c",
+    "movie_stage.py": "53486059bb7ef4ecc3424fc18ae0061ea2758cd4d4ae78f90c09ccc710a39a35",
+    "test_movie_reader.py": "31344ca5bfabf1e5a4fcbb78391b6df995575b20c9f240628136d7e28c6f9a66",
+    "test_movie.py": "0002d86f34699a0de8754c8f8706cecd6539894faa62d63236a3b400109375fb"
+  },
+  "synthetic": true,
+  "blind": false,
+  "physical": false,
+  "rtl_executed": false,
+  "performance_measured": false,
+  "accuracy_measured": false,
+  "owner": {
+    "entry": "test_movie.py",
+    "tests": 8,
+    "failed": 0,
+    "seconds": 3.69,
+    "optical_unit_shape": [
+      45,
+      80
+    ],
+    "ephemeral_initial_only": true
+  },
+  "reader": {
+    "entry": "test_movie_reader.py",
+    "tests": 7,
+    "failed": 0,
+    "seconds": 4.423,
+    "wire_unit_shape": [
+      6,
+      8
+    ],
+    "ledger_sizes": [
+      22,
+      11,
+      605
+    ],
+    "real_trial_log_syntax_only": true,
+    "prediction_labels_available": false
+  },
+  "additional_projection_only": {
+    "procedural_seeds": 100,
+    "rejected": 0,
+    "scope": "Stopped-pose native and rectified aperture and entry/exit clearance only. No rendered pixels or solver calls; no retained seed selected."
+  }
+}
