@@ -143,6 +143,7 @@ class Stream:
                 from .surface_stage import Marker
                 self.marker = Marker()
         self.auto = None
+        self._registered = automatic and registration_grid is not None
         if automatic:
             if registration_grid is None:
                 from .automatic import Automatic
@@ -190,6 +191,20 @@ class Stream:
             self.output = value
             self.ready.notify_all()
 
+    def _collect_withdrawn(self):
+        # Only the panel thread owns session state. After reset, the old
+        # worker may still be unwinding an eight-exposure search. Keep the
+        # slot until it is done, but don't pin its result until the next
+        # good exposure. Current jobs still need the normal admission path.
+        if not self._registered:
+            return
+        session = self.auto
+        pending = session.pending
+        if (pending is not None and pending.serial != session.serial
+                and session.job is not None and session.job.done()):
+            session._advance(time.perf_counter())
+            self.rates.totals["collected_after_reset"] += 1
+
     def run(self):
         prev = None
         ready = getattr(self.rx, "frame_ready", None)
@@ -215,19 +230,21 @@ class Stream:
                             self.optical.reset()
                         self.publish(None)
                         prev = None
+                    self._collect_withdrawn()
                     (ready.wait(.025) if ready is not None else self.stop.wait(.003))
                     continue
+                self._collect_withdrawn()
                 if (self.available is not None and
                         self.available(prev, gen, ring, time.perf_counter())):
                     # The newest remains in the receiver. On the next loop
                     # process it immediately, without requesting a new packet.
                     ring = ring[:-1]
                     self.rates.totals["adjacent_analysis"] += 1
-                f = ring[-1]
-                key = d.tag(f)
+                key = d.tag(ring[-1])
                 if prev == (gen, key):
                     (ready.wait(.025) if ready is not None else self.stop.wait(.0015))
                     continue
+                f = ring[-1]
                 prev = gen, key
                 start = time.perf_counter()
                 stats = self.rates.rates()
@@ -289,6 +306,10 @@ class Stream:
                                                    before_surface, now, time.perf_counter()))
                 if self.observer:
                     self.observer(gen, ring, meta)
+                # The receiver, handoff and submitted jobs own their inputs.
+                # An idle panel or a run of dark frames must not keep another
+                # reference to the previous unpacked planes or raw exposure.
+                ring = f = prepared = planes = request = outcome = meta = None
         except Exception as exc:
             self.fault = type(exc).__name__+" "+str(exc)[:120]
             import traceback
