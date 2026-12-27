@@ -118,6 +118,42 @@ class Angles(unittest.TestCase):
         meas = sample(pts,VGA)
         self.assertIsNone(tour.plan(pts,VGA,[meas]))
 
+    def test_corridor_is_one_monotone_interval(self):
+        yaw = np.linspace(32.,42.,len(tour.HAND))
+        routes = np.full(len(yaw),40.)
+        self.assertIsNone(tour._corridor(yaw,routes))
+        routes[10] = 0.
+        self.assertIsNone(tour._corridor(yaw,routes))
+        routes[10:13] = 40.
+        routes[13:] = 0.
+        self.assertEqual(tour._corridor(yaw,routes)[1],[33,37])
+        self.assertEqual(tour._corridor(yaw[::-1],routes[::-1])[1],[33,37])
+        self.assertIsNone(tour._corridor(abs(yaw-38.),routes))
+
+    def test_optional_aim_cannot_displace_a_wider_view(self):
+        pts = fixture(HD,34.,depth=2100.)["corners"]
+        arc = tour.Arc(pts,HD,[sample(pts,HD)])
+        widths, sep, routes = arc.routes()
+        # Isolate the ranking rule with one hospitable but narrow window.
+        wide,thin = (tour.COMMANDS.tolist().index(a) for a in (29,23))
+        widths[:] = 0.
+        widths[wide],widths[thin] = 70.,26.
+        sep[:] = 20.
+        routes[:] = 0.
+        routes[thin,:14] = 55.
+        arc.routes = lambda: (widths,sep,routes)
+        self.assertEqual(tour._recommend(arc)["angle_deg"],29)
+        alt = tour._recommend(arc,prefer_corridor=True)
+        self.assertEqual(alt["angle_deg"],23)
+        self.assertIsNone(alt["third_min_face_px"])
+        self.assertFalse(alt["future_opening"])
+        self.assertIsNotNone(alt["aim_deg"])
+        routes[thin,:] = 55.
+        full = tour._recommend(arc)
+        self.assertTrue(full["future_opening"])
+        self.assertEqual(full["angle_deg"],23)
+        self.assertIsNone(full["aim_deg"])
+
 
 if __name__ == "__main__":
     unittest.main()

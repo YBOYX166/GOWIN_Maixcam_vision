@@ -1667,7 +1667,8 @@
    const cue=memo?.next_view;
    if(!cue||!cue.simulated||cue.accuracy_verified!==false||![1,2].includes(memo.total)||
       !['left','right'].includes(cue.away)||!Number.isInteger(cue.angle_deg)||
-      cue.angle_deg<20||cue.angle_deg>60||cue.angle_deg%5||
+      cue.angle_deg<20||cue.angle_deg>60||
+      (cue.angle_deg%5&&!(memo.guided===true&&cue.support_checked===true))||
       !Number.isInteger(cue.min_face_px)||cue.min_face_px<22||
       !Number.isInteger(cue.separation_deg)||cue.separation_deg<15)return '';
    const side=cue.away==='left'?'左端':'右端';
@@ -1676,8 +1677,14 @@
    if(memo.guided===true&&cue.support_checked===true&&Array.isArray(band)&&band.length===2&&
       band.every(Number.isInteger)&&band[0]>=0&&band[0]<band[1]&&band[1]<=90){
      const read=Number.isFinite(current)&&current>=0&&current<=90?'当前约 '+Math.round(current)+'°，':'';
-     const target='宽面正对为 0°，'+read+'建议停在 '+band[0]+'°～'+band[1]+'°。';
-     const next=memo.total!==1?'':cue.future_opening===true?
+     const aim=cue.aim_deg;
+     const partial=memo.total===1&&cue.future_opening===false&&cue.third_min_face_px===null&&
+       Array.isArray(aim)&&aim.length===2&&aim.every(Number.isInteger)&&
+       band[0]<=aim[0]&&aim[1]<=band[1]&&aim[1]-aim[0]>=3;
+     const range=partial?aim:band;
+     const target='宽面正对为 0°，'+read+'建议停在 '+range[0]+'°～'+range[1]+'°。'+
+       (partial?'到位后还需核对第三个角度。':'');
+     const next=memo.total!==1||partial?'':cue.future_opening===true?
        '预计还能转到第三个角度。':'转好后再判断第三个角度。';
      if(brief)return faceNote(memo)+'从上次静置位置'+turn+'，松手静置。'+target;
      return '从第 '+memo.total+' 次静置位置'+turn+'。'+target+next+

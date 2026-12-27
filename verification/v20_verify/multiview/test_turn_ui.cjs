@@ -66,6 +66,17 @@ async function feed(i,count,options={}){
  assert.ok(s.repeatTurn(memo,true,22.6).includes('当前约 23°'));
  assert.ok(s.repeatTurn(memo,true,22.6).includes('宽面正对为 0°'));
  assert.ok(s.repeatTurn(memo).includes('第三个角度'));
+ const narrow={...memo,next_view:{...memo.next_view,angle_deg:23,bearing_window_deg:[33,44],
+    future_opening:false,third_min_face_px:null,aim_deg:[36,40]}};
+ assert.ok(s.repeatTurn(narrow,true,29).includes('转约 23°'));
+ assert.ok(s.repeatTurn(narrow,true,29).includes('36°～40°'));
+ assert.ok(s.repeatTurn(narrow,true,29).includes('还需核对第三个角度'));
+ assert.ok(!s.repeatTurn(narrow).includes('预计还能'));
+ assert.equal(s.repeatTurn({...narrow,guided:false}),'');
+ for(const invalid of [[36,60],[36,37],[-1,37],{},'oops']){
+   const bad={...narrow,next_view:{...narrow.next_view,aim_deg:invalid}};
+   assert.ok(s.repeatTurn(bad).includes('33°～44°'));
+ }
  assert.ok(!s.repeatTurn(memo,true,NaN).includes('当前约'));
  for(const band of [null,[10,NaN],[30,15],[0,91],[-1,40]]){
    const bad={...memo,next_view:{...memo.next_view,bearing_window_deg:band}};

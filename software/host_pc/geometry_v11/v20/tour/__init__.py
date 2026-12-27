@@ -13,7 +13,7 @@ from .. import multiview as mv
 
 
 # Legal relative turns are the same commands shown by the workstation.
-COMMANDS = q.CANDIDATES[abs(q.CANDIDATES) >= 20]
+COMMANDS = np.r_[np.arange(-60,-19),np.arange(20,61)]
 DELTA = np.rint(COMMANDS/q.STEP).astype(int)
 R = int(q.TOLERANCE/q.STEP)
 HAND = np.arange(-R, R+1)
@@ -139,35 +139,43 @@ class Arc:
         return np.minimum(delta, abs(a+b-90.)) if self.nearly else delta
 
     def options(self, starts, *, first=False, support=True):
-        """Return an aperture and separation for each start/command pair."""
+        """Test each possible endpoint once, then slide the error window."""
         starts = np.asarray(starts, dtype=int)
-        origin = starts[:,None,None]
-        move = DELTA[None,:,None]+HAND
+        move = np.arange(-q.LIMIT, q.LIMIT+1)[None,:]
+        origin = starts[:,None]
         dst = origin+move
         lo, hi = np.minimum(origin, dst), np.maximum(origin, dst)
         ok = self.bad[hi+1] == self.bad[lo]
         if first:
             need(np.all(starts == ZERO), "bad_start")
-            ok &= self.direct[move+q.LIMIT]
+            ok &= self.direct
         else:
             # Recompute the screen ends in BOTH eyes from the second pose.
             for side in (0,1):
                 for ids, sense in ((self.hi,1), (self.lo,-1)):
-                    idx = ids[starts,side,None,None]
-                    ok &= ((self.z[dst, idx]-self.z[origin, idx])*(sense*move)>1.e-8)
+                    idx = ids[starts,side,None]
+                    ok &= ((self.z[dst,idx]-self.z[origin,idx])*(sense*move)>1.e-8)
         if support:
             ok &= self.witness[dst]
         sep = self.separation[dst]
         if not first:
             sep = np.minimum(sep, self.gap(self.yaw[origin], self.yaw[dst]))
-        gap, width = sep.min(2), self.width[dst].min(2)
-        allowed = ok.all(2) & (gap>=mv.MIN_SEPARATION+1.e-7) & (width>=q.MIN_SPAN+1.e-7)
-        return np.where(allowed,width,0.), gap
+        width = np.where(ok, self.width[dst], 0.)
 
-    def choices(self, *, support=True):
+        def worst(a):
+            # Sliding windows share storage. Select columns only *after*
+            # reduction to avoid an nStart x nCommand x nError allocation.
+            windows = np.lib.stride_tricks.sliding_window_view(a,len(HAND),axis=1)
+            return windows.min(2)[:,DELTA+q.LIMIT-R]
+
+        gap, width = worst(sep), worst(width)
+        allowed = (gap>=mv.MIN_SEPARATION+1.e-7) & (width>=q.MIN_SPAN+1.e-7)
+        return np.where(allowed,width,0.),gap
+
+    def routes(self, *, support=True):
         aperture, sep = self.options([ZERO], first=True, support=support)
         width = aperture[0]
-        third = np.zeros_like(width)
+        third = np.zeros((len(COMMANDS), len(HAND)))
         active = np.flatnonzero(width)
         if self.count == 1 and len(active):
             # For every second pose within tolerance, there must exist a
@@ -176,26 +184,76 @@ class Arc:
             angle = ZERO+DELTA[active,None]+HAND
             unique, index = np.unique(angle.ravel(), return_inverse=True)
             future = self.options(unique, support=support)[0].max(1)
-            third[active] = future[index].reshape(angle.shape).min(1)
+            third[active] = future[index].reshape(angle.shape)
         return width, sep[0], third
+
+    def choices(self, *, support=True):
+        width, sep, routes = self.routes(support=support)
+        return width, sep, routes.min(1)
+
+
+def _corridor(yaw, routes):
+    """An optional aiming aid only. A partial route is never a guarantee."""
+    # Don't join two disjoint strips across an unreachable intermediate pose.
+    if not routes.any() or routes.all():
+        return None
+    cuts = np.flatnonzero(np.diff(np.r_[False,routes>0.,False]))
+    best = None
+    for a,b in cuts.reshape(-1,2):
+        # At least five degrees of adjacent reachable grid points. Require
+        # a monotone readout so that the displayed angle isn't ambiguous.
+        if (b-a-1)*q.STEP < q.TOLERANCE:
+            continue
+        slope = np.diff(yaw)
+        if not ((slope>0.).all() or (slope<0.).all()):
+            continue
+        lo,hi = float(yaw[a:b].min()),float(yaw[a:b].max())
+        lower,upper = int(np.ceil(lo+.5)),int(np.floor(hi-.5))
+        # Allow for nearest-integer display. A bearing in this interval
+        # can still change at the next *measurement*, so always replan.
+        if upper-lower < 3:
+            continue
+        score = (float(routes[a:b].min()),int(b-a),-abs(int(a+b-1)-2*R))
+        if best is None or score>best[0]:
+            best = (score,[lower,upper])
+    return best
 
 
 def plan(corners, cam, previous):
     """Return one direction, never a fitted shape, invented angle or depth."""
-    arc = Arc(corners, cam, previous)
-    width, sep, future = arc.choices()
+    return _recommend(Arc(corners, cam, previous))
+
+
+def _recommend(arc, *, prefer_corridor=False):
+    """prefer_corridor is an offline negative control, never a station flag."""
+    width, sep, routes = arc.routes()
     candidates = np.flatnonzero(width)
     if not len(candidates):
         return None
+    future = routes.min(1)
+    aiming = {}
+    if not future.any() and arc.count == 1:
+        for j in candidates:
+            band = _corridor(arc.yaw[ZERO+DELTA[j]+HAND],routes[j])
+            if band is not None:
+                aiming[j] = band
+
     def score(i):
         both = min(width[i],future[i]) if future[i] else width[i]
-        return (future[i]>0, both, width[i], min(sep[i],mv.MIN_SEPARATION+q.TOLERANCE),
+        # A partial route must not cost us the clear immediate view. A
+        # complete route still maximises the worst of its two apertures.
+        if prefer_corridor and i in aiming:
+            both = min(width[i],aiming[i][0][0])
+        return (future[i]>0, prefer_corridor and i in aiming, both, width[i],
+                min(sep[i],mv.MIN_SEPARATION+q.TOLERANCE),
                 -abs(COMMANDS[i]))
+
     i = max(candidates, key=score)
     turn = int(COMMANDS[i])
     predicted = arc.yaw[ZERO+DELTA[i]+HAND]
     return dict(away="right" if turn>0 else "left", angle_deg=abs(turn),
                 bearing_window_deg=[int(np.floor(predicted.min())), int(np.ceil(predicted.max()))],
+                aim_deg=aiming[i][1] if i in aiming else None,
                 min_face_px=int(np.floor(width[i])), separation_deg=int(np.floor(sep[i])),
                 tolerance_deg=q.TOLERANCE, future_opening=bool(future[i]),
                 third_min_face_px=int(np.floor(future[i])) if future[i] else None,

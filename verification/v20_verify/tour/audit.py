@@ -20,7 +20,7 @@ def run(roll):
     from geometry_v11.v20 import multiview as mv
 
     need(len(rows) == {"e97":27,"hd":21}[roll], "wrong_denominator")
-    count, elapsed, margins = Counter(), [], []
+    count, elapsed, margins, widths = Counter(), [], [], []
     for model, cam in rows:
         if not model or "dims" not in model:
             count["no_pose"] += 1
@@ -41,7 +41,16 @@ def run(roll):
         elapsed.append(1000.*(perf_counter()-start))
         count["pose"] += 1
         arc = tour.Arc(corners,cam,previous)
-        w, sep, future = arc.choices()
+        w, sep, routes = arc.routes()
+        future = routes.min(1)
+        aggressive = tour._recommend(arc,prefer_corridor=True)
+        if aggressive and aggressive["aim_deg"]:
+            need(new and not new["future_opening"], "unexpected_control")
+            def at(cue):
+                angle = cue["angle_deg"]*(1 if cue["away"]=="right" else -1)
+                return w[tour.COMMANDS.tolist().index(angle)]
+            count["control_aim_only"] += 1
+            widths.append((at(new),at(aggressive)))
         pair, fallback = [], []
         for name, choice in (("old",old),("new",new)):
             immediate = complete = False
@@ -61,6 +70,11 @@ def run(roll):
                     need(choice["future_opening"]==bool(complete) and immediate
                          and choice["min_face_px"]==int(w[i]) and choice["support_checked"]
                          and choice["separation_deg"]==int(sep[i]), "wrong_cue")
+                    if choice["aim_deg"]:
+                        need(not complete and choice["third_min_face_px"] is None, "partial_is_not_full")
+                        count["aim_only"] += 1
+                    if not complete:
+                        need(w[i] >= w.max()-1.e-7, "unnecessary_aperture_loss")
                 fallback.append(w[i])
                 pair.append(min(w[i],future[i]))
             else:
@@ -76,6 +90,9 @@ def run(roll):
         count["pair_loss"] += int(pair[0]>0 and pair[1]==0)
         count["first_loss"] += int(fallback[0]>0 and fallback[1]==0)
     print(roll,dict(count))
+    if widths:
+        print("partial_width_px_min_median_widest_aim",
+              np.round(np.percentile(widths,[0,50],axis=0),3).tolist())
     if margins:
         print("common_tightest_px_min_median_old_new",
               np.round(np.percentile(margins,[0,50],axis=0),3).tolist())
