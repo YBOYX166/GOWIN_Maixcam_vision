@@ -1,0 +1,179 @@
+{
+  "source": {
+    "frequency": 10000000,
+    "start": 229964.0589128,
+    "stop": 230026.0765322,
+    "period": 0.02402542372881356,
+    "cpu": 54.6875,
+    "count": 4547526,
+    "sleeps": 1678,
+    "blocks": 113745
+  },
+  "checks": {
+    "no_packet_loss": true,
+    "tx_clock": true,
+    "sequences": true,
+    "unique_patterns": true,
+    "chronological": true,
+    "bounded": true,
+    "fps": false,
+    "picture": true,
+    "history": true,
+    "no_error": true,
+    "decisions": true,
+    "empty": true,
+    "no_stale": true
+  },
+  "bands": [
+    {
+      "first": 12,
+      "empty_seq": 827,
+      "n": 694,
+      "diagnostic_draw_ms": 2975.179,
+      "geometric_result_ms": 2960.094,
+      "geometry_complete": true,
+      "visible": 694,
+      "retired": true
+    },
+    {
+      "first": 838,
+      "empty_seq": 1653,
+      "n": 690,
+      "diagnostic_draw_ms": 3354.697,
+      "geometric_result_ms": 3333.774,
+      "geometry_complete": true,
+      "visible": 690,
+      "retired": true
+    },
+    {
+      "first": 1664,
+      "empty_seq": 2490,
+      "n": 643,
+      "diagnostic_draw_ms": null,
+      "geometric_result_ms": 4742.377,
+      "geometry_complete": true,
+      "visible": 0,
+      "retired": true
+    }
+  ],
+  "min_rates": {
+    "source": {
+      "ordered": true,
+      "minimum": {
+        "1": 33,
+        "5": 188,
+        "10": 389
+      },
+      "internal": {
+        "1": 33,
+        "5": 188,
+        "10": 389
+      },
+      "gaps_ms": [
+        24.0254,
+        28.7245,
+        34.8971,
+        47.2875
+      ],
+      "ok": false
+    },
+    "host": {
+      "ordered": true,
+      "minimum": {
+        "1": 32,
+        "5": 188,
+        "10": 389
+      },
+      "internal": {
+        "1": 32,
+        "5": 188,
+        "10": 389
+      },
+      "gaps_ms": [
+        24.3095,
+        30.843,
+        36.4766,
+        57.864
+      ],
+      "ok": false
+    },
+    "browser": {
+      "ordered": true,
+      "minimum": {
+        "1": 32,
+        "5": 187,
+        "10": 388
+      },
+      "internal": {
+        "1": 32,
+        "5": 187,
+        "10": 388
+      },
+      "gaps_ms": [
+        24.1,
+        41.51,
+        48.4,
+        69.3
+      ],
+      "ok": false
+    },
+    "ack": {
+      "ordered": true,
+      "minimum": {
+        "1": 32,
+        "5": 187,
+        "10": 388
+      },
+      "internal": {
+        "1": 32,
+        "5": 187,
+        "10": 388
+      },
+      "gaps_ms": [
+        24.0809,
+        41.4846,
+        48.2896,
+        70.5584
+      ],
+      "ok": false
+    }
+  },
+  "draws": 2500,
+  "templates": 44,
+  "args": {
+    "suite": "material_mid",
+    "seal": "2dcd4dabc9f78191a848255eb506a2115505d587f59158707428a37219545194",
+    "block": 0,
+    "mode": "extent",
+    "minute": true,
+    "capture_clock": true,
+    "dedicated_sender": false
+  },
+  "fps": 40.29990843017293,
+  "receive_to_ack_ms": [
+    23.8776,
+    40.4552,
+    47.0873,
+    62.5465
+  ],
+  "grid": "60dd49d818ddfdf10eae17a9a96d5b7bb77a9e6aa269fed5ede361ead89d847c",
+  "unchanged": true,
+  "signature": "e5da7ee19479b85685355568c2f0e98d7e11de9be5c6ff2b521dc98cd88e467f",
+  "synthetic": true,
+  "metric_authorized": false,
+  "physical": false,
+  "blind": false,
+  "minute_transport": false,
+  "identity_reason": "unobserved_scale",
+  "local_compare": "multi_chain/compare.py 20261227_233210_060457 c6125c9f5f549b429decb0931ab5fb6856e30658fa69a86916ee6fc66fcf5f14 material_reach2 7bd98b5c87c1d3582bef319184615fa87fb44445c2da82003b37f790301aa1f0",
+  "local_results": {
+    "current": false,
+    "eligible": false,
+    "empty_frames": 33,
+    "frames": 2500,
+    "identical_poses": 3,
+    "identical_proposals": 3,
+    "metric_authorized": false,
+    "minute_transport": false
+  }
+}
