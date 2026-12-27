@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>OmniStereo · 三视角建模复核</title>
+<style>
+*{box-sizing:border-box} :root{color-scheme:dark;--fg:#ecf6fc;--sub:#aac0cc;--rule:#253949;--mint:#57e2c0;--cyan:#7cc6fa;--card:#101f2b}
+body{background:#08131d;color:var(--fg);margin:0;font:14px/1.55 system-ui,"Microsoft YaHei UI",sans-serif;font-variant-numeric:tabular-nums}
+button{font:inherit;color:inherit;cursor:pointer;background:transparent;border:1px solid transparent;border-radius:6px;padding:6px 12px}
+button:hover{color:var(--mint);background:#1a3141}
+button:focus-visible,canvas:focus-visible{outline:3px solid #8ce4fa}
+button[aria-pressed=true]{color:var(--mint);background:#163734;border-color:#398370}
+button[aria-pressed=true]:hover{background:#23443e}
+main{margin:auto;max-width:1750px;padding:0 clamp(14px,2.6vw,46px) 20px}
+header,.row,.controls,.choice,.brand,.tag{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+header{padding:16px 0;border-bottom:1px solid var(--rule)}
+.brand b{font-size:22px;font-weight:650;letter-spacing:-.7px}
+.brand span{padding-left:14px;margin-left:4px;border-left:1px solid #385465;letter-spacing:.07em;color:var(--sub)}
+.tag{gap:14px;color:var(--sub)}
+.tag i{font-style:normal;background:#3a2c1d;padding:4px 12px;border-radius:6px;color:#ffcb87}
+
+h1,h2,p{margin:0}h1{font-size:clamp(20px,1.7vw,28px);font-weight:600;letter-spacing:.025em}h2{font-size:17px;font-weight:600}
+.hero{margin:17px 0 14px}.buttons{display:flex;gap:3px;flex-wrap:wrap;color:var(--sub)}
+.choice{justify-content:flex-start;gap:20px}
+.layout{display:grid;grid-template-columns:0.94fr 1.18fr;gap:15px}
+article,.results{min-width:0;background:var(--card);border:1px solid var(--rule);border-radius:13px;padding:16px;display:flex;flex-direction:column;gap:12px}
+.sub,.muted,footer{color:var(--sub)}.sub{font-size:13px}.muted{font-size:12px;letter-spacing:.07em}.green{color:var(--mint)}
+.stage{position:relative;isolation:isolate;flex:1;min-height:clamp(290px,35vh,510px);border:1px solid var(--rule);border-radius:8px;overflow:hidden;background:#07121b}
+.stage canvas{position:absolute;left:0;top:0;width:100%;height:100%;touch-action:none}
+#scene{cursor:grab}#scene.grabbing{cursor:grabbing}
+#photo{cursor:crosshair}
+.chip{font-size:12px;background:#081721df;color:#ccdae1;padding:4px 8px;border-radius:5px}
+.stage span{pointer-events:none}#framelabel,#legend{position:absolute;left:10px;top:10px}
+#probe,#instructions{position:absolute;right:10px;bottom:9px}
+#reset{position:absolute;right:10px;top:10px;padding:5px 9px}#reset:hover{background:#2c4352}
+#poses{display:grid;grid-template-columns:repeat(3,1fr);gap:9px}
+#poses button{display:flex;gap:10px;align-items:center;text-align:left;background-color:#0b1924;padding:5px;min-width:0}
+
+#poses button[aria-pressed=true]{border-color:var(--mint);background:#12342f}
+#poses img{display:block;width:48%;height:55px;object-fit:contain;border-radius:4px;background:#060d12}
+#poses b{font-size:15px;display:block}
+#overlay{color:var(--sub);padding:1px 8px}
+#quality{display:grid;grid-template-columns:1.1fr 1fr 1fr;gap:8px;padding:8px 0}
+#quality>div{padding-left:14px;border-left:1px solid var(--rule)}
+#quality>div:first-child{border:0;padding-left:0}
+#quality strong{display:block;font-size:21px;font-weight:550;white-space:nowrap}
+.results{margin-top:15px;gap:14px}
+#numbers{display:grid;grid-template-columns:repeat(5,1fr);gap:12px}
+#numbers>div{background:#0b1924;border-radius:8px;padding:12px 17px;min-width:0}
+#numbers b{font-family:ui-monospace,"Cascadia Mono",Consolas,monospace;font-size:clamp(21px,2vw,32px);font-weight:550;margin-right:7px}
+#numbers small{color:var(--sub);font-size:13px}
+#truth{display:flex;gap:14px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+#tick{display:inline-block;width:22px;height:2px;background:var(--mint);vertical-align:middle;margin:0 5px}
+#tick+span{color:var(--sub)}footer{font-size:12px;margin-top:14px;display:flex;gap:9px 30px;flex-wrap:wrap;justify-content:space-between}
+#error{color:#ffc793}
+@media(max-width:1210px){button{padding:6px 8px}#poses button{gap:5px}#quality>div{padding-left:7px}#quality strong{font-size:18px}article{padding:12px}}
+
+@media(max-width:965px){
+.layout{grid-template-columns:minmax(0,1fr)}.stage{min-height:345px}#numbers{grid-template-columns:repeat(3,minmax(0,1fr))}
+}
+@media(max-width:560px){
+.stage{min-height:270px}.chip{font-size:11px}#poses img{width:100%;height:48px}#poses button{display:block;text-align:center;font-size:12px}
+#poses b{font-size:13px;display:inline;margin-left:5px}
+#numbers{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}#numbers>div{padding:9px}
+#quality strong{font-size:16px}.sub{font-size:12px}
+#quality>div{padding-left:4px}.tag{font-size:12px}.buttons button{padding:5px;font-size:13px}
+}
+</style>
+<main>
+<header><div class="brand">
+<svg width="37" height="32" viewBox="0 0 40 34" aria-hidden="true"><path fill="#55e8c5" d="M2 8 18 1V30L2 25Z"/><path fill="#8bcafa" d="M21 1 38 8V25L21 30Z"/></svg>
+<b>OmniStereo</b><span>PG200</span></div>
+<div class="tag"><span>1280 × 720　D96 / Q6</span><i>合成双目 · RTL 仿真 · 非实拍</i></div></header>
+<div class="row hero"><div class="choice"><h1>三视角箱体建模</h1><div class="buttons" id="sets" role="group" aria-label="选择箱体"></div></div>
+<span id="focus" class="sub">同一物体，三个独立姿态</span></div>
+<div role="alert" id="error"></div>
+<section class="layout">
+<article><div class="row"><h2>双目观测</h2><div id="eyes" class="buttons" role="group" aria-label="选择视图"></div></div>
+
+<div class="stage"><canvas id="photo" aria-label="历史校正图，可悬停查看左目原生视差"></canvas>
+<span id="framelabel" class="chip"></span><span class="chip" id="probe"></span></div>
+<div class="row sub"><div><i id="tick"></i><span id="warning">拟合可见边　虚线为推算边</span></div><button aria-pressed="true" id="overlay">叠加边线</button></div>
+<div id="poses" role="group" aria-label="选择姿态"></div>
+</article>
+<article>
+<div class="row"><h2>三维配准</h2><div id="layers" class="buttons" role="group" aria-label="空间图层"></div></div>
+<div class="stage"><canvas tabindex="0" id="scene" aria-label="可拖动、缩放，用方向键旋转"></canvas>
+<span class="chip" id="legend"></span><button class="chip" id="reset">复位</button>
+<span class="chip" id="instructions">拖动旋转 · 滚轮缩放</span></div>
+<p id="help" class="sub"></p>
+<div id="quality"></div>
+</article></section>
+<section class="results">
+<div class="row"><h2>三边与体积</h2>
+<div class="buttons" role="group" aria-label="比较测量方式" id="mode"></div></div>
+<div id="numbers"></div>
+<div id="truth"><span class="sub" id="compare"></span><span class="sub" id="qualityHint"></span></div>
+</section>
+<footer><span>各姿态取 8 对，另用 3 对独立视差复核。左侧展示第 8 对的原分辨率局部。</span><span>结果仅供开发对照。未连接实时设备。</span></footer>
+</main>
+<script id="records" type="application/json">/*RECORDS*/</script>
+<script>/*LOGIC*/</script>
+</html>
