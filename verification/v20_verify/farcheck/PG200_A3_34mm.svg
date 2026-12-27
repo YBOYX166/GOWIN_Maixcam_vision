@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="420mm" height="297mm" viewBox="0 0 420 297">
+  <title>OmniStereo PG200 | 1:1 A3 | 34 mm | 10 × 7</title>
+  <desc>Print landscape at 100 percent. Check black and white extent 340 by 238 mm. Board centre (210,151) mm. Upper-left dot is required.</desc>
+  <rect width="420" height="297" fill="#fff"/>
+  <g id="squares" fill="#000">
+    <rect x="40" y="32" width="34" height="34"/>
+    <rect x="108" y="32" width="34" height="34"/>
+    <rect x="176" y="32" width="34" height="34"/>
+    <rect x="244" y="32" width="34" height="34"/>
+    <rect x="312" y="32" width="34" height="34"/>
+    <rect x="74" y="66" width="34" height="34"/>
+    <rect x="142" y="66" width="34" height="34"/>
+    <rect x="210" y="66" width="34" height="34"/>
+    <rect x="278" y="66" width="34" height="34"/>
+    <rect x="346" y="66" width="34" height="34"/>
+    <rect x="40" y="100" width="34" height="34"/>
+    <rect x="108" y="100" width="34" height="34"/>
+    <rect x="176" y="100" width="34" height="34"/>
+    <rect x="244" y="100" width="34" height="34"/>
+    <rect x="312" y="100" width="34" height="34"/>
+    <rect x="74" y="134" width="34" height="34"/>
+    <rect x="142" y="134" width="34" height="34"/>
+    <rect x="210" y="134" width="34" height="34"/>
+    <rect x="278" y="134" width="34" height="34"/>
+    <rect x="346" y="134" width="34" height="34"/>
+    <rect x="40" y="168" width="34" height="34"/>
+    <rect x="108" y="168" width="34" height="34"/>
+    <rect x="176" y="168" width="34" height="34"/>
+    <rect x="244" y="168" width="34" height="34"/>
+    <rect x="312" y="168" width="34" height="34"/>
+    <rect x="74" y="202" width="34" height="34"/>
+    <rect x="142" y="202" width="34" height="34"/>
+    <rect x="210" y="202" width="34" height="34"/>
+    <rect x="278" y="202" width="34" height="34"/>
+    <rect x="346" y="202" width="34" height="34"/>
+    <rect x="40" y="236" width="34" height="34"/>
+    <rect x="108" y="236" width="34" height="34"/>
+    <rect x="176" y="236" width="34" height="34"/>
+    <rect x="244" y="236" width="34" height="34"/>
+    <rect x="312" y="236" width="34" height="34"/>
+  </g>
+  <circle id="orientation" cx="57" cy="16.36" r="5.95" fill="#000"/>
+  <g id="ruler" fill="none" stroke="#777" stroke-width=".25" stroke-linecap="butt">
+    <path d="M 15 101 V 201"/>
+    <path d="M 15 101 h 7"/>
+    <path d="M 15 111 h 3"/>
+    <path d="M 15 121 h 3"/>
+    <path d="M 15 131 h 3"/>
+    <path d="M 15 141 h 3"/>
+    <path d="M 15 151 h 7"/>
+    <path d="M 15 161 h 3"/>
+    <path d="M 15 171 h 3"/>
+    <path d="M 15 181 h 3"/>
+    <path d="M 15 191 h 3"/>
+    <path d="M 15 201 h 7"/>
+  </g>
+  <g id="centres" fill="none" stroke="#999" stroke-width=".25">
+    <path d="M 210 10 v 8 M 210 279 v 8 M 28 151 h 5 M 387 151 h 5"/>
+  </g>
+  <g id="notes" font-family="Arial, sans-serif" font-size="4.1" fill="#777">
+    <text transform="translate(11,151) rotate(-90)" text-anchor="middle">100 mm</text>
+    <text x="310" y="15.8" text-anchor="end">A3  420 × 297 mm   /   100%   /   1:1</text>
+    <text x="96" y="284.5">OmniStereo PG200   /   34 mm   /   9 × 6 corners</text>
+    <text x="312" y="284.5" text-anchor="end">Check 340 × 238 mm</text>
+  </g>
+</svg>
