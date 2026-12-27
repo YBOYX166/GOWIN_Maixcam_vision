@@ -1,0 +1,105 @@
+"""Analytic 13-variable linearisation for three-stop diagnostic fits.
+
+The independent finite-difference branch is still available as the oracle.
+The matching, measurements and transfer verification remain the same.
+"""
+from hashlib import sha256
+import json
+
+import numpy as np
+from scipy.optimize import least_squares
+from ... import measure
+from ...panels import need
+from .. import constrained as reference, hd, hd_probe, faceprint, still_fast
+from ..constrained.ground import Ground, describe
+from .jacobian import jacobian
+
+
+def functions(layout, visits, cam, network=None):
+    fb = cam["fx"]*cam["baseline_mm"]
+    sigma = max(.85, .004*layout.above)
+    mass = None
+    if network is not None:
+        faceprint.informative(network)
+        mass = np.concatenate([np.full(4*len(t.p), np.sqrt(min(1.,20./len(t.p))))
+                               for t in network.pairs])
+
+    def residual(p):
+        vertices = layout.vertices(p)
+        parts = [np.array([(p[3]-layout.above)/sigma])]
+        parts.extend(o.discrepancy(v,fb) for o,v in zip(visits,vertices,strict=True))
+        if network is not None:
+            e = network.errors(layout.print_state(p))
+            parts.append(mass*e*np.sqrt(2./(1.+np.hypot(1.,e/.35))))
+        return np.concatenate(parts)
+
+    def derivative(p):
+        return jacobian(layout,visits,fb,sigma,network,mass,p)
+
+    return residual,derivative
+
+
+def fit(layout, visits, cam, start, network=None):
+    residual,derivative = functions(layout,visits,cam,network)
+    out = least_squares(residual,start,jac=derivative,x_scale="jac",max_nfev=32,ftol=1.e-7)
+    need(out.success and np.isfinite(out.x).all(),"non_convergent")
+    mag = np.linalg.norm(out.jac,axis=0)
+    need(min(mag)>1.e-9,"missing_observable_axis")
+    cond = np.linalg.cond(out.jac/mag)
+    need(cond<1.e4,"ill_conditioned")
+    covariance = np.linalg.inv(out.jac.T @ out.jac)
+    return out.x, dict(evaluations=out.nfev,conditional_axis_mm=np.sqrt(np.diag(covariance)[:3]),
+                       condition=cond,cost=out.cost)
+
+
+def solve(visits,cam, *, all_stages):
+    # Reassociation warps and quantizes the raw images. Very small numerical
+    # changes can alter its point set. Keep the original solver upstream of
+    # both training passes, then differentiate the final fixed observations.
+    early = fit if all_stages else reference.ground.fit
+    try:
+        layout = Ground.make(visits)
+        p,trace = early(layout,visits,cam,layout.start)
+        shape = dict(reason="ok",trace=[trace],**describe(layout,p,visits,cam))
+    except measure.NUMERIC as ex:
+        return dict(shape=dict(reason=str(ex)[:96],candidates=[]),
+                    linked=dict(reason="missing_shape",candidates=[]))
+    steps,contacts = [],[]
+    try:
+        for stage in (early,fit):
+            net = layout.print_net(p,cam,[v.train for v in visits])
+            contacts.append(net.trace())
+            p,trace = stage(layout,visits,cam,p,net)
+            steps.append(trace)
+        linked = dict(reason="ok",associations=contacts,trace=steps,
+                      **describe(layout,p,visits,cam))
+    except measure.NUMERIC as ex:
+        return dict(shape=shape,linked=dict(reason=str(ex)[:96],associations=contacts,candidates=[]))
+    try:
+        check = layout.print_net(p,cam,[v.check for v in visits])
+        linked["print_check"] = faceprint.confirm(check,layout.print_state(p))
+        linked["transfer"] = "ok"
+    except measure.NUMERIC as ex:
+        linked["transfer"] = str(ex)[:96]
+    return dict(shape=shape,linked=linked)
+
+
+def freeze(visits, *, confirmed, same_support, all_stages=False):
+    need(confirmed is True and same_support is True,"witness_required")
+    need(type(all_stages) is bool,"linearization_mode")
+    need(len(visits)==3,"three_static_visits_required")
+    cam = hd_probe.camera(visits[0].cam,require_hd=True)
+    need(all(k.cam==cam for k in visits),"sensor_changed")
+    keys = [s for k in visits for s in k.signatures]
+    need(len(set(keys))==len(keys)==48,"reused_exposure")
+    slots = [still_fast._Residuals(v) for v in visits]
+    try:
+        fits = solve(slots,cam,all_stages=all_stages)
+    finally:
+        for v in slots:
+            v.recent.clear()
+    body = dict(cam=cam,fits=fits,independent=[v.describe() for v in visits],
+                continuity=reference._identity(visits,cam),diagnostic_only=True,
+                linearization="analytic_13" if all_stages else "fixed_pairs_13")
+    raw = json.dumps(hd._plain(body),sort_keys=True,allow_nan=False,separators=(",",":")).encode()
+    return reference.Plan(raw,sha256(raw).hexdigest())

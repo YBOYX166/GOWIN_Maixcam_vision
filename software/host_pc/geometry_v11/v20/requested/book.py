@@ -144,7 +144,11 @@ class CaptureBook:
                     return tp._refusal("moving_stop")
             begin = perf_counter()
             try:
-                plan = self.engine.freeze([e[1] for e in visits], confirmed=True, same_support=True)
+                solver = self.engine
+                if self.rebin:
+                    from .. import differential
+                    solver = differential
+                plan = solver.freeze([e[1] for e in visits], confirmed=True, same_support=True)
                 diagnostic = (floor_shift.before_release(plan, [e[1] for e in visits])
                               if self.engine is still_fast else None)
                 sealed = perf_counter()
@@ -165,6 +169,7 @@ class CaptureBook:
                     visit_sha=stamps,
                     plan=plan.digest,
                     solver=self.detector,
+                    linearization="fixed_pairs_13" if self.rebin else "finite_difference",
                     reviewer=reviewer.__name__.rsplit(".",1)[-1],
                     hypothesis_only=True,
                 )
