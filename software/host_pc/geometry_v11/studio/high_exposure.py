@@ -12,6 +12,16 @@ from . import cadence, ground_link
 from .inspection import Timed, face8, reconstruct
 
 
+def estimate(stream, raw, cam, refs):
+    """Use the live solver for registered V19 static bursts without a blank."""
+    auto = getattr(stream, "auto", None)
+    if (not refs and getattr(auto, "refinement", None) == "refine"
+            and getattr(auto, "temporal_guard", False)):
+        from ..v19 import precision_action
+        return precision_action.reconstruct(raw, cam)
+    return reconstruct(raw, cam, refs)
+
+
 def evaluate(self, mode, gen, frames, request):
     geom = self.stream.geom
     need(cadence.speed(geom)==42, "wrong_capture_class")
@@ -55,7 +65,7 @@ def evaluate(self, mode, gen, frames, request):
                 if str(exc) != "reference_overlap":
                     with self.guard:
                         self.reference = Timed(None, 0.)
-        box, detail = reconstruct(raw, cam, refs)
+        box, detail = estimate(self.stream, raw, cam, refs)
         check = detail.pop("ground", warning)
         if check is not None:
             result["ground"] = ground_link.attach(check, last)
@@ -63,7 +73,7 @@ def evaluate(self, mode, gen, frames, request):
         result.update(box=box, evidence=detail, boundary=detail.get("boundary"), contact=contact)
         if box is not None:
             result["outcome"] = "solid"
-        else:
+        elif detail.get("combined") != "repeated_eye":
             try:
                 face, _ = face8(frames, cam)
                 result.update(face=face, outcome="surface")

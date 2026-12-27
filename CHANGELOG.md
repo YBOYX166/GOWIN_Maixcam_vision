@@ -2,6 +2,15 @@
 
 [仓库首页](README.md) · [131 次历史提交逐条查](docs/history/README.md) · [查技术报告](docs/README.md) · [GitHub 最新提交](https://github.com/canyu12343/-FPGA-/commits/main/)
 
+## 2026-12-27 · 走廊实拍选型与工作站计量
+
+### 第 240 次 · 让静置测量使用自动建模的主解，增加双面取景建议
+
+- **触发条件**　[42 帧静置入口](software/host_pc/geometry_v11/studio/high_exposure.py)在已注册、开启前后半窗核对、无空场的精测会话中，改用[联合精测](software/host_pc/geometry_v11/v19/precision_action.py)。每次用刚收到的 8 对重建。不能沿用上一次的尺寸，左右任一原图流重复都拒绝。旧 30 帧、空场、手动两姿态入口保持原样。
+- **真实收益**　按 [E97 开发组](docs/V19_PRECISION.md) 对照，旧静置按钮三边达标 4/21，新入口 9/21，新增 5 组，无原达标组退化。尺量五项 0/10 → 2/10。两版都建模 19/21，空场误报 0/6。自动主解以前就有这一精度，本次消除了两个入口的差距。无需空场的静置求解中位时间增加约 39 ms。
+- **使用变化**　[工作站侧栏](software/host_pc/geometry_v11/studio/studio.js)区分地面实测、双立面、顶面加立面、六面复核和未复核顶缘。仅有两个可靠立面时，尝试给出手按共同底角、移动哪一端及转角，必要时提示平移。只用于重新取景，不能据此补画完整箱体。
+- **验证**　[请求与复测接口](verification/v19_verify/test_precision_action.py)覆盖 42 档模拟流、JSON、单眼重复、无地面和缺失视差。[摆放几何](verification/v19_verify/facet_guide_test.cjs)检查两眼投影、镜像和反例。走廊 27 组导出结果均与原自动精测相符。未测试板端新曝光、HDMI、盲测或运动中重新摆放。
+
 ## 2026-12-27 · 丢帧恢复与低光真板验证
 
 ### 第 239 次 · 首次重建核对十张新曝光，严格区分双面与三边

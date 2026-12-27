@@ -47,12 +47,12 @@
   no_roof_range:'顶面与侧面的实测深度不足，请让两眼看见箱顶。',
   missing_wall_range:'两个立面的深度证据不足，请转动箱子露出相邻面。',
   side_reaches_border:'箱面可能伸出画面。请留出四周空隙，再静置。',occluding_layer:'前面有近物遮挡。移开遮挡物后再静置。',
-  missing_views:'缺少相邻面或后沿证据',not_upright:'请保持原底面，正对相机',duplicate_view:'两次观测必须独立',
+  missing_views:'请斜放约 40°，让双目都看清窄面和箱底',repeated_eye:'有一路图像重复，等待新帧后再测',not_upright:'请保持原底面，正对相机',duplicate_view:'两次观测必须独立',
   turn_to_front:'请让要测的面正对镜头，并将它居中',different_support:'两次拍摄的箱底高度不一致',
   height_conflict:'两次测到的共同高度不一致',different_base:'转面时请保持底面不变',
   similar_views:'两个面过于相似，无法确定是相邻面',different_profile:'画面中断，请重新记录第一面',
   expired_series:'本组复测已过期，请重记第一次',expired_report:'本次观测已过期，请重新静置测量',
-  only_six_planes:'复测需要无空场的六面复核',static_measurement_required:'请重新做静置测量',
+  only_six_planes:'复测需要未使用空场的静置主解',static_measurement_required:'请重新做静置测量',
   expired_front:'第一面已过期，请重新开始',inconsistent_floor:'两段支撑面估计不一致',
   discontinuity:'采集存在间断，请重新拍摄',busy:'正在处理本组观测',no_seed:'片上未给出目标区域',
   independent_fits_disagree:'两条路线的几何结果不一致',no_compatible_background:'空场和当前机位不匹配',
@@ -615,10 +615,149 @@
    const above=([x,y,z],eye)=>up[0]*(x-eye*cam.baseline_mm)+up[1]*y+up[2]*z;
    const level=[0,1].every(eye=>above(f.corners[0],eye)<0&&above(f.corners[1],eye)>0);
    // Two matching-window widths are a positioning cue, never a confidence threshold.
+   const cue=facetGuide(f,cam);
+   if(cue)return '窄面投影约 '+Math.round(short)+' px。'+cue;
    const steer=short<22?'将窄面多转向镜头。':'';
    const lift=level?'抬高整副双摄，向下看见箱顶。':'';
    return '窄面投影约 '+Math.round(short)+' px。'+(lift+steer||'让箱底和四周地面清晰可见。');
  }
+ // BEGIN facetGuide
+ // Use only on a current, authenticated open fold (studio.js: currentFacet).
+ // Returns a single suggestion, or the empty string when no safe move follows.
+ // No hidden vertices, estimated package dimensions or state from past frames.
+ function facetGuide(f,cam){
+   const finite=Number.isFinite;
+   const rows=(a,k)=>Array.isArray(a)&&a.length===6&&a.every(
+     r=>Array.isArray(r)&&r.length===k&&r.every(finite));
+   if(!cam||!['fx','fy','cx','cy','baseline_mm','d_cx'].every(k=>finite(cam[k]))||
+      cam.fx<=0||cam.fy<=0||cam.baseline_mm<=0||
+      !f||f.method!=='observed_facets'||f.accuracy_verified!==false||
+      !Number.isSafeInteger(f.lines)||f.lines<4||
+      !Array.isArray(f.measured)||f.measured.length!==2||
+      !f.measured.every(n=>Number.isSafeInteger(n)&&n>=8)||
+      !Array.isArray(f.uncertainty_mm)||f.uncertainty_mm.length!==2||
+      !f.uncertainty_mm.every(n=>finite(n)&&n>0)||
+      !rows(f.corners,3)||!rows(f.left,2)||!rows(f.right,2))return '';
+
+   const p=f.corners,q=p[0],B=cam.baseline_mm;
+   const sub=(a,b)=>[a[0]-b[0],a[1]-b[1],a[2]-b[2]];
+   const add=(a,b,t)=>[a[0]+t*b[0],a[1]+t*b[1],a[2]+t*b[2]];
+   const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+   const norm=a=>Math.hypot(...a);
+   const unit=a=>{const r=norm(a);return a.map(x=>x/r);};
+   const cross=([x,y,z],[a,b,c])=>[y*c-z*b,z*a-x*c,x*b-y*a];
+   const up=sub(p[1],q),n=unit(up),arm=[sub(p[2],q),sub(p[4],q)];
+   const center=[B/2,0,0],ray=sub(q,center),flat=add(ray,n,-dot(ray,n)),g=unit(flat);
+   // The observed upright is a local axis, not a calibrated floor. Only
+   // recommend a pivot for two perpendicular sides meeting at the near corner.
+   // uncertainty_mm is a local displacement per projected pixel. It is not a
+   // standard deviation. Abstain when one pixel can already move an end by 1/8.
+   if(!(norm(up)>0&&norm(flat)>0&&n[1]<-.90&&Math.abs(n[2])<.30&&g[2]>.75)||
+      arm.some((a,i)=>!(norm(a)>8*f.uncertainty_mm[i]&&dot(g,a)>0&&Math.abs(dot(unit(a),n))<.025&&
+        norm(sub(sub(p[3+2*i],p[2+2*i]),up))<.02*norm(up)))||
+      Math.abs(dot(unit(arm[0]),unit(arm[1])))>.025)return '';
+
+   // Return the worst perpendicular width of each wall in either eye,
+   // checking both ends. Reject a sign change (lost or swapped wall).
+   function inspect(points,original=false){
+     let border=Infinity,near=0;
+     const spans=[Infinity,Infinity],signs=[0,0];
+     for(let eye=0;eye<2;eye++){
+       const uv=[];
+       for(let i=0;i<6;i++){
+         const [x,y,z]=points[i];
+         const u=cam.cx-eye*cam.d_cx+cam.fx*(x-eye*B)/z,v=cam.cy+cam.fy*y/z;
+         const d=cam.fx*B/z+cam.d_cx;
+         if(!(z>0&&u>4&&u<636&&v>4&&v<476&&d>0&&d<96))return null;
+         if(original){
+           const m=(eye?f.right:f.left)[i];
+           if(Math.hypot(u-m[0],v-m[1])>=.1)return null;
+         }
+         border=Math.min(border,u,v,640-u,480-v);
+         near=Math.max(near,d);
+         uv.push([u,v]);
+       }
+       const [x,y]=uv[0],ux=uv[1][0]-x,uy=uv[1][1]-y,h=Math.hypot(ux,uy);
+       if(!(h>12&&uy<0))return null;
+       for(let a=0;a<2;a++){
+         const j=2+2*a;
+         if(uv[j][1]<=uv[j+1][1])return null;
+         for(let k=j;k<=j+1;k++){
+           const w=(ux*(uv[k][1]-y)-uy*(uv[k][0]-x))/h;
+           if(!(Math.abs(w)>12)||(signs[a]&&Math.sign(w)!==signs[a]))return null;
+           signs[a]=Math.sign(w);
+           spans[a]=Math.min(spans[a],Math.abs(w));
+         }
+       }
+       if(signs[0]===signs[1])return null;
+     }
+     return {width:Math.min(...spans),sign:signs[0],border,near};
+   }
+   const now=inspect(p,true);
+   if(!now)return '';
+   // Two ZNCC windows are a framing target only. Keep room for imperfect
+   // hand placement, calibration error and the D96 and image boundaries.
+   const goal=22;
+   const enough=s=>s&&s.width>=goal&&s.border>=12&&s.near<=92&&s.sign===now.sign;
+   if(enough(now))return '';
+   const path=s=>s&&s.sign===now.sign;
+
+   // Rotate around the ACTUAL common upright. The unobserved centre of
+   // the box is not a valid pivot. Rodrigues preserves each visible corner.
+   const side=p.map(a=>sub(a,q)),radial=side.map(a=>add(a,n,-dot(a,n)));
+   const sweep=side.map(a=>cross(n,a));
+   function rotate(deg){
+     const angle=deg*Math.PI/180,c=Math.cos(angle)-1,s=Math.sin(angle);
+     return p.map((a,i)=>add(add(a,radial[i],c),sweep[i],s));
+   }
+   // A 5 degree instruction must still work half a step on either side.
+   // Test intermediate steps too so the visible fold never swaps sides.
+   const open=[true,true];
+   for(let step=5;step<=45;step+=5){
+     const choices=[];
+     for(const k of [0,1]){
+       if(!open[k])continue;
+       const sign=k===0?-1:1;
+       const moved=rotate(sign*step);
+       const a=inspect(rotate(sign*(step-2.5))),b=inspect(moved),c=inspect(rotate(sign*(step+2.5)));
+       open[k]=path(a)&&path(b)&&path(c);
+       if(!open[k]||!enough(a)||!enough(b)||!enough(c))continue;
+       const dz=[2,4].map(i=>moved[i][2]-p[i][2]);
+       // Point to the end with the clearer depth motion. "Left" and "right"
+       // always refer to the image, independent of the order of the faces.
+       const pick=Math.abs(Math.abs(dz[0])-Math.abs(dz[1]))<.01?
+          (dz[0]>dz[1]?0:1):(Math.abs(dz[0])>Math.abs(dz[1])?0:1),idx=2+2*pick;
+       const travel=norm(sub(moved[idx],center))-norm(sub(p[idx],center));
+       if(!(travel*dz[pick]>0&&Math.abs(travel)>1))continue;
+       const left=(pick===0)===(now.sign<0);
+       choices.push({left,away:travel>0,width:Math.min(a.width,b.width,c.width)});
+     }
+     if(!choices.length)continue;
+     choices.sort((a,b)=>b.width-a.width);
+     if(choices.length>1&&choices[0].width-choices[1].width<1)break;
+     const {left,away}=choices[0],end=left?'左端':'右端',move=away?'往远处推':'往镜头拉';
+     return '按住两面交界的竖棱底角，把画面'+end+move+'，转约 '+step+'° 后松手静置。';
+   }
+
+   // Translating in the plane normal to the upright assumes a standing box.
+   // Only a short move along the line to the rig's midpoint is meaningful.
+   const direction=now.near>92||now.border<12?1:-1;
+   const slide=d=>p.map(a=>add(a,g,d*direction));
+   const limit=Math.min(350,.35*norm(flat));
+   for(let d=50;d<=limit;d+=50){
+     const moves=[slide(d-25),slide(d),slide(d+25)];
+     if(direction<0&&norm(sub(moves[2][0],center))<500)break;
+     if(direction>0&&moves[2].some(a=>norm(sub(a,center))>3000))break;
+     const views=moves.map(a=>inspect(a));
+     if(!views.every(path))break;
+     if(views.every(enough)){
+       const where=direction>0?'向远离镜头的方向':'朝镜头';
+       return '保持朝向，将整盒'+where+'平移约 '+(d/10)+' 厘米后静置。';
+     }
+   }
+   return '';
+ }
+ // END facetGuide
  function guideText(m){
    if(blocked(m))return why(blocked(m));
    const hint=m?.tracking?.view||m?.face?.view;
@@ -689,15 +828,19 @@
      }else if(m.contact&&(archive?selected==='support':snapshot&&trialView)){
        const k=m.contact,wall=k.kind==='two_walls';
        set('modelTitle',k.applied?(wall?'双立面对照':'接地对照'):'沿用主解');
-       set('reason',!k.applied?'额外几何约束不足，保留六面复核结果。':wall?
+       set('reason',!k.applied?'额外几何约束不足，保留静置主解。':wall?
           '用两个立面的视差变化复核箱子朝向。当前是对照解，虚线表示推断边。':
           '用四周地面复核箱底，高度变化 '+(k.delta_mm>=0?'+':'')+fmt(k.delta_mm,2)+' mm。当前是对照解。');
      }else if(m.boundary&&(archive?selected==='review':m.origin==='inspection')){
        const c=m.boundary.checks;
-       if(m.boundary.applied&&c){
+       if(m.evidence?.solver==='v19_refine'&&m.evidence.floor_observed===false){
+         set('modelTitle',m.evidence.source==='roof_and_wall'?'顶面与立面建模':'双立面建模');
+         set('reason','地面缺少可靠深度，使用当前两个可见面定姿。未使用接地修正，虚线表示推断边。');
+       }else if(m.boundary.applied&&c){
          const n=c.tiles.filter(v=>v>0).length;
-         set('modelTitle','六面复核');
-         set('reason','原生视差支持 '+n+' 个可见面，轮廓最大修正 '+fmt(c.contour_shift_px,2)+' px。虚线表示推断边。');
+         set('modelTitle',m.evidence?.solver==='v19_refine'&&m.evidence?.solution!=='six'?'双目联合精测':'六面复核');
+         const roof=c.roof_evidence==='unresolved'?'顶缘未独立复核，高度和体积待确认。':'虚线表示推断边。';
+         set('reason','原生视差支持 '+n+' 个可见面，轮廓最大修正 '+fmt(c.contour_shift_px,2)+' px。'+roof);
        }else{
          set('modelTitle','保留初始解');
          set('reason','复核未通过，保留原有三边。'+(m.boundary.reason==='few_supported_planes'?'深度支持面不足。':'修正证据不足。'));
@@ -1352,7 +1495,7 @@
    const title=memo?'同一箱子 · 已记录 '+memo.total+' / 3':'同一箱子 · 三次静置复测';
    const rules=['整组保持同一实物，同一条边朝上，每次都能看见顶面和侧面或两个立面。移动后完全松手再测。',
       '在 3 分钟内完成。至少有两次视线方向相差 15°，或距离比达到 1.20。三条边各自的最大相对跨度须不超过 8%。',
-      '只记录当前静置报告中的六面复核值，手动确认后生效。三次取中位数，不叠加三次图像。'];
+      '只记录当前静置主解。确认同一实物后加入复测，三次取中位数，不叠加图像。'];
    const reset=['结束本组',()=>{dropRepeat();write('已退出本次复测。下次从第一组开始。')}];
    if(!readyVisit()||memo?.saved===shown?.m.request){
      const note=trialView?'请先点“返回主解”。':snapshot&&shown?.m?.evidence?.route==='joint'?
@@ -1408,7 +1551,7 @@
    if(busy||!snapshot||!shown?.m.contact?.applied||!shown.m.contact.model)return;
    if(heightView){heightView=false;above=null;clearProbe()}
    trialView=!trialView;show(shown);
-   write(trialView?'仅查看对照解。三次复测使用六面复核。':'当前为主解，可以核对三边。');
+   write(trialView?'仅查看对照解。三次复测使用静置主解。':'当前为主解，可以核对三边。');
  };
  function inspectDisplay(packet){
    trialView=false;
