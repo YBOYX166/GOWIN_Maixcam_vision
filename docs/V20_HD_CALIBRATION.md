@@ -22,20 +22,37 @@ python -B -X utf8 -c "from geometry_v11 import queued_reader as q; from geometry
 python -B -X utf8 -m geometry_v11.v20.calibration progress hall01 --width-mm 240 --height-mm 168
 ```
 
-仅在**现场确认** OSH4 RAW_ONLY 固件、电脑 IP、板端源 IP、串口和实际尺寸后执行下面一条。示例中的 `COM9`、`192.168.77.1` 和 `192.168.77.2` 需要与本次构建一致。没有对应固件时不要调用。默认仅一组，`--count 20` 只让提示连续出现，每一组仍必须单独输入 `RAW 01`、`RAW 02` 等当次口令，其余输入会退出。只有固件明确交换左右目时才加 `--swap`。
+仅在**现场确认** OSH4 RAW_ONLY 固件、电脑 IP、板端源 IP、串口和实际尺寸后执行采集。下面从独立核对的 RAW 构建清单取得参数示例，实际构建名和串口应对应现场。`raw_dual` 清单为 MODE 0，目标 IP 是电脑地址，源 IP 是板端地址。清单用整数表示 IPv4，转换后请与实际网卡和已批准的固件核对。当前 `raw_y8` 使用文档网段，仅可离线测试，不能用于现场。
+
+先用 [route.inspect](../verification/v20_verify/combo/route.py) 复核本次构建来源、目标地址与配方，取得与实际批准上板版本相同的 `recipe_sha256`（64 个十六进制字符）。不要从串口回执自行认领构建身份。默认仅一组，`--count 20` 只让提示连续出现，每一组仍须单独输入 `RAW 01`、`RAW 02` 等当次口令，其余输入退出。只有已批准固件明确交换左右目时才加 `--swap`。
 
 ```powershell
-python -B -X utf8 -m geometry_v11.v20.calibration collect hall01 --width-mm 240 --height-mm 168 --nic 192.168.77.1 --board 192.168.77.2 --port COM9 --count 20
+$raw = python -B -X utf8 -c "import sys,json; sys.path.insert(0,'verification/v20_verify/combo'); import route; import ipaddress; d=route.inspect('raw_dual')[1]; d.update(nic=str(ipaddress.IPv4Address(d['settings']['DST_IP'])), board=str(ipaddress.IPv4Address(d['settings']['SRC_IP']))); print(json.dumps(d))" | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0 -or $null -eq $raw -or $raw.profile -ne 'raw') { throw 'RAW 清单复核失败' }
+if ($raw.settings.MODE -ne 0 -or $raw.settings.SWAP -ne 0) { throw '本例仅适用于 MODE 0 和未交换双目' }
+$port = Read-Host "已确认板端 $($raw.board) 和电脑 $($raw.nic) 的直连配置后，输入当前板卡串口"
+if ($port -notmatch '^COM[0-9]+$') { throw '未确认串口，退出' }
+python -B -X utf8 -m geometry_v11.v20.calibration collect hall01 --width-mm 240 --height-mm 168 --nic $raw.nic --board $raw.board --port $port --count 20 --sensor-mode $raw.settings.MODE --raw-recipe-sha256 $raw.recipe_sha256
 ```
 
 采集后离线拟合和验收分两次运行。第二步的指纹必须来自第一步。`hall01` 替换为本轮批次名。`progress` 只查看本地角点，不连设备。
 
 ```powershell
 python -B -X utf8 -m geometry_v11.v20.calibration fit hall01 --width-mm 240 --height-mm 168
-python -B -X utf8 -m geometry_v11.v20.calibration check hall01 --training-sha256 <拟合输出的64位SHA256>
+$stamp = Read-Host '输入刚才输出的 training_sha256'
+python -B -X utf8 -m geometry_v11.v20.calibration check hall01 --training-sha256 $stamp
 ```
 
 本机目录为 `.sim_out/v20/geometry/calibration/<批次名>/`。每次成功只新增 `poseNN.json`，含中值角点、时钟、序号、眼序、帧 CRC、每眼内容 SHA-256 和静止性统计。拟合后新增 `training.json` 和 `candidate_q4_le.bin`，核验成功后新增 `review.json`。使用独占新建模式，不覆盖旧文件。**此目录属于可清理的本地缓存。实拍结束后先将该批角点与回执放入本地受控备份，再清理缓存。** 不要上传原始现场记录或将其放入仓库。
+
+## 传感器模式与标定绑定
+
+[MODE 2 RGB565](../verification/v20_verify/core/sensor.py) 与 [MODE 3 Y8](../verification/v20_verify/core/sensor_y8.py) 的标称帧间隔是 648,686 和 647,179 个 27 MHz 周期，约相差 0.23%。单靠原有的 ±0.6% 时钟容差会把 Y8 视为 RGB 快档。原始 UDP 灰度字段也无法给出传感器接口格式。新入口因此增加独立的固件核验。
+
+1. [binding.py](../software/host_pc/geometry_v11/v20/calibration/binding.py) 在发出本组请求之前、8 对接收并完成查询之后，各读一次 44 字节 OHG4。前后都必须符合批准的构建号、MODE、RAW 身份、原始 epoch、眼序和源地址，且不报告已安装格网、计量 ID、故障或残留网格状态。第一条错误会在请求曝光前停止，第二条错误不保存角点。
+2. 两次回执、完整配方 SHA、格式、时间戳与角点一起封存，所有姿态同一构建。检查帧间隔中位数最接近指定模式，并且逐帧通过相应时序容差。旧 `PoseCorners.sensor_mode` 仅表示时钟组。实际格式由独立的 `binding.Pin` 与起止回执核验。命令不采信操作员单独填入的模式号。
+3. [bound_review.py](../software/host_pc/geometry_v11/v20/calibration/bound_review.py) 是新角点封装的拟合和核验入口，沿用原光学求解、Q4 网格和独立留出。候选记录新增 `sensor_mode` 的硬件来源、`input_format`、`raw_recipe_sha256`、`raw_status` 与输入版本。原 [review.py](../software/host_pc/geometry_v11/v20/calibration/review.py) 保持旧合成回执可读。旧文件不续拍进新批次。
+4. [commission.py](../verification/v20_verify/combo/commission.py) 对照完整 RAW 配方和格式。安装回执还必须独立匹配当前候选构建和模式。切换 RGB565 与 Y8 时请用独立批次重新标定，禁止只改模式号或使用相同 CRC 代替模式审核。32 位构建号只作快捷核对，OHG4 没有挑战随机数，本流程依赖现场可信的物理链路和独立审核的全长清单。
 
 ## 从 RAW_ONLY 到可审核候选
 
@@ -118,6 +135,22 @@ python -B -X utf8 "$lab/readback_sim.py" analytic03 <review_sha256>
 
 请换用未占用的批次名，把尖括号替换为前一步输出的对应摘要。最后两步均用 `check_sim.py` 的 `review_sha256`。Icarus 路径可由 `OSS_CAD_SUITE` 指定。额外执行 `cross_combo.py` 时，需预先生成合成 `.sim_out/v20/combo/raw.gmii`、`raw.uart`、`raw.json` 并构建 OSH4 接收 DLL。
 
+### 独立 Y8 协议演练
+
+[mode_sim.py](../verification/v20_verify/calibration/mode_sim.py) 用原独立棋盘渲染器生成灰度图，按 Y8 标称节拍封装 20 个姿态 × 8 对 × 5,040 包，共 806,400 个 OSH4 包。两端的 OHG4 和串口回复均由内存夹具给出，无设备访问。16 组拟合、4 组留出全部通过，得到合成基线 30.4033 mm、双目 RMS 0.04377 px、留出 Q4 垂直误差 P95 0.09466 px、最大 0.15876 px。
+
+刻意使用与原模拟完全相同的光学输入来检验封装，得到相同格网 CRC `0x0e127129`。两份候选的传感器绑定和签收摘要仍须不同。这组实验仅验证协议、时序分档和光学入口，不能证明实物 Y8 与 RGB 的传感器行为一致，也没有验证实际 PCLK、有效行长度或曝光。原 analytic02 审核和源指纹保持有效。
+
+[新增 5 项测试](../verification/v20_verify/calibration/test_binding.py) 核查相邻节拍误认、起止比对、传输损坏和格式隔离。原有 11 项标定与 5 项安装测试也全部通过。下列命令只运行本地模拟，每条拟合和验收均使用独立进程。
+
+```powershell
+python -B -X utf8 "$lab/test_binding.py"
+python -B -X utf8 "$lab/mode_sim.py" capture mode3_demo02
+python -B -X utf8 "$lab/mode_sim.py" fit mode3_demo02
+$stamp = Read-Host '输入刚才输出的 training_sha256'
+python -B -X utf8 "$lab/mode_sim.py" check mode3_demo02 --seal $stamp
+```
+
 | 本机记录 | SHA-256 |
 |---|---|
 | analytic02 collection | `2ebbd7dff3b10c414f87dadebac3b7b9840425aadc5a9f3b671f4d224db93da9` |
@@ -128,4 +161,4 @@ python -B -X utf8 "$lab/readback_sim.py" analytic03 <review_sha256>
 | analytic01 rtl | `9203ddfa2929b68852f1fbb1846fe0db20cdb24a3dbf714c93b5e75fee5dc8ad` |
 | analytic02 readback | `e700b7a6ff1c0517bad88da8700793cbf9176ed34397059b5b76b98e4b47d691` |
 
-新批次名、解释器或源码变更会改变记录摘要。应核对本次实际生成的摘要及逐项数值。
+新版绑定模拟的 mode3_synthetic01 拟合摘要为 `2ace5c0c2e51ae429308ade18678fb7a75cb5f98103dd2c5851bade57c080df7`，审核摘要为 `3ea0ed31c3eff6f022d49ff32a5c754109c41639a9c60df9d12214f16a91dad5`。新批次名、解释器或源码变更会改变记录摘要。应核对本次实际生成的摘要及逐项数值。

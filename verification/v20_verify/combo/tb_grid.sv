@@ -1,9 +1,11 @@
 `timescale 1ns/1ps
 module tb_grid;
     parameter [31:0] EXPECT=0;
+    parameter integer MODE=2, RAW=0, SKEW=0;
     reg clk=0,rst=1;
     always #9.259 clk=!clk;
-    parameter DIV=14;
+    parameter integer DIV=14;
+    localparam integer HOST_DIV=DIV+SKEW;
     reg [7:0] rom[0:30107];
     reg [7:0] q;
     reg [7:0] command[0:47];
@@ -24,14 +26,15 @@ module tb_grid;
     wire arm,live;
     wire [31:0] session;
     osh4_control_v20 #(
-        .MODE(2),.RAW_ONLY(1'b0),.SWAP(1'b1),.CANDIDATE(1'b1),.DIV(DIV),
+        .MODE(MODE[7:0]),.RAW_ONLY(RAW[0]),.SWAP(1'b1),.CANDIDATE(!RAW),.DIV(DIV[9:0]),
         .SRC_IP(32'hc0000201),.BUILD_ID(32'h86a34430)
     ) control(
         .clk(clk),.rst(rst),.uart_rx(rx),.uart_tx(tx),.link(1'b1),.sensor(1'b1),
         .grid_ready(1'b0),.available(1'b0),.busy(1'b0),.done(1'b0),.ddr_errors(12'd0),
         .history_fault(4'd0),.captured(4'd0),.replayed(4'd0),.fault(8'd0),.issued(0),
-        .grid_sealed(ready),.grid_fault(failed),.grid_crc(digest),.grid_bytes(length),
-        .grid_acks(chunks),.arm(arm),.live(live),.session_id(session));
+        .grid_sealed(!RAW && ready),.grid_fault(!RAW && failed),
+        .grid_crc(RAW ? 32'd0 : digest),.grid_bytes(RAW ? 15'd0 : length),
+        .grid_acks(RAW ? 5'd0 : chunks),.arm(arm),.live(live),.session_id(session));
     integer i,j,k,fd,idx=0;
     reg [7:0] ret;
     always @(posedge clk)if(!rst && (arm || live || session!=0))
@@ -45,11 +48,11 @@ module tb_grid;
         repeat(32)@(negedge clk);
         $display("boot crc=%h bytes=%0d acks=%0d installed=%d failed=%d",digest,length,chunks,ready,failed);
         for(i=0;i<48;i=i+1)begin
-            rx=0;repeat(DIV)@(negedge clk);
+            rx=0;repeat(HOST_DIV)@(negedge clk);
             for(j=0;j<8;j=j+1)begin
-                rx=command[i][j];repeat(DIV)@(negedge clk);
+                rx=command[i][j];repeat(HOST_DIV)@(negedge clk);
             end
-            rx=1;repeat(DIV)@(negedge clk);
+            rx=1;repeat(HOST_DIV)@(negedge clk);
             if(i%16==15)begin
                 wait(idx==44*(1+i/16));
                 repeat(DIV*5)@(negedge clk);
@@ -60,9 +63,9 @@ module tb_grid;
     initial begin
         wait(!rst);
         forever begin
-            @(negedge tx);repeat(DIV+DIV/2)@(negedge clk);
+            @(negedge tx);repeat(HOST_DIV+HOST_DIV/2)@(negedge clk);
             for(k=0;k<8;k=k+1)begin
-                ret[k]=tx;repeat(DIV)@(negedge clk);
+                ret[k]=tx;repeat(HOST_DIV)@(negedge clk);
             end
             if(!tx)$fatal(1,"UART framing");
             $fwrite(fd,"%c",ret);idx=idx+1;

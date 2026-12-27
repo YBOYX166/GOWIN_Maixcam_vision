@@ -10,7 +10,7 @@ from types import MappingProxyType
 from zlib import crc32
 
 from .. import wire
-from . import field, review, warp
+from . import binding, field, review, warp
 from .observations import VERSION, need
 
 
@@ -30,8 +30,12 @@ def _validate(receipt, encoded_reply, *, mode, epoch, calib_id, build_id, digest
     need(entry["schema"] == VERSION and entry["simulated"] is False and
          entry["calib_id"] == 0 and entry["registered"] is False and
          entry["raw_epoch"] == 1 and type(entry["swap"]) is bool and
-         type(entry["sensor_mode"]) is int and entry["sensor_mode"] in (0, 1, 2) and
+         type(entry["sensor_mode"]) is int and entry["sensor_mode"] in (0, 1, 2, 3) and
          record["validation"]["heldout"] == 4, "invalid_physical_candidate")
+    # MODE 2 and 3 overlap in the old timestamp tolerance. No conversion
+    # from unbound old receipts, even if the CRC and installation match.
+    if entry["sensor_mode"] >= 2 or "input_schema" in entry:
+        binding.check_candidate(entry)
     warp.parse(receipt.grid)
     crc = crc32(receipt.grid)
     need(crc == entry["hardware"]["GRID_CRC"] == entry["warp"]["grid_crc32"] and

@@ -179,17 +179,18 @@ struct Stream{
         }
     }
     void sensor(unsigned p,bool right){
-        const unsigned stride=(test=="fast" ? 3024u : 3784u),period=stride*750;
+        const bool y8=test=="y8";
+        const unsigned stride=(test=="fast" ? 3024u : y8 ? 1892u : 3784u),period=stride*750;
         unsigned id=p/period+1,x=p%stride,y=(p%period)/stride;
-        bool vs=y<3,href=y>=10 && y<730 && x>=20 && x<2580;
+        bool vs=y<3,href=y>=10 && y<730 && x>=20 && x<(y8 ? 1300u : 2580u);
         if(test=="short" && right && id==3 && y==95 && x>=2578)href=false;
         uint32_t val=0;
         if(href){
-            val=(((y-10)*1280+((x-20)/2))*2654435761U) ^ (id*2246822519U) ^
+            val=(((y-10)*1280+((x-20)/(y8 ? 1 : 2)))*2654435761U) ^ (id*2246822519U) ^
                 (right ? 0xb7218facU : 0x43be8c31U);
             val^=val>>16;
         }
-        uint8_t sample=(x&1) ? val&255 : (val>>8)&255;
+        uint8_t sample=(y8 || (x&1)) ? val&255 : (val>>8)&255;
         if(right){d.vs_b=vs;d.href_b=href;d.b=sample;}
         else{d.vs_a=vs;d.href_a=href;d.a=sample;}
     }
@@ -233,8 +234,9 @@ struct Stream{
             if(dram_step)dram.begin(d,test=="isolate");
 #ifndef MIX
             const bool fast=test=="fast";
-            const unsigned lag=fast ? 2249 : 300;
-            phase+=fast ? 944 : 864;other+=fast ? 944 : 864;
+            const unsigned lag=fast ? 2249 : test=="y8" ? 228 : 300;
+            const unsigned pclk10=fast ? 944 : test=="y8" ? 592 : 864;
+            phase+=pclk10;other+=pclk10;
             const unsigned camera_start=test=="warm" ? 2300 : 162000;
             if(phase>=1250){
                 phase-=1250;
@@ -288,14 +290,14 @@ struct Stream{
                 }
             }else if(d.done){
                 std::cout<<"reply="<<serial<<" session="<<d.session<<" overflow="<<unsigned(d.overflow)<<std::endl;
-                check((test=="raw" || test=="fast") && serial==44 && d.session==0xda123456 && !d.overflow,
+                check((test=="raw" || test=="fast" || test=="y8") && serial==44 && d.session==0xda123456 && !d.overflow,
                       "bad request or row capture");
                 done=true;
             }
             check(cycle<130000000ULL,"RAW did not drain");
 #endif
         }
-        if(test=="raw" || test=="fast" || test=="mix"){
+        if(test=="raw" || test=="fast" || test=="mix" || test=="y8"){
             check(!d.fault && !d.history_fault && d.captured==8 && d.replayed==8 &&
                   d.hist_packets==40320 && packets==d.live_packets+40320 && !used && wire.good(),
                   "incomplete batch");

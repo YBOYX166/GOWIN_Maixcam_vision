@@ -15,7 +15,7 @@ from time import perf_counter, sleep
 import numpy as np
 
 from .. import wire
-from . import storage
+from . import binding as firmware, storage
 from .observations import HELD, SLOTS, consume_raw, need
 
 # Target board centre on the native mosaic. Tilt and scale are approximate
@@ -135,7 +135,7 @@ class _LocalPort:
             raise OSError("short_osh4_request")
 
 
-def _acquire(port_name, local_ip, binding):
+def _acquire(port_name, local_ip, binding, pin):
     # IOCP starts before the command to avoid losing the first replay packet.
     import socket
     from ... import queued_reader
@@ -165,18 +165,21 @@ def _acquire(port_name, local_ip, binding):
                 return tuple(seen)
 
             with closing(_LocalPort(port_name)) as serial:
-                frames = request_burst(serial, binding, receive)
-    return consume_raw(frames, binding)
+                frames, proof = firmware.transaction(serial, binding, receive, pin)
+    row = consume_raw(frames, binding)
+    proof.check(row)
+    return row, proof
 
 
-def collect(run, card, *, local_ip, port_name, board_ip, swap, count):
+def collect(run, card, *, local_ip, port_name, board_ip, swap, count, pin=None):
     """Each prompt authorizes precisely one request, never a hidden retry."""
     local, board = IPv4Address(local_ip), IPv4Address(board_ip)
     need(local != board and all(ip.is_private and not (ip.is_loopback or ip.is_unspecified or
          ip.is_multicast) for ip in (local, board)) and re.fullmatch(r"COM[1-9][0-9]{0,2}", port_name)
          and 1 <= count <= SLOTS and type(swap) is bool, "local_configuration")
-    old = storage.load(run, card, simulated=False)
+    old, prior = firmware.records(run, card, simulated=False)
     need(len(old) < SLOTS, "protocol_complete")
+    need(prior is None or prior.pin == pin, "mixed_raw_build_or_mode")
     if old:
         need((old[0].swap, old[0].peer) == (swap, (str(board), 52010)), "wrong_resume_profile")
     print("固定双摄。黑白区横放，左上黑格上方有圆点。四周白边完整。人手离开后保持静止。")
@@ -190,12 +193,13 @@ def collect(run, card, *, local_ip, port_name, board_ip, swap, count):
         token = f"RAW {i:02d}"
         if input(f"仅保存角点和校验数据。确认现场无人并请求本组 8 对请输入 {token}，其他输入退出。").strip() != token:
             return
+        need(type(pin) is firmware.Pin, "reviewed_raw_firmware_required")
         ident = randbits(32)
-        while not ident or ident >> 16 == 0x7f20 or any(r.session == ident for r in old):
+        while ident in (0,0x06000001) or ident >> 16 == 0x7f20 or any(r.session == ident for r in old):
             ident = randbits(32)
         binding = wire.RawProfile(0, 1, ident, swap, (str(board), 52010))
-        row = _acquire(port_name, str(local), binding)
-        need(storage.append(run, card, row, simulated=False) == i, "concurrent_session")
+        row, proof = _acquire(port_name, str(local), binding, pin)
+        need(firmware.append(run, card, row, proof, simulated=False) == i, "concurrent_session")
         old += (row,)
         print(f"已存第 {i} 组角点。静止抖动 P95 为 {row.jitter_p95:.3f} px。")
         if i not in HELD:

@@ -135,7 +135,7 @@ def project(directory, files, seed, io_tables=True):
     check("}" not in directory.as_posix() and "{" not in directory.as_posix(), "unsafe project path")
     return f"""set work [file dirname [info script]]
 cd $work
-create_project combo.pds -project_type rtl -syn_tool ads -in_process
+create_project combo.pds -project_type rtl -force -syn_tool ads -in_process
 set_arch -family Logos2 -device PG2L200H -speedgrade -6 -package FBB676
 {add}
 add_constraint {{{(source/'pg200.fdc').as_posix()}}}
@@ -182,14 +182,38 @@ def apply_settings(top, settings):
     return (header+"\n)("+tail).encode("ascii")
 
 
-def panel_sources():
-    parts = sensor_sources()
+def camera_profile(mode):
+    if mode==3:
+        from sensor_y8 import profile as y8_profile
+        return y8_profile(3)
+    return profile(mode)
+
+
+def y8_input(source):
+    marker=b"hd_ingress_v20 #(.FMT(1),.AW(3)"
+    check(source.count(marker)==1,"DVP format marker")
+    return source.replace(marker,b"hd_ingress_v20 #(.FMT(0),.AW(3)")
+
+
+def panel_sources(dual_only=False,y8=False):
+    if y8:
+        from sensor_y8 import sensor_sources as y8_sources
+        parts = y8_sources()
+    else:
+        parts = sensor_sources()
+    if dual_only:
+        from dual_pads import camera_buses,timeout_width
+        parts["i2c_master.v"]=camera_buses(parts["i2c_master.v"])
+        parts["hd_phase_v20.v"]=timeout_width(parts["hd_phase_v20.v"])
     for path in [*PIPELINE, *SOURCES, SRC.parent/"contest_v10/phy_v10.v",
                  *(BOARD/("osh4_"+n+"_v20.v") for n in ("clocks","reset","rgmii","pg200","grid_boot"))]:
         raw = path.read_bytes()
         if path.name in parts:
             check(parts[path.name]==raw, "collision "+path.name)
         parts[path.name] = raw
+    if y8:
+        name="osh4_pipeline_v20.v"
+        parts[name]=y8_input(parts[name])
     return parts
 
 def elaborate(dirpath,inputs):
@@ -243,7 +267,7 @@ def stage(args):
     OUT.mkdir(exist_ok=True,parents=True)
     dest=OUT/args.name
     check(not dest.exists() and dest.resolve().parent==OUT, "a new project name is required")
-    inputs=panel_sources()
+    inputs=panel_sources(args.dual_only,args.mode==3)
     vendor=private_ip()
     fdc,pins=constraints()
     check(not (inputs.keys() & vendor.keys()), "controller name collision")
@@ -263,7 +287,8 @@ def stage(args):
     tcl=project(dest,all_files,args.seed)
     put(dest/"route.tcl",tcl)
     record=dict(top=TOP,target="PG2L200H-6 FBB676",profile="raw",stage_only=True,
-                physical=False,seed=args.seed,settings=settings,sensor=profile(args.mode),io_tables=True,
+                physical=False,seed=args.seed,settings=settings,sensor=camera_profile(args.mode),io_tables=True,
+                dual_only=args.dual_only,
                 pins=pins,compiled_primitives=result,controller_set=IP_HASH,recipe_sha256=seal,
                 controller_gate="exact port declaration only, no encrypted simulation",
                 fdc_hash=digest(fdc),tcl_hash=digest(tcl),test_frame=wire,
@@ -277,7 +302,10 @@ if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("name",help="new subdirectory under .sim_out/v20/combo")
     p.add_argument("--seed",type=int,choices=(1,2,3),default=2)
-    p.add_argument("--mode",type=int,choices=(0,1,2),default=0)
+    p.add_argument("--mode",type=int,choices=(0,1,2,3),default=0,
+                   help="0-2 RGB565, 3 independent Y8 sensor and ingress experiment")
+    p.add_argument("--dual-only",action="store_true",
+                   help="specialize the unconnected SCCB bus 0 in staging, leaving buses 1+2 untouched")
     p.add_argument("--swap",type=int,choices=(0,1),default=0)
     p.add_argument("--from-mix",help="verified .sim_out/v19 MIX42 staging name, overrides link tuple and swap only")
     p.add_argument("--src-mac",default="02:00:00:00:00:01")

@@ -51,14 +51,21 @@ def bridge():
     run([OSS/"bin/vvp.exe", exe], IVL)
 
 
-def build(mix, fast=False):
+def build(mix, fast=False, y8=False):
     top = "osh4_transport_v20" if mix else "osh4_pipeline_v20"
     params = CFG + (["-GRAW_ONLY=1'b0"] if mix else ["-GENABLE=1'b1"])
     files = SOURCES + ([] if mix else PIPELINE)
     if fast:
         check(not mix, "direct HD capture only")
         params += ["-GSWAP=1'b1", "-GMODE=8'd2"]
-    exe = OUT / ("metric.exe" if mix else "fast.exe" if fast else "raw.exe")
+    if y8:
+        from stage import y8_input
+        check(not mix and not fast, "Y8 requires its own HD input profile")
+        params += ["-GMODE=8'd3"]
+        replacement=OUT/"osh4_pipeline_v20.v"
+        replacement.write_bytes(y8_input((BOARD/replacement.name).read_bytes()))
+        files=[replacement if p.name==replacement.name else p for p in files]
+    exe = OUT / ("metric.exe" if mix else "fast.exe" if fast else "y8.exe" if y8 else "raw.exe")
     run([OSS/"bin/iverilog.exe", "-g2012", "-Wall", "-tnull", "-s", top, *files], IVL)
     with tempfile.TemporaryDirectory(dir=OUT, prefix="obj-") as td:
         obj = Path(td)
@@ -100,7 +107,7 @@ def verify(case):
     metric = case in ("mix", "isolate")
     n_live = {"mix": 218, "isolate": 10}.get(case, 0)
     fast = case=="fast"
-    n_hist = 8 if case in ("raw", "mix", "warm", "fast") else 0
+    n_hist = 8 if case in ("raw", "mix", "warm", "fast", "y8") else 0
     first_id = 2 if case=="warm" else 1
     frames = {}
     if metric:
@@ -127,6 +134,9 @@ def verify(case):
             for eye, salt in enumerate([0x43be8c31, 0xb7218fac]):
                 v = (np.arange(N, dtype=np.uint32)*2654435761) ^ (((f+first_id)*2246822519) & 0xffffffff) ^ salt
                 v ^= v >> 16
+                if case=="y8":
+                    p[:, eye] = v & 255
+                    continue
                 red, green, blue = (v >> 11) & 31, (v >> 5) & 63, v & 31
                 p[:, eye ^ int(fast)] = (8*red+(red >> 2)+8*green+2*(green >> 4)+8*blue+(blue >> 2)) >> 2
             frames[(f, True)] = expected_data(p, True)
@@ -164,7 +174,7 @@ def verify(case):
             else:
                 if not k:
                     stamps.append(tick)
-                delta,line=(643,865) if fast else (-94,1182)
+                delta,line=(643,865) if fast else (-104,863) if case=="y8" else (-94,1182)
                 check(tick == stamps[f] and abs(dt-delta) <= 2 and
                       abs(l-line) <= 2 and abs(r-line) <= 2, "DVP skew or period")
             data, expected_crc, bad, excluded = frames[(f%3 if metric else f, hist)]
@@ -174,7 +184,8 @@ def verify(case):
                 if metric:
                     check(age == 647136, "bad metric latency")
                 else:
-                    check(abs(age-(648686 if fast else 886970)) < 20, "raw timestamp disagreement")
+                    expected_age=648686 if fast else 647283 if case=="y8" else 886970
+                    check(abs(age-expected_age) < 20, "raw timestamp disagreement")
                     hist_ages.append(age)
             else:
                 check((crc, inv, exc, age) == (0, 0, 0, 0), "early terminal")
@@ -182,8 +193,8 @@ def verify(case):
     if case == "mix":
         first = per_live[7]
         check(0 <= first <= 2 and per_live == [0]*7+[first]+[192]*209+[192-first], "quota")
-    if case in ("raw","warm","fast"):
-        period=648686.440678 if fast else 886875
+    if case in ("raw","warm","fast","y8"):
+        period=648686.440678 if fast else 647179.054054 if case=="y8" else 886875
         check(len(stamps) == 8 and all(abs((b-a)-period) <= 2
               for a, b in zip(stamps, stamps[1:])), "irregular camera time")
     check(counts == [n_live*1800, n_hist*5040], "unexpected packet count")
@@ -195,7 +206,7 @@ def verify(case):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("case", nargs="?", default="all", choices=["bridge", "raw", "fast", "mix", "all"])
+    p.add_argument("case", nargs="?", default="all", choices=["bridge", "raw", "fast", "mix", "y8", "all"])
     p.add_argument("--verify-only", action="store_true", help="Check existing synthetic logs")
     args = p.parse_args()
     check(OUT.resolve() == OUT, "unexpected output alias")
@@ -206,6 +217,10 @@ def main():
         if not args.verify_only:
             simulate("fast",build(False,True))
         verify("fast")
+    if args.case in ("all", "y8"):
+        if not args.verify_only:
+            simulate("y8",build(False,y8=True))
+        verify("y8")
     for metric, pos, neg in ((False, "raw", "short"), (True, "mix", "isolate")):
         if args.case not in ("all", pos):
             continue

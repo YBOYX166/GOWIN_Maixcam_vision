@@ -60,7 +60,7 @@ def grid_reply(data: bytes) -> dict:
     (magic, version, mode, profile, flags, build, epoch, cid, measured,
      length, chunks, ip, port) = struct.unpack(">4sBBBBIIIIIIII", data[:-4])
     installed, fault = bool(flags & 1), bool(flags & 2)
-    if (magic != b"OHG4" or version != 1 or mode > 2 or profile not in (1, 2, 3)
+    if (magic != b"OHG4" or version != 1 or mode > 3 or profile not in (1, 2, 3)
             or flags > 7 or not 1 <= epoch <= 65535 or not 1 <= port <= 65535 or not ip
             or not build or (cid == 0) != (profile != 2) or length > 29808 or chunks > 30
             or (installed and (length != 29808 or chunks != 30 or fault))

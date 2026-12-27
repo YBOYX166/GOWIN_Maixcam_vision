@@ -44,7 +44,9 @@ def fixture(bad=False):
                     for y in range(46) for x in range(81))
 
 
-def check_case(mode):
+def check_case(mode, raw_mode=None):
+    raw=raw_mode is not None
+    sensor=raw_mode if raw else 2
     grid=fixture(mode=="outside")
     launch=stream(grid,2 if mode=="epoch" else 1)
     if mode=="crc":
@@ -53,23 +55,42 @@ def check_case(mode):
     (OUT/"grid.mem").write_bytes(image(launch))
     (OUT/"query.mem").write_bytes(image(grid_request()+request(55)+request(54,"live")))
     exe=OUT/"grid.vvp"
+    # The uncommissioned profile runs with a blocked recorder. The host UART
+    # clock deliberately differs by +/- 1/64 from the FPGA UART in that case.
     run([OSS/"bin/iverilog.exe","-g2012","-s","tb_grid",f"-Ptb_grid.EXPECT=32'h{expect:08x}",
+         f"-Ptb_grid.MODE={sensor}",f"-Ptb_grid.RAW={int(raw)}",f"-Ptb_grid.DIV={64 if raw else 14}",
+         f"-Ptb_grid.SKEW={1 if raw and sensor%2 else -1 if raw else 0}",
          "-o",exe,*GUARD,BOARD/"osh4_control_v20.v",BOARD/"osh4_grid_boot_v20.v",HERE/"tb_grid.sv"],IVL)
     run([OSS/"bin/vvp.exe",exe],IVL)
     replies=(OUT/"grid.uart").read_bytes()
     check(len(replies)==132,"serial length")
     record=grid_reply(replies[:44])
-    check(record["profile"]=="candidate" and not record["calib_id"] and
-          record["swap"] and record["sensor_mode"]==2 and record["build_id"]==0x86a34430 and
-          record["installed"]==(mode=="ok") and record["fault"]==(mode!="ok"),"grid status")
-    if mode=="ok":
+    check(record["profile"]==("raw" if raw else "candidate") and not record["calib_id"] and
+          record["swap"] and record["sensor_mode"]==sensor and record["build_id"]==0x86a34430 and
+          record["installed"]==(not raw and mode=="ok") and record["fault"]==(mode!="ok"),
+          "grid status")
+    if raw:
+        check(not (record["node_bytes"] or record["acked_chunks"] or record["measured_crc32"]),
+              "RAW reported a calibration")
+    elif mode=="ok":
         check(record["node_bytes"]==29808 and record["acked_chunks"]==30 and
               record["measured_crc32"]==expect, "incomplete candidate")
     for i in (44,88):
         receipt=reply(replies[i:i+44])
-        check(not receipt["accepted"] and receipt["code"]=="wrong_profile" and
+        expected="not_ready" if raw and i==44 else "wrong_profile"
+        check(not receipt["accepted"] and receipt["code"]==expected and
               receipt["session_id"]==0 and not receipt["live"], "escape from commissioning")
-    print("PASS",mode,flush=True)
+    for start,decode in ((0,grid_reply),(44,reply),(88,reply)):
+        chunk=replies[start:start+44]
+        for bit in range(352):
+            damaged=bytearray(chunk)
+            damaged[bit//8]^=1<<(bit%8)
+            try:
+                decode(bytes(damaged))
+            except ValueError:
+                continue
+            raise AssertionError("single-bit UART error not detected")
+    print("PASS",mode,"RAW" if raw else "candidate",sensor,flush=True)
 
 
 if __name__=="__main__":
@@ -77,3 +98,5 @@ if __name__=="__main__":
     OUT.mkdir(exist_ok=True,parents=True)
     for case in ("ok","outside","epoch","crc","rom"):
         check_case(case)
+    for sensor in range(4):
+        check_case("ok",sensor)
