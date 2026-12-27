@@ -125,7 +125,7 @@ if __name__=="__main__":
     p.add_argument("initial")
     p.add_argument("later")
     p.add_argument("--empty",default="center_near")
-    p.add_argument("--solver",choices=("original","contour","joint","surface"),default="joint")
+    p.add_argument("--solver",choices=("original","contour","joint","surface","panel"),default="joint")
     p.add_argument("--frames",type=int,default=2500)
     p.add_argument("--first",type=int,choices=(0,3,6),default=0)
     trial(p.parse_args())
