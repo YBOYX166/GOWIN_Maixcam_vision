@@ -86,9 +86,7 @@ def run(s, screen, method, *, hardware_timer=False, session_factory=Angles,
                     require(f.crc == s.crcs[f.seq - 1], "unrelated_live")
                     compatible, combined, prior, why = engine.live(f, record)
                     t1 = clock()
-                    permitted = bool(
-                        compatible and prior and engine.audit and engine.audit[-1]["eligible"]
-                    )
+                    permitted = engine.publishable(compatible, prior)
                     query = engine.audit[-1]["first"] + 7 if compatible else None
                     screen.simulation(f, permitted, bool(permitted and combined))
                     t2 = clock()

@@ -124,7 +124,7 @@ def rates(times):
 
 
 def run(mode, seed=811, *, overlap=False, hold=False, rebin=False, offload=False, staged=False,
-        packed=False):
+        packed=False, paced=False):
     room()
     setup = clock()
     camera = Projector(seed)
@@ -142,6 +142,7 @@ def run(mode, seed=811, *, overlap=False, hold=False, rebin=False, offload=False
                      mode="extent", confirmed=True, same_support=True, fixed=False, native_crc={},
                      live_crc={}, authorize=dispatch.authorize, rebin=rebin, packed=packed)
     times, projection, decision, states = [], [], [], []
+    observed, lateness, finish_age = [], [], []
     stream = sha256()
     begin = clock()
     try:
@@ -149,24 +150,37 @@ def run(mode, seed=811, *, overlap=False, hold=False, rebin=False, offload=False
         for seq, placement in enumerate(moves, 1):
             if seq % 16 == 0:
                 room()
-            due = begin+(seq-1)*STEP
-            if due > clock():
+            # With pacing, generate one decoded pair during its exposure
+            # period, strictly after processing the previous delivery.
+            # No frame is fed to the solver before its wall-clock slot.
+            due = begin+(seq-1+int(paced))*STEP
+            if not paced and due > clock():
                 sleep(max(0., due-clock()))
             start = clock()
             f, full = camera.capture(seq, placement, 0 <= dispatch.offset(seq) < 8,
                                      worker=dispatch.worker)
+            rendered = clock()
+            if paced and due > rendered:
+                sleep(max(0.,due-clock()))
             stamp = clock()
+            require(stamp>=due, "released_early")
             frame = replace(f, first_s=start, complete_s=stamp)
             stream.update(frame.crc.to_bytes(4, "big"))
-            projection.append(1000.*(stamp-start))
+            projection.append(1000.*(rendered-start))
+            lateness.append(1000.*(stamp-due))
             arm = dispatch.stage(engine, frame, full)
-            measured, joint, _, reason = engine.live(frame, arm)
+            compatible, combined, prior, reason = engine.live(frame, arm)
+            measured = engine.publishable(compatible, prior)
+            joint = bool(measured and combined)
             finish = clock()
             decision.append(1000.*(finish-stamp))
             times.append(finish)
+            finish_age.append(1000.*(finish-due))
             states.append((seq, measured, joint, reason))
             if dispatch.offset(seq) == CLOSE:
                 dispatch.release(engine)
+            for _ in engine.audit[len(observed):]:
+                observed.append(seq)
             require(not engine.failure, engine.failure)
     finally:
         dispatch.close()
@@ -180,21 +194,31 @@ def run(mode, seed=811, *, overlap=False, hold=False, rebin=False, offload=False
     require(not status["authorized"] and not report.get("metric_authorized"), "bad_authority")
     events = status["session"]["events"]
     ready = [int(np.searchsorted(times, a["ready"]))+1 for a in engine.audit]
-    require(all(not flag or (report.get("accepted") and seq >= ready[-1]
-                and any(k[0] == seq for k in engine.track.permits))
+    permits = {p[0]:p[1:] for p in engine.track.permits}
+    require(len(permits)==len(engine.track.permits)
+            and {i for i,_,joint,_ in states if joint} == set(permits), "unused_permit")
+    require(all(not flag or (report.get("accepted") and len(observed) == 3
+                and seq >= max(ready[-1],observed[-1]) and
+                permits[seq][1] <= min(permits[seq][2],times[seq-1]))
                 for seq, _, flag, _ in states), "unwitnessed_joint")
     require(not any(row[1] for row in states[:18]+states[-14:]), "stale_overlay")
     require(not any(row[1] and not entry[2] for row, entry in zip(states, engine.log, strict=True)),
             "retired_pose")
     if mode != "turn":
         require(not any(row[2] for row in states), "false_joint")
+    longest = streak = 0
+    for _,_,selected,_ in states:
+        streak = streak + 1 if selected else 0
+        longest = max(longest,streak)
     return dict(analytic_only=True, firmware=False, device=False, display=False,
                 mode=mode, seed=seed, live_digest=stream.hexdigest(), authorized=False,
                 rebin=rebin, overlap=overlap, hold=hold,
                 offload=offload, history_digest=dispatch.digest.hexdigest(),
                 staged=staged, template_bytes=cached, synthetic_setup_ms=setup_ms,
-                packed=packed,
-                ready_by=ready, plan=report.get("detail",{}).get("frozen"),
+                packed=packed, paced=paced, longest_joint=longest,
+                delivery_lag_ms=describe(lateness), callback_lag_ms=describe(finish_age),
+                replay_ms=round((times[-1]-begin)*1000.,2),
+                ready_by=ready, observed_by=observed, plan=report.get("detail",{}).get("frozen"),
                 **rates(times), synthetic_input_ms=describe(projection),
                 observer_ms=describe(decision), tracking_ms=describe([t[5] for t in engine.track.path]),
                 commands=dispatch.commands, joins=dispatch.checks,
@@ -226,4 +250,5 @@ if __name__ == "__main__":
     parser.add_argument("--offload", action="store_true", help="serialize history generation separately")
     parser.add_argument("--staged", action="store_true", help="cache clean synthetic patches before timing")
     parser.add_argument("--packed", action="store_true", help="prebuilt one-pass history extraction")
+    parser.add_argument("--paced", action="store_true", help="generate in slot, dispatch at or after due time")
     print(json.dumps(run(**vars(parser.parse_args())), indent=2))

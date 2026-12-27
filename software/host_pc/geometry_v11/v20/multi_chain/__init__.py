@@ -106,6 +106,10 @@ class Angles:
         self.retired = []
         self.pool = ThreadPoolExecutor(1, thread_name_prefix="angle")
 
+    def publishable(self, compatible, prior):
+        """Final diagnostic gate shared by the canvas and decoded input drivers."""
+        return bool(compatible and prior and self.audit and self.audit[-1]["eligible"])
+
     def cut(self, reason):
         if not self.failure:
             self.failure = str(reason)[:96] or "cut"

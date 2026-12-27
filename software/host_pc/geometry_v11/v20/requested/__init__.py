@@ -175,6 +175,12 @@ class Session(Angles):
         seq = f.seq
         need((self.log and seq == self.log[-1][0] + 1) or (not self.log and seq == 1), "sequence")
         t = perf_counter()
+        # The final exposure window is sealed. No later frame can start
+        # another one, so independent tracking need not wait for selection.
+        earlier = self.timeline.entries
+        parallel = len(earlier) == 3 and seq > earlier[-1].first + 10
+        if parallel:
+            self.track.push(f, None)
         status = self.timeline.live(f)
         seq, step, current = status
         self.log.append((*status, 1000 * (perf_counter() - t)))
@@ -187,7 +193,8 @@ class Session(Angles):
             self.actor.lock_window(entries[-1], seq)
             if len(entries) == 3:
                 spans = tuple((k.first, k.first + 10) for k in entries)
-        self.track.push(f, spans)
+        if not parallel:
+            self.track.push(f, spans)
         if record and seq == record["fence"] + 1:
             need(
                 0 < record["generation"] <= len(entries)
@@ -201,6 +208,10 @@ class Session(Angles):
             self.retired.append(dict(seq=seq, reason="no_longer_held", visit=self.count))
             self.screen = None
             return False, False, False, "no_longer_held"
+        # A compatible contour can still fail the independent legacy gate.
+        # Keep the diagnostic, but no motion permit or joint status.
+        if not self.publishable(valid, old):
+            return valid, False, old, "historical_veto" if not old else "ineligible_visit"
         # Do not wait on an older frame's work beyond the per-frame budget.
         # With no joint result there is no extra blocking on the preview path.
         if joint and not self.track.passed(seq, min(t + .014, f.complete_s + .020)):
