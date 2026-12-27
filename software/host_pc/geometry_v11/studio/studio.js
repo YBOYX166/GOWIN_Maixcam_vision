@@ -1120,6 +1120,7 @@
    });
  }
  function newContext(){
+   if(turning)endTurns('页面状态已变化，自动三视角已结束。');
    endTurn(paintTurn);
    stopReader();
    clearTimeout(expiryTimer);observedAt=null;lastFrameTimes=null;
@@ -1224,6 +1225,8 @@
        next.armed=true;
        try{
          show(packet);seen++;accepted+=Number(packet.m.tracking.stable);
+         if(turning)onTurnFrame();
+         else if(!repeatState&&canRotate())set('repeatView','自动三视角');
          lastFrameTimes=packet.perf?[packet.m.age_ms,packet.perf[1]-packet.perf[0],
            packet.perf[2]-packet.perf[1],entered-packet.perf[2],when()-entered]:null;
          if(lead)markTurn();
@@ -1475,13 +1478,160 @@
          ['记录第一面',()=>submit('first')]]);
    }
  }
+ // BEGIN guided-turn
+ // Trigger hints only. The server remeasures the next eight frames, checks
+ // continuity and pose novelty and never accepts client-proposed dimensions.
+ function turnSample(m,b){
+   if(!m||!b||!Array.isArray(b.corners)||b.corners.length!==8||
+      !b.corners.every(p=>Array.isArray(p)&&p.length===3&&p.every(Number.isFinite)&&p[2]>0)||
+      !Array.isArray(b.dims)||b.dims.length!==3||!b.dims.every(x=>Number.isFinite(x)&&x>0)||
+      b.dims[0]<b.dims[1]||!Number.isFinite(m.cam?.baseline_mm)||m.cam.baseline_mm<=0)return null;
+   const p=b.corners,a=p[0],center=[-m.cam.baseline_mm/2,0,0];
+   for(const v of p)for(let i=0;i<3;i++)center[i]+=v[i]/8;
+   const len=Math.hypot(...center);
+   const cos=[2,4].map(k=>{
+     const d=p[k].map((x,i)=>x-a[i]),n=Math.hypot(...d);
+     return [n,Math.abs(d.reduce((s,x,i)=>s+x*center[i],0)/(n*len))];
+   }).sort((a,b)=>b[0]-a[0]);
+   const angle=Math.atan2(cos[0][1],cos[1][1])*180/Math.PI;
+   if(!Number.isFinite(angle)||Math.hypot(cos[0][1],cos[1][1])<=.25||
+      !cos.every((pair,i)=>Math.abs(pair[0]-b.dims[i])<.1))return null;
+   return {angle,dims:b.dims.slice(),center,len,id:m.frame.id,crc:m.frame.crc};
+ }
+ function turnStable(a,b){
+   return !!a&&!!b&&Math.abs(a.angle-b.angle)<=3&&
+     Math.hypot(...a.center.map((x,i)=>x-b.center[i]))<=Math.max(3,.009*a.len)&&
+     a.dims.every((x,i)=>Math.abs(x/b.dims[i]-1)<.035);
+ }
+ function turnFresh(a,prior){
+   return prior.every(p=>Math.abs(a.angle-p.angle)>=15&&
+     (Math.min(a.dims[0]/a.dims[1],p.dims[0]/p.dims[1])>1.08||
+      Math.abs(a.angle+p.angle-90)>=15));
+ }
+ function turnStep(s,a,now){
+   if(!a||!turnFresh(a,s.prior)){
+     s.anchor=null;s.last=null;
+     return a?'rotate':'wait';
+   }
+   if(s.last){
+     const delta=(a.id-s.last.id)>>>0;
+     if(!delta||a.crc===s.last.crc)return 'wait';
+     if(delta>6||now-s.lastAt>180)s.anchor=null;
+   }
+   s.last=a;s.lastAt=now;
+   if(!turnStable(s.anchor,a)){
+     s.anchor=a;s.since=now;s.count=1;
+   }else s.count++;
+   return s.count>=8&&now-s.since>=250?'take':'settle';
+ }
+ // END guided-turn
+ let turning=null;
+ function cameraKey(m){
+   return [m.frame.cal,m.frame.epoch,m.frame.generation,m.rx_generation,m.capture_class].join('/');
+ }
+ function canRotate(){
+   const m=shown?.m;
+   return currentLive()&&!trial&&!cloud&&lastOK&&age()<withdrawAt&&m?.origin==='hardware'&&
+     m.live===true&&m.capture_class===42&&m.frame?.epoch===99&&m.accuracy_verified===false;
+ }
+ function endTurns(msg){
+   dropRepeat();write(msg);
+ }
+ function startTurns(){
+   if(!canRotate()||busy||repeatState){write('等待双摄实时画面，确认没有正在进行的测量。');return}
+   turning={profile:cameraKey(shown.m),generation,prior:[],started:when(),waitUntil:0};
+   refreshRepeat();
+   write('自动三视角 0 / 3 · 请让两眼看全纸箱，手离开后静置。再次点自动按钮可停止。');
+ }
+ function onTurnFrame(){
+   const s=turning;
+   if(!s||s.reading||busy||when()<s.waitUntil)return;
+   if(!canRotate()||generation!==s.generation||s.profile!==cameraKey(shown.m)||when()-s.started>180000){
+     endTurns('自动复测已停止。请核对连接、机位和当前实物，重新开始。');return;
+   }
+   if($('sheet').open){s.anchor=null;return}
+   const m=shown.m;
+   const a=shown.spatialKind==='cuboid'?turnSample(m,shown.box):null;
+   const state=turnStep(s,a,when());
+   if(state==='wait'){
+     if(!a&&s.lastSeen&&when()-s.lastSeen>15000)
+       endTurns('超过 15 秒没有完整模型。本组结束，重新确认实物再测。');
+     return;
+   }
+   s.lastSeen=when();
+   if(state==='rotate'){
+     if(s.message!=='rotate')write('已记 '+s.prior.length+' / 3。'+
+       (repeatTurn(repeatState,true)||'请转出新的侧面比例，角度需与每次相差至少 15°。'));
+   }else if(state==='settle'&&s.message!=='settle'){
+     write('视角已改变 · 保持纸箱和相机静止，正在检查连续新帧。');
+   }
+   s.message=state;
+   if(state==='take'){
+     s.reading=true;
+     void recordTurn(s,a);
+   }
+ }
+ async function recordTurn(s,a){
+   const valid=()=>turning===s&&canRotate()&&s.generation===generation&&
+     s.profile===cameraKey(shown.m)&&!$('sheet').open;
+   if(!valid()){endTurns('取景已改变，停止自动复测。');return}
+   const index=s.prior.length;
+   lock(true);
+   try{
+     write('自动三视角 · 第 '+(index+1)+' 次，采集新 8 帧，保持不动。');
+     let t=(await request('/do/measure',{method:'POST'})).m;
+     const id=t.request,start=when();
+     while(t.phase==='running'){
+       if(!valid()||t.request!==id||when()-start>25000)throw Error('取景或任务已变化');
+       await wait(120);t=(await request('/state')).m;
+     }
+     if(!valid()||!id||t.request!==id||t.phase!=='ready'||!t.has_report)
+       throw Error(why(t.reason||'missing_views'));
+     const r=await request('/observation?id='+id);
+     const m=r.m, p=turnSample(m,m.box);
+     if(!valid()||!r.raw||m.request!==id||m.live!==false||m.origin!=='inspection'||
+        m.mode!=='measure'||m.outcome!=='solid'||m.evidence?.solver!=='v19_refine'||
+        m.evidence?.used_reference!==false||m.evidence?.visibility!=='checked'||
+        cameraKey(m)!==s.profile||!p)throw Error('未获得本次静置主解。确认没有加载空场，露出两面重试。');
+     if(!turnStable(a,p)||!turnFresh(p,s.prior)||shown.spatialKind!=='cuboid'||
+        !turnStable(p,turnSample(shown.m,shown.box)))throw Error('静置期间姿态有变，请等测量完成后再转动');
+     const headers={'X-Series':repeatState?.next||'guided','X-Observation':id,'X-Upright':'confirmed'};
+     const receipt=(await request('/repeat',{method:'POST',headers})).m;
+     if(!valid())throw Error('取景已改变');
+     if(receipt.phase!=='recorded'){
+       const hint={different_shapes:'三边跨度过大，无法确认为同一只箱',repeat_bearing:'与已记录的朝向太相似'};
+       throw Error(hint[receipt.reason]||why(receipt.reason));
+     }
+     if(!receipt.guided||!receipt.repeat_only||receipt.accuracy_verified!==false||
+        receipt.total!==index+1||receipt.frames?.[index]!==p.id||
+        receipt.mm?.length!==index+1||Boolean(receipt.summary)!==(index===2)||
+        Math.abs(receipt.bearings?.[index]-p.angle)>.01||
+        !Number.isFinite(receipt.bearings?.[index])||index<2&&!receipt.next)
+       throw Error('自动复测回执不匹配');
+     repeatState={...receipt,saved:id};
+     s.prior.push(p);s.anchor=s.last=null;s.message='rotate';
+     if(receipt.summary){
+       turning=null;refreshRepeat();write('三视角完成 · 实时画面仍显示当前帧。');showRepeat(receipt);
+     }else{
+       s.reading=false;s.lastSeen=when();s.waitUntil=when()+350;
+       refreshRepeat();
+       write('已记 '+receipt.total+' / 3。'+(repeatTurn(receipt,true)||
+         '同一箱子换个角度，保持箱底朝下。与每次视向差至少 15°。'));
+     }
+   }catch(e){
+     if(turning===s)endTurns('自动复测停止 · '+e.message);
+   }finally{lock(false)}
+ }
+ document.addEventListener('visibilitychange',()=>{
+   if(document.hidden&&turning)endTurns('页面转到后台，已停止自动三视角。');
+ });
  function refreshRepeat(){
    const n=repeatState?.total||0;
-   set('repeatView',n===3?'复测报告':n?'复测 '+n+' / 3':'三次复测');
+   set('repeatView',turning?'停止自动 '+n+' / 3':n===3?'复测报告':n?'复测 '+n+' / 3':'三次复测');
    $('repeatView').classList.toggle('recorded',n>0);
  }
  function dropRepeat(){
-   repeatState=null;refreshRepeat();
+   turning=null;repeatState=null;refreshRepeat();
  }
  function readyVisit(){
    const m=shown?.m;
@@ -1501,6 +1651,7 @@
    return '从已记的第 '+memo.total+' 次姿态出发，'+turn+'。若已经转过，请勿重复转动。预计两眼都能看见两个立面，较窄处约 '+cue.min_face_px+' 像素以上。仅为几何建议，仍须核对遮挡和真实视差。';
  }
  function guideRepeat(){
+   if(turning){endTurns('自动三视角已停止，本组记录已释放。');return}
    if(busy||archive)return;
    const memo=repeatState;
    if(memo?.total===3){showRepeat(memo);return}
@@ -1515,6 +1666,14 @@
           memo?'返回实时，换角度或距离，点“静置测量”。能量出三边时再点“复测”。':
           '点“静置测量”，能量出三边后点“三次复测”。单面、转面拼合和空场辅助结果不能加入。';
      const plan=repeatTurn(memo);
+     if(!memo&&canRotate()){
+       dialog('三视角自动建模',[
+         '只转同一个箱子，保持同一底面。请勿换箱、离开或移动相机。外观相同的箱子无法仅靠画面区分。',
+         '开始后等纸箱静止，系统自动测量。看到“已记”再按提示转动。三次都使用全新 8 帧，3 分钟内完成。',
+         '只在内存记录测量值，不保存照片。若要手动复测，可直接关闭本页后点“静置测量”。'],
+         [['确认同一只箱，开始自动三视角',startTurns]]);
+       return;
+     }
      dialog(title,[...(plan?[plan]:[]),note,...rules],[...(memo?[reset]:[]),...(snapshot&&!trialView?[['返回实时',back]]:[])]);
      return;
    }
@@ -1522,6 +1681,37 @@
    const who=memo?'确认同一箱、底面不变，加入本次':'确认底面，记录第一次';
    dialog(title,['#观测末帧 #'+m.frame.id+'　'+m.box.dims.map(v=>fmt(v)).join(' × ')+' mm',...rules],
           [...(memo?[reset]:[]),[who,()=>keepVisit(m.request,memo?.next||'start')]]);
+ }
+ function dimensionDrawing(mm){
+   const c=document.createElement('canvas');
+   c.width=880;c.height=346;c.style.width='100%';c.style.height='auto';
+   c.setAttribute('role','img');
+   c.setAttribute('aria-label','按三边中位尺寸等比例绘制，局部坐标，无实时位置');
+   const g=c.getContext('2d'),[l,w,h]=mm;
+   const k=Math.min(560/(.866*(l+w)),196/(h+.5*(l+w)));
+   const pts=Array.from({length:8},(_,i)=>{
+     const a=(i&2 ? .5:-.5)*l,b=(i&4 ? .5:-.5)*w,z=(i&1 ? .5:-.5)*h;
+     return [440+k*.866*(a-b),162+k*(.5*(a+b)-z)];
+   });
+   g.fillStyle='#0b1722';g.fillRect(0,0,c.width,c.height);
+   g.lineWidth=2;g.strokeStyle='#68e5d0';g.lineJoin='round';
+   const draw=(ids,color)=>{
+     g.fillStyle=color;g.beginPath();ids.forEach((i,n)=>n?g.lineTo(...pts[i]):g.moveTo(...pts[i]));
+     g.closePath();g.fill();g.stroke();
+   };
+   draw([2,3,7,6],'#154e54');draw([4,6,7,5],'#22776a');draw([1,3,7,5],'#429f91');
+   g.setLineDash([6,7]);g.strokeStyle='#95d7d9';
+   for(const i of [1,2,4]){g.beginPath();g.moveTo(...pts[0]);g.lineTo(...pts[i]);g.stroke()}
+   g.setLineDash([]);g.fillStyle='#e0fffa';g.font='bold 24px sans-serif';
+   const label=(a,b,x,y,s,align)=>{
+     g.textAlign=align;g.fillText(s,(pts[a][0]+pts[b][0])/2+x,(pts[a][1]+pts[b][1])/2+y);
+   };
+   label(4,6,-12,38,'长 '+fmt(l),'right');label(2,6,12,38,'宽 '+fmt(w),'left');
+   label(2,3,20,7,'高 '+fmt(h),'left');
+   g.fillStyle='#9cc5d3';g.font='20px sans-serif';g.textAlign='left';
+   g.fillText('三视角汇总 · mm',20,30);g.textAlign='right';
+   g.fillText('局部坐标 · 不表示当前姿态',859,329);
+   return c;
  }
  function showRepeat(memo){
    const summary=memo.summary;
@@ -1531,6 +1721,14 @@
    body.push(['相对跨度',...summary.span_pct.map(v=>nicePercent(v,2))]);
    const desc=summary.ok?'三边中位数 '+summary.median_mm.map(v=>fmt(v)).join(' × ')+' mm，三边中位数相乘为 '+fmt(summary.median_volume_cm3/1000.,3)+' L。':
      summary.reason==='different_shapes'?'至少一边的跨度大于 8%。三次结果不一致，暂不汇总。':'距离和视角过于相似，暂不汇总。换大一些的角度重测。';
+   const extra=[];
+   if(memo.guided&&summary.ok){
+     if(summary.show_model)extra.push(dimensionDrawing(summary.median_mm));
+     extra.push('三个视角相对于宽面正向的夹角约为 '+summary.views_deg.map(x=>fmt(x)+'°').join('、')+'。');
+     const alt=summary.aspect_check;
+     if(alt?.diagnostic_only)extra.push('按三边比例交叉复核，单边最大差 '+fmt(alt.max_change_mm,2)+' mm。该差值不代表真实误差。');
+     if(!summary.show_model)extra.push('共同尺寸与某次投影不一致。保留三次读数，暂停汇总模型。');
+   }
    const volumes=memo.mm.map(([l,w,h])=>l*w*h/1e6);
    const volumeSpan='三次分别计算的体积范围为 '+fmt(Math.min(...volumes),3)+'～'+fmt(Math.max(...volumes),3)+' L。';
    const check=summary.ok&&summary.projection;
@@ -1543,7 +1741,7 @@
      advice.push('仅用八角坐标核对中位尺寸，固定两眼都看见的面，未重读照片。');
    }
    dialog('同箱复测 · '+(summary.ok?(check&&!check.compatible?'建议复核':'跨度通过'):'未通过'),[
-     desc,table(body),volumeSpan,...advice,'视线方向最大相差 '+fmt(summary.angle_deg)+'°，最远距离为最近的 '+fmt(summary.ratio,2)+' 倍。',
+     desc,...extra,table(body),volumeSpan,...advice,'视线方向最大相差 '+fmt(summary.angle_deg)+'°，最远距离为最近的 '+fmt(summary.ratio,2)+' 倍。',
      '仅检验重复性。复测后的汇总不对应单张图，画面中仍显示当次观测和当次距离。'],
      [['结束本组',dropRepeat]]);
  }
@@ -1598,7 +1796,7 @@
  }
  async function submit(mode){
    if(busy||archive)return;
-   if(mode!=='measure')dropRepeat();
+   if(turning||mode!=='measure')dropRepeat();
    if(snapshot||frozen)back();
    lock(true);write('正在核验 8 对完整观测，实时流继续更新…');
    try{

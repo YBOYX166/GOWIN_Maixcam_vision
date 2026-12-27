@@ -64,25 +64,38 @@ class Series:
     visits: tuple
     token: str
     until: float
+    guided: bool = False
 
     @classmethod
     def add(cls,previous,token,report,gen,now):
-        require_more=token!="start"
+        require_more=token not in ("start","guided")
         if require_more:
             need(previous and previous.until>now and len(previous.visits)<replicate.COUNT and
                  isinstance(token,str) and token.isascii() and
                  secrets.compare_digest(token,previous.token),"expired_series")
         old=previous.visits if require_more else ()
+        guided=previous.guided if require_more else token=="guided"
         visit=Visit.from_report(report,gen)
         for obs in old:
             visit.after(obs)
+        if guided:
+            from ..v20 import multiview
+            need(bool(visit.corners),"guided_profile")
+            multiview.novelty([v.shape for v in old],visit.shape)
         visits=(*old,visit)
         last=len(visits)==replicate.COUNT
-        state=cls(visits,"" if last else secrets.token_hex(12),previous.until if old else now+180.)
+        state=cls(visits,"" if last else secrets.token_hex(12),previous.until if old else now+180.,guided)
         receipt=dict(phase="recorded",total=len(visits),next=state.token,
                      remaining_s=max(0.,state.until-now),repeat_only=True,accuracy_verified=False,
                      frames=[v.last["id"] for v in visits],mm=[v.shape.spans for v in visits])
-        if last:
+        if guided:
+            receipt.update(guided=True,bearings=[multiview.bearing(v.shape) for v in visits])
+            items = [v.shape for v in visits]
+            if last:
+                receipt["summary"]=multiview.summarize(items,[v.corners for v in visits],report["cam"])
+            else:
+                receipt["next_view"]=multiview.plan(visit.corners,report["cam"],items)
+        elif last:
             summary=replicate.compare([v.shape for v in visits])
             if summary["ok"] and all(v.corners for v in visits):
                 summary["projection"]=repeat_projection.check(

@@ -1,0 +1,74 @@
+// Drive actual guided measurement code with a small DOM substitute and
+// independent Python receipts. No desktop interaction or camera connection.
+'use strict';
+const fs=require('node:fs'),vm=require('node:vm'),path=require('node:path'),assert=require('node:assert/strict');
+const code=fs.readFileSync(path.join(__dirname,'../../../software/host_pc/geometry_v11/studio/studio.js'),'utf8');
+const source=code.slice(code.indexOf(' // BEGIN guided-turn'),code.indexOf(' async function keepVisit'));
+assert.ok(source.includes('function recordTurn'));
+const records=JSON.parse(fs.readFileSync(0,'utf8'));
+const noop=()=>{},dom={open:false,classList:{toggle:noop}};
+const canvas={style:{},setAttribute:noop,getContext:()=>new Proxy({},{get:()=>noop})};
+let posts=0, start=0, now=1, message='', result='', s, race=false;
+const frame=(r,id)=>{
+ const m=structuredClone(r.m);
+ m.origin='hardware';m.live=true;m.accuracy_verified=false;
+ m.frame.id=id;m.frame.crc=500+id;
+ return {m,spatialKind:'cuboid',box:m.box};
+};
+const sx={
+  console, document:{addEventListener:noop, createElement:()=>canvas,hidden:false},$:()=>dom,set:noop,
+  generation:3,trial:null,cloud:false,archive:false,snapshot:false,trialView:false,front:null,
+  busy:false,age:()=>1,lastOK:1,withdrawAt:215,currentLive:()=>true,shown:frame(records[0],1),
+  repeatState:null,lock:v=>{s.busy=v},write:m=>{message=m},why:m=>m,wait:async()=>{},
+  when:()=>now,table:t=>t,fmt:n=>String(n),nicePercent:n=>String(n),dialog:t=>{result=t},
+  request:async (url,o)=>{
+    const r=records[posts];
+    if(url==='/do/measure'){
+      start++;
+      assert.equal(o.method,'POST');
+      return {m:{phase:'running',request:r.m.request}};
+    }
+    if(url==='/state')return {m:{phase:'ready',request:r.m.request,has_report:true}};
+    if(url.startsWith('/observation?')){
+      if(race)s.generation++;
+      return {m:r.m,raw:true};
+    }
+    assert.equal(url,'/repeat');
+    assert.equal(o.headers['X-Upright'],'confirmed');
+    assert.equal(o.headers['X-Series'],posts?records[posts-1].receipt.next:'guided');
+    assert.equal(o.headers['X-Observation'],r.m.request);
+    posts++;
+    return {m:r.receipt};
+  }
+};
+s=vm.createContext(sx);
+vm.runInContext(source,s);
+let id=1;
+async function feed(i,count,options={}){
+ for(let k=0;k<count;k++){
+   s.shown=frame(records[i],options.repeated?id:id++);
+   if(options.partial)s.shown.spatialKind=null;
+   now+=26;s.onTurnFrame();
+   if(s.busy)await new Promise(setImmediate);
+ }
+}
+(async()=>{
+ s.startTurns();
+ await feed(0,18,{partial:true});
+ await feed(0,18,{repeated:true});
+ assert.equal(posts,0);
+ await feed(0,18); assert.equal(posts,1,message);
+ await feed(0,30); assert.equal(posts,1);
+ await feed(1,22); assert.equal(posts,2,message);
+ await feed(0,30); assert.equal(posts,2);
+ await feed(2,22); assert.equal(posts,3,message);
+ assert.equal(start,3);
+ assert.ok(result.includes('跨度通过'),result);
+ assert.equal(s.repeatState.total,3);
+ s.dropRepeat();s.startTurns();race=true;posts=0;
+ await feed(0,18);
+ assert.equal(posts,0);
+ assert.equal(s.repeatState,null);
+ assert.ok(message.includes('停止'),message);
+ console.log('PASS same-item guided session, 3 unique automatic measurements, clipped/duplicate/stale frames excluded.');
+})().catch(e=>{console.error(e);process.exitCode=1});

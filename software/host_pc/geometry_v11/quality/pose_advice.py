@@ -56,7 +56,8 @@ def sweep(corners, cam, previous):
     xy = np.stack((left,left.copy()),axis=1)
     xy[:,1,:,0] -= q
     safe &= np.all((q>1.)&(q<94.),axis=1)
-    safe &= np.all((xy>=8.)&(xy<[632.,472.]),axis=(1,2,3))
+    border = [cam.get("width",640)-8.,cam.get("height",480)-8.]
+    safe &= np.all((xy>=8.)&(xy<border),axis=(1,2,3))
     # A valid final orientation cannot be reached through a clipped one.
     reachable = safe.copy()
     reachable[:LIMIT+1] = np.logical_and.accumulate(safe[LIMIT::-1])[::-1]
