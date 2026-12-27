@@ -1,0 +1,56 @@
+"""Pure geometry checks. This file never opens a camera."""
+from types import SimpleNamespace
+import unittest
+
+from motion_rig import np, Projector, wire
+from geometry_v11.v20.auto_pose import opposed_depth
+from geometry_v11.v20.trackproof.contract import live_crc, validate_planes
+from walk import rates
+
+
+def face(quarter, stencil=None):
+    q = np.repeat(quarter, 6)
+    q = np.tile(1536 + q, (16, 1)).astype("u2")
+    coverage = np.ones_like(q, dtype=bool) if stencil is None else stencil
+    return SimpleNamespace(q=q, occupancy=coverage)
+
+
+class Motion(unittest.TestCase):
+    def test_rotation_only(self):
+        s = face([0, 0, 0, 0])
+        for alt in [[40, 19, -4, -45], [-49, -2, 41, 4]]:
+            self.assertTrue(opposed_depth(s, face(alt)))
+            self.assertTrue(opposed_depth(face(alt), s))
+        for alt in [[0, 0, 0, 0], [42, 48, 71, 43], [40, -40, 0, 0], [-35, 0, 0, 80]]:
+            self.assertFalse(opposed_depth(s, face(alt)))
+
+    def test_partial_bands(self):
+        mask = np.ones((16, 24), dtype=bool)
+        mask[:, 2:6] = False
+        self.assertFalse(opposed_depth(face([0]*4), face([-61, 0, 0, 62], mask)))
+        self.assertFalse(opposed_depth(face([0]*4), face([-61, 0, 0, 62], ~mask)))
+        self.assertFalse(opposed_depth(face([0]*4), face([-61, 0, 0, 62], mask & False)))
+
+    def test_history_does_not_change_live(self):
+        # Sampling both eyes on demand cannot alter the next exposure.
+        a, b = Projector(173), Projector(173)
+        for seq, yaw in enumerate((None, *a.left.angles, None), 1):
+            f, full = a.capture(seq, (yaw, 0), True)
+            g, _ = b.capture(seq, (yaw, 0), False)
+            self.assertEqual(f.crc, g.crc)
+            self.assertEqual(live_crc(full), f.crc)
+            validate_planes(f)
+            validate_planes(full)
+            expected = wire.unpack(a.packed, False)
+            for x, y in zip((f.q, f.conf, f.trusted, f.preview), expected[:4]):
+                np.testing.assert_array_equal(x, y)
+                self.assertFalse(x.flags.writeable)
+
+    def test_windows(self):
+        good = [x/4 for x in range(49)]
+        self.assertEqual(rates(good)["minimum_counts"], [4, 20, 40])
+        self.assertEqual(rates(good[:13]+good[19:])["minimum_counts"], [0, 14, 34])
+
+
+if __name__ == "__main__":
+    unittest.main()

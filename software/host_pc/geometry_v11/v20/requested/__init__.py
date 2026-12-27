@@ -20,6 +20,9 @@ class Motion:
         self.queue = deque()
         self.worker = ThreadPoolExecutor(1, thread_name_prefix="continuity")
         self.tracker = Track(camera)
+        self._review = ThreadPoolExecutor(1, thread_name_prefix="turn-review")
+        self._requested = False
+        self._proof = None
         self.evidence = None
         self.path = []
         self.finished = []
@@ -29,13 +32,26 @@ class Motion:
         self.report_ms = None
         self.ready = None
 
+    def _report(self, spans, start):
+        # Track.report snapshots the ledger under its guard. The expensive
+        # bridge and print checks can run while later LIVE frames arrive.
+        result = self.tracker.report(spans)
+        ready = perf_counter()
+        return result, (ready - start) * 1000., ready
+
+    def _poll(self):
+        task = self._proof
+        if task is not None and task.done():
+            self._proof = None
+            self.evidence, self.report_ms, self.ready = task.result()
+
     def _work(self, f, spans):
         t = perf_counter()
         status = self.tracker.observe(f)
         t2 = perf_counter()
         result = None
         if spans:
-            result = self.tracker.report(spans)
+            result = self._review.submit(self._report, spans, t2)
         return (
             f.seq,
             status["chain"],
@@ -58,15 +74,18 @@ class Motion:
         if terminal:
             self.failure = self.failure or reason
         if proof is not None:
-            self.evidence = proof
-            self.report_ms = (done - t) * 1000.0
-            self.ready = done
+            self._proof = proof
 
     def push(self, f, intervals):
         if self.tracker is None:
             return
         while self.queue and self.queue[0].done():
             self._pop()
+        self._poll()
+        if intervals:
+            if self._requested:
+                self.failure = self.failure or "duplicate_motion_review"
+            self._requested = True
         if len(self.queue) >= 12:
             self.failure = self.failure or "motion_backlog"
         if self.failure:
@@ -80,7 +99,9 @@ class Motion:
         A late classification is useful in the offline trajectory but must
         never turn a previous frame into a positive observation.
         """
-        if self.tracker is None or self.failure or self.evidence is None or not self.evidence["compatible"]:
+        self._poll()
+        if (self.tracker is None or self.failure or self.evidence is None or self.ready is None
+                or not self.evidence["compatible"]):
             return False
         while self.queue:
             if not self.queue[0].done():
@@ -97,7 +118,7 @@ class Motion:
             and self.evidence["chain_still_observed"]
             and self.path
             and seq == self.path[-1][0] == self.finished[-1][0]
-            and self.finished[-1][1] <= deadline
+            and self.ready <= self.finished[-1][1] <= deadline
             and 0 < self.evidence["request"][-1][1] <= len(self.path)
             and self.path[-1][1] is not None
             and self.path[-1][1] == self.path[self.evidence["request"][-1][1] - 1][1]
@@ -108,9 +129,11 @@ class Motion:
 
     def close(self):
         self.worker.shutdown(wait=True)
+        self._review.shutdown(wait=True)
         try:
             while self.queue:
                 self._pop()
+            self._poll()
         finally:
             # The motion proof and per-frame rows are independent of the
             # private optical patches and the live support-plane images.

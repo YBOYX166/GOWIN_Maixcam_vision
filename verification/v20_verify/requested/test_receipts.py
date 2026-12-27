@@ -84,6 +84,7 @@ class TestReceipts(TestCase):
         m=Motion(CAM)
         try:
             m.evidence=dict(compatible=True,chain_still_observed=True,request=[(1,1)])
+            m.ready=1.
             m.path=[(1,5,22,13,"ok",1.)]
             m.finished=[(1,1.)]
             self.assertFalse(m.passed(2,1.))
@@ -102,6 +103,46 @@ class TestReceipts(TestCase):
             m.queue.append(changed)
             self.assertFalse(m.passed(4,1.6))
         finally:
+            m.close()
+
+    def test_review_does_not_block_or_backdate(self):
+        from threading import Event
+        from time import perf_counter
+        from types import SimpleNamespace
+        started,release=Event(),Event()
+
+        class Hold:
+            def observe(self,f):
+                return dict(chain=7,tracks=30,stereo_links=22,reason="ok",terminal=False)
+
+            def report(self,spans):
+                started.set()
+                if not release.wait(3):
+                    raise RuntimeError("test_timeout")
+                return dict(compatible=True,chain_still_observed=True,request=spans)
+
+        m=Motion(CAM)
+        m.tracker=Hold()
+        try:
+            m.push(SimpleNamespace(seq=1),((1,1),))
+            self.assertTrue(started.wait(2))
+            # More frames than the entire queue, with the report still blocked.
+            for i in range(2,18):
+                m.push(SimpleNamespace(seq=i),None)
+                m.queue[-1].result(timeout=2)
+            self.assertIsNone(m.failure)
+            self.assertFalse(m.passed(17,perf_counter()+1))
+            release.set()
+            m._proof.result(timeout=2)
+            self.assertFalse(m.passed(17,perf_counter()+1))
+            m.push(SimpleNamespace(seq=18),None)
+            self.assertTrue(m.passed(18,perf_counter()+1))
+            self.assertEqual([r[0] for r in m.permits],[18])
+            self.assertLessEqual(m.ready,m.permits[0][2])
+            m.push(SimpleNamespace(seq=19),((1,1),))
+            self.assertEqual(m.failure,"duplicate_motion_review")
+        finally:
+            release.set()
             m.close()
 
     def test_last_frame_cut_excluded(self):

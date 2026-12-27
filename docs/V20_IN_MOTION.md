@@ -53,3 +53,27 @@ python -B -X utf8 "$p/prefix.py" movie_a $start take_1 $part0 $part1 --previous 
 | 22 帧公开回执 | `eba19ac19f4500b837392c645676fe90c2e27c0b835b95cb426eed345e1e8812` |
 | 单段扫描 | `b77f8758c473120ef0f520a3f6d38dae42c1a66a9e17162feaa82b285959344c` |
 | 连续跟踪前缀 | `219a14617cd5a858399f59e62013b83cd38dd54c79ddaf169274f7966d65a0bc` |
+
+## 单独的解析转箱联调
+
+[相机模型](../verification/v20_verify/analytic_walk/motion_rig.py)和[会话驱动](../verification/v20_verify/analytic_walk/walk.py)只用于查找流程故障。双眼按针孔、真实的左右坐标变换、独立的可见面投影和传感器噪声生成，原图与校正图采用恒等映射。将三维平面解析投影的视差量化为 Q6，加入扰动与随机缺测。该输入既没有经过硬件匹配，也没有传输和屏幕绘制。它与上面的 22 帧原生匹配回执分开记录。
+
+测试现场景从空场到三个姿态，再回空场。只向原软件入口提供按序的解码平面、校准、模拟时钟与 CRC，求解器看不到停靠时刻和尺寸。等待发出请求后按原规则取第 4 帧起的八对实测字段模拟值，再取三帧 LIVE。每停延迟 90 个输入周期后才交付历史，时间代表内存驱动，无法校验真实线速。只保留当前申请的全量帧。首尾空场有读数、换印刷后通过联合状态均视为失败。
+
+| 同一条解析序列 | 自动申请帧 | 完成 8+3 | 跟踪最大排队 | 联合读数 |
+|---|---|---:|---:|---:|
+| 旧选择与串行轨迹复核 | 27、410 | 2 | 1 | 0 |
+| 加入分区转动检查 | 27、218、423 | 3 | 12，积压中止 | 0 |
+| 轨迹复核单独执行 | 27、218、423 | 3 | 2，614 帧全跟上 | 0 |
+
+三次 LIVE 的逐帧 CRC 序列摘要相同，均为 `edd74809f3b1f759bbd7115ce9920acfc655f4f037b10e2af3f00a47dc356979`。最后一项内存驱动平均 41.368 次回调/秒，最低一秒 29 次。包含现场生成图像耗时，第三停缺顶边，最后一次联合判定迟于输入结束。不可将回调数当成屏幕帧率或有效建模数。
+
+- [分区检查](../software/host_pc/geometry_v11/v20/auto_pose/__init__.py)对正转和反转均有效。整面中位视差改变未超过 0.55 px 时，若已有超过 0.21 px 的整体变化，另查横向四分区。至少两块不相邻的有效区域出现符号相反、绝对值各超过 0.55 px 的中位变化。每块至少 40 个共同有效点，跨至少 3 列和 5 行。此证据只表示姿态可能改变，之后仍需 9 次连续静止才允许申请，不参与尺量。
+- [复核线程](../software/host_pc/geometry_v11/v20/requested/__init__.py)只接一次跨姿态报告。原先三停报告与逐帧跟踪串行。现在从有序观察线程发起快照检查，实时帧仍按顺序跟踪，未放大队列。报告实际就绪必须不晚于当前帧完成跟踪，超时和换轨不得补发。阻塞复核后继续送入 16 帧的单元测试中，历史帧无许可，第 18 帧首次获准。
+
+```powershell
+python -B -X utf8 verification/v20_verify/analytic_walk/test_walk.py -v
+python -B -X utf8 verification/v20_verify/auto_pose/test_selector.py
+python -B -X utf8 verification/v20_verify/requested/test_receipts.py
+python -B -X utf8 verification/v20_verify/analytic_walk/walk.py --mode turn
+```

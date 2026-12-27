@@ -138,6 +138,34 @@ class Difference:
         )
 
 
+def opposed_depth(ref, new):
+    """Change evidence only. A rotating box may have a stationary centre.
+
+    Require opposite signed depth changes on two separated, well-covered
+    vertical strips of the same foreground. No code from this comparison
+    supplies model dimensions or declares that the new exposure is steady.
+    """
+    y, x = np.nonzero(ref.occupancy & new.occupancy)
+    if len(x) < 80:
+        return False
+    width = int(x.max()-x.min())+1
+    if width < 12:
+        return False
+    groups = ((x-x.min())*4)//width
+    delta = ref.q[y, x].astype(np.int32) - new.q[y, x]
+    shifts = {}
+    for i in range(4):
+        m = groups == i
+        if (np.count_nonzero(m) >= 40 and len(np.unique(x[m])) >= 3
+                and len(np.unique(y[m])) >= 5):
+            value = float(np.median(delta[m]))/64.
+            if abs(value) > 0.55:
+                if any(abs(i-j) >= 2 and value*old < 0 for j, old in shifts.items()):
+                    return True
+                shifts[i] = value
+    return False
+
+
 def difference(ref, new, *, flow=True):
     shared = ref.occupancy & new.occupancy
     n = cv2.countNonZero(shared.view("u1"))
@@ -285,7 +313,9 @@ class Selector:
                 self.sample = None
                 self.settled = 0
                 return Decision(seq, "held", 0, False, True, shift)
-            if not shift.distinct:
+            if not shift.distinct and not (
+                shift.disparity_px > 0.21 and opposed_depth(self.locked, obj)
+            ):
                 self.sample = None
                 self.settled = 0
                 return Decision(seq, "uncertain", 0, False, False, shift)
