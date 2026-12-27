@@ -20,7 +20,7 @@ assert.equal(note(testMemo),'');
 const {legacy,turns:records,controls}=JSON.parse(fs.readFileSync(0,'utf8'));
 const noop=()=>{},dom={open:false,classList:{toggle:noop}};
 const canvas={style:{},setAttribute:noop,getContext:()=>new Proxy({},{get:()=>noop})};
-let pending=null;
+let pending=null,saving=null;
 let posts=0, start=0, now=1, message='', result='', s, race=false, move=false;
 const frame=(r,id)=>{
  const m=structuredClone(r.m);
@@ -55,6 +55,7 @@ const sx={
     assert.equal(o.headers['X-Series'],posts?records[posts-1].receipt.next:'aimed');
     assert.equal(o.headers['X-Observation'],r.m.request);
     posts++;
+    if(saving)await saving;
     return {m:r.receipt};
   }
 };
@@ -102,6 +103,47 @@ async function whileReading(mode){
     assert.equal(posts,0,'stale observation was added for '+mode);
     assert.equal(s.repeatState,null);
     assert.ok(message.includes(mode==='away'?'移动':'15 秒'),message);
+  }
+}
+// A /repeat response may complete after the server has advanced its token.
+// The UI must discard it if the current box has gone away, including when
+// the late response is the very last one that would normally open a report.
+async function whileSaving(mode,step=0){
+  s.dropRepeat();
+  race=move=false;posts=start=0;result='';message='';
+  s.shown=frame(records[0],id++);
+  s.startTurns();
+  for(let i=0;i<step;i++){
+    await feed(i,28);
+    assert.equal(s.repeatState?.total,i+1,message);
+  }
+  let finish;
+  saving=new Promise(resolve=>{finish=resolve});
+  await feed(step,30);
+  assert.equal(posts,step+1,message);
+  assert.ok(s.busy);
+  if(mode==='missing')await feed(step,2,{partial:true});
+  if(mode==='moved')await feed(step,1,{control:records[(step+1)%3]});
+  if(mode==='generation'){
+    s.shown.m.rx_generation++;
+    s.onTurnFrame();
+  }
+  if(mode==='restored'){
+    await feed(step,1,{partial:true});
+    await feed(step,3);
+  }
+  const task=saving;
+  finish();await task;
+  await new Promise(setImmediate);
+  saving=null;
+  assert.equal(s.busy,false);
+  if(mode==='restored'){
+    assert.equal(s.repeatState?.total,step+1,message);
+    assert.equal(Boolean(result),step===2);
+  }else{
+    assert.equal(result,'','late report for '+mode);
+    assert.equal(s.repeatState?.total??0,0,'late token for '+mode+' at '+(step+1));
+    assert.match(message,/停止|改变/);
   }
 }
 (async()=>{
@@ -175,6 +217,9 @@ async function whileReading(mode){
  assert.equal(s.repeatState,null);
  assert.ok(message.includes('停止'),message);
  for(const mode of ['lost','reacquire','away','short','glitch'])await whileReading(mode);
- console.log('PASS pending measurement vetoes and short recoveries.');
+ for(const step of [0,1,2]){
+   for(const mode of ['missing','moved','generation','restored'])await whileSaving(mode,step);
+ }
+ console.log('PASS pending measurement and delayed receipts at all 3 stops, including short recoveries.');
  console.log('PASS same-item guided session, 3 unique automatic measurements, clipped/duplicate/stale frames excluded.');
 })().catch(e=>{console.error(e);process.exitCode=1});

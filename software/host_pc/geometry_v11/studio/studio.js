@@ -1694,12 +1694,17 @@
         m.mode!=='measure'||m.outcome!=='solid'||m.evidence?.solver!=='v19_refine'||
         m.evidence?.used_reference!==false||m.evidence?.visibility!=='checked'||
         cameraKey(m)!==s.profile||!p)throw Error('未获得本次静置主解。确认没有加载空场，露出两面重试。');
-     const current=shown.spatialKind==='cuboid'?turnSample(shown.m,shown.box):null;
-     if(turnArrival(s,p)||turnArrival(s,current)||!turnStable(a,p)||!turnStable(p,current))
+     // /repeat can finish after the last live cuboid changed or vanished.
+     // Read the view afresh on both sides of the asynchronous write.
+     const sameView=()=>{
+       const c=shown.spatialKind==='cuboid'?turnSample(shown.m,shown.box):null;
+       return !s.conflict&&!turnArrival(s,c)&&turnStable(a,c)&&turnStable(p,c);
+     };
+     if(turnArrival(s,p)||!turnStable(a,p)||!sameView())
        throw Error('静置期间取景已改变，当前角度未记录。请等测量完成后再转动');
      const headers={'X-Series':repeatState?.next||'aimed','X-Observation':id,'X-Upright':'confirmed'};
      const receipt=(await request('/repeat',{method:'POST',headers})).m;
-     if(!valid())throw Error('取景已改变');
+     if(!valid()||!sameView())throw Error('取景已改变，本组结果已丢弃。请等记录完成后再转动。');
      if(receipt.phase!=='recorded'){
        const hint={different_shapes:'三边跨度过大，无法确认为同一只箱',repeat_bearing:'与已记录的朝向太相似',
           aim_turn:'精测转向与建议不符',aim_bearing:'箱底中心偏离，请对准原位置',
