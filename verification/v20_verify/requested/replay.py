@@ -334,6 +334,9 @@ def test(data, receipt, output_name, fit=None, packed=False):
         result["transport_error"],
         result["model_error"],
     )
+    hint = (result.get("report") or {}).get("retake")
+    if hint:
+        print("复拍提示", hint["text"])
     print("localhost simulation", result["simultaneous"])
     print("RUN", output_name, sig)
     require(result["unchanged"] and result["signal_only_ok"], "replay_failed")

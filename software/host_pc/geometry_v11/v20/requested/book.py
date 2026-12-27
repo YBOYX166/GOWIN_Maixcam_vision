@@ -4,7 +4,7 @@ from dataclasses import replace
 from copy import deepcopy
 from threading import Lock
 from time import perf_counter
-from .. import trackproof as tp, constrained, hd_probe, hd, still_fast
+from .. import trackproof as tp, constrained, hd_probe, hd, still_fast, floor_shift
 from ..auto_pose.timeline import Request
 from ...panels import need
 
@@ -134,6 +134,8 @@ class CaptureBook:
             begin = perf_counter()
             try:
                 plan = self.engine.freeze([e[1] for e in visits], confirmed=True, same_support=True)
+                diagnostic = (floor_shift.before_release(plan, [e[1] for e in visits])
+                              if self.engine is still_fast else None)
                 sealed = perf_counter()
                 held = [[(f["disp_q"], f["conf"]) for f in e[2]] for e in visits]
                 stamps = [e[3]["visit_sha"] for e in visits]
@@ -143,6 +145,9 @@ class CaptureBook:
                 del visits
                 result = constrained.review(plan, held, independent=True)
                 del held
+                hint = floor_shift.guidance(diagnostic, result)
+                if hint is not None:
+                    result["retake"] = hint
                 proof = dict(
                     self.header,
                     visit_sha=stamps,
