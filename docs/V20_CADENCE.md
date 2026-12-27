@@ -164,6 +164,18 @@ python -B -X utf8 verification/v20_verify/cadence/playout.py 20261227_184647_608
 
 增强版回环另在 `summary.json` 的 `historical.views` 里保留数值投影，供离线核图。从第 11、836、1661 帧开始的三组，依次对应 `center_near` 的 `view00 / view01 / view02` 各自最后一张 STILL。先用 `inputs[j].token` 校对该视角 `receipt.json` 的 SHA-256，再核实完整 `q6.bin`。`confirmed_on` 是最后一次姿态确认，`first_corroborated` 是合并后第一次重新验证选中姿态。增强测试会额外检查第三姿态的真实选中候选从此刻到第 2490 帧始终相容，再连续 10 帧撤下。几何投影在本次测量结束后输出，费用不含在实时纹理 FPS 中。这些字段不能充当设备注册、真实精度或屏幕呈现的证据。
 
+### 接收器退出时
+
+[单次接收器](../software/host_pc/geometry_v11/v20/cadence/stream.py)退出后，`snapshot()` 撤下实时图和模型。即使窗口继续持有接收器，接收器也不再持有解码器和已关闭的建模工作对象。若两路各有一个未收齐的包组，仅载荷与收包标记合计 `(1800 + 5040) × (1280 + 1) = 8,762,040` 字节，约 8.36 MiB。完整收齐时这两组缓存已释放。该数字仅对应一种中断时机，不能乘以帧数。
+
+正常退出仍返回原有四组计数。若 `run()` 因队列溢出等异常退出，调用者可在捕获异常后用 `final_counts()` 获取相同结构的独立副本。运行中读取为 `None`。原异常继续传递，底层关闭失败时 `native` 可能为空。重新连接须按此前规则创建新接收器，不能把残帧挪到新会话。
+
+[三项单元检查](../verification/v20_verify/cadence/test_shutdown.py)使用实际重组缓存和替身接收器，覆盖正常停止、队列溢出、底层关闭失败。验证了关闭后弱引用失效、界面不可用、计数保留和禁止复用。无需网卡、相机或原图库。
+
+```powershell
+python -B -X utf8 verification/v20_verify/cadence/test_shutdown.py -v
+```
+
 ### 推荐的消费顺序
 
 ```python

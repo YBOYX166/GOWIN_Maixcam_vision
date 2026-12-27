@@ -48,6 +48,14 @@ class CaptureBook:
             self.outcome = None
             self.windows.clear()
 
+    def _retire_arrays(self):
+        """Worker only, under guard. Do not free image storage on the LIVE loop.
+
+        The admission proof must survive to reject cross-generation repeats,
+        even when movement made the three-stop hypothesis impossible.
+        """
+        self.visits[:] = [(receipt, None, (), stamp) for receipt, _, _, stamp in self.visits]
+
     def add(self, burst, marks, tail, *, record, native_crc, live_crc):
         with self.serial:
             with self.guard:
@@ -68,6 +76,7 @@ class CaptureBook:
                          and self.windows[idx][0] == visit.stamps[0].seq, "unverified_window")
                     stationary = self.windows[idx][1]
                     if not stationary:
+                        self._retire_arrays()
                         self.visits.append((replace(visit, images=()), None, (), stamp))
                         return dict(tp._failed("moving_stop"), stop=visit.generation,
                                     evidence=stamp, fit_ms=0.,
@@ -97,6 +106,10 @@ class CaptureBook:
             with self.guard:
                 need(not self.abort, "cancelled")
                 self.visits.append(entry)
+                # A later stop may have moved while this fit was in flight.
+                # Its failure doesn't revoke this single independent result.
+                if any(not ok for _, ok in self.windows):
+                    self._retire_arrays()
             return deepcopy(response)
 
     def solve(self, mode, *, confirmed=False, same_support=False):
@@ -114,16 +127,23 @@ class CaptureBook:
                     return deepcopy(self.outcome)
                 visits = list(self.visits)
                 if any(e[1] is None for e in visits):
+                    self._retire_arrays()
                     return tp._refusal("moving_stop")
             begin = perf_counter()
             try:
                 plan = constrained.freeze([e[1] for e in visits], confirmed=True, same_support=True)
                 sealed = perf_counter()
                 held = [[(f["disp_q"], f["conf"]) for f in e[2]] for e in visits]
+                stamps = [e[3]["visit_sha"] for e in visits]
+                with self.guard:
+                    need(not self.abort, "cancelled")
+                    self._retire_arrays()
+                del visits
                 result = constrained.review(plan, held, independent=True)
+                del held
                 proof = dict(
                     self.header,
-                    visit_sha=[e[3]["visit_sha"] for e in visits],
+                    visit_sha=stamps,
                     plan=plan.digest,
                     solver="constrained",
                     hypothesis_only=True,

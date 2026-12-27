@@ -183,6 +183,12 @@ class LiveStream:
         self._stats=Counter()
         self._delivered=deque(maxlen=512)
         self._native=None
+        self._final_counts=None
+
+    def final_counts(self):
+        """Read a detached report even when a terminal receive fault raised."""
+        with self._lock:
+            return deepcopy(self._final_counts)
 
     def _time(self):
         return self._now if self._offline else perf_counter()
@@ -472,13 +478,23 @@ class LiveStream:
             reason="stopped"
         finally:
             self._closed=True
-            self._invalidate(reason)
             try:
-                if session:
-                    high=session.close()
-                    self._native=dict(peak=high,**session.stats)
+                try:
+                    self._invalidate(reason)
+                finally:
+                    try:
+                        if session is not None:
+                            high=session.close()
+                            self._native=dict(peak=high,**session.stats)
+                    finally:
+                        if self._station is not None:
+                            self._station.close()
             finally:
-                if self._station:
-                    self._station.close()
-        return dict(native=self._native,events=dict(self._stats),live=dict(self._dec.live.counts),
-                    still=dict(self._dec.still.counts))
+                # The stream is single-use. Keep counters, never a partial
+                # LIVE / STILL payload or a closed fit worker for UI readers.
+                with self._lock:
+                    self._final_counts=dict(native=self._native,events=dict(self._stats),
+                                            live=dict(self._dec.live.counts),
+                                            still=dict(self._dec.still.counts))
+                    self._dec=self._station=None
+        return self.final_counts()

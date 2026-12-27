@@ -68,6 +68,25 @@ python -B -X utf8 "$p/replay.py" pack_example $pack run_example
 python -B -X utf8 verification/v20_verify/requested/test_reserve.py -v
 ```
 
+## 三次拍完，图像保留到什么时候
+
+[会话记录](../software/host_pc/geometry_v11/v20/requested/book.py)原来把三次准备好的左右灰度均值和后续 Q6 留到整场结束。现在由解算线程在三个时间点释放。画面线程只标记静止状态。
+
+1. 有一停确认移动时，整套不再有联合解。之前缓存的图像不再保留。下一停仍核验自身曝光、跨停重复、收包顺序和签名，可以有独立结果，不能把失效的一停替换掉。
+2. 三停有效时，先把联合候选固定成不可变的数值记录，再释放用于几何的图像。只把每停后 3 帧的 Q6 和可信位交给独立复核。复核后这部分也释放。需要重看时读取已存结果的副本。
+3. 中途取消时清空会话。即使几何已经算完，只要尚未发布，也不能在撤销后写回旧结果。
+
+按三停均建出图像特征计算，前后各四次曝光分别生成一对八位均值图，共 12 张。另有 9 张十六位 Q6 和 9 张八位可信图。合计 `1280 × 720 × (12 + 9 × 3) = 35,942,400` 字节，约 **34.28 MiB**。统计仅限这批数组的逻辑长度。其他模块若仍在使用同一存储，实际进程驻留量不会立即下降。不能将它与接收器开局节约值相加作为峰值收益。
+
+[释放检查](../verification/v20_verify/requested/test_retire.py)用弱引用验证处理顺序、移动失效和封存时取消。三项通过。[传输回执](../verification/v20_verify/requested/test_receipts.py)的五种乱序、缺帧、撤销和授权检查也通过。第三条命令只适用于保有原始合成开发档的接收机。
+
+```powershell
+$p = 'verification/v20_verify/requested'
+python -B -X utf8 "$p/test_retire.py" -v
+python -B -X utf8 "$p/test_receipts.py" -v
+python -B -X utf8 "$p/test_book.py"
+```
+
 ## 可选的无损网页传输
 
 在上述 `replay.py` 命令末尾加 `--packed` 可单独比较网页这一段。仅限合成回放，默认关闭。需要当前 Python 环境中的 `lz4.block` 和浏览器，独立检查改用 Node，不需要屏幕、实板或图像文件。该改动不触及板子到电脑的千兆网数据率。主机先生成原始 OP20 显示消息，保留当前曝光序号、采集时钟、颜色索引或灰度、可信掩码和建模状态。测量仍在主机使用原生 Q6。

@@ -104,7 +104,17 @@ def test():
         )
         print(k, a["reason"], round(a["admission_ms"], 1), round(a["fit_ms"], 1))
         del args, kw
+    # Count owned plane bytes, not RSS. No image references may escape solve.
+    retired = sum(
+        sum(a.nbytes for a in (*prepared.train, *prepared.check))
+        + sum(f["disp_q"].nbytes + f["conf"].nbytes for f in tail)
+        for _, prepared, tail, _ in book.visits
+    )
     gate = book.solve("extent", confirmed=True, same_support=True)
+    require(all(v[1] is None and not v[2] and not v[0].images for v in book.visits)
+            and gate["evidence"]["visit_sha"] == [v[3]["visit_sha"] for v in book.visits],
+            "unexpected_retention")
+    print("released planes", retired)
     require(
         not gate["accepted"]
         and "views" not in gate
