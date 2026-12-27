@@ -32,3 +32,25 @@ python -B -X utf8 verification/v20_verify/differential/test_gradient.py -v
 # 以下仅在保存了 prediction_rebin01 和原始合成输入的本机执行
 python -B -X utf8 verification/v20_verify/differential/paired.py
 ```
+
+## 把前两阶段的 13 次差分合并
+
+前两轮仍用原来的浮点前向差分，以免重采样点更换。新的[分块实现](../software/host_pc/geometry_v11/v20/differential/stencil.py)把三停的 13 个扰动组成一组。三边和相机高度由三停共享，另有 3×3 个位姿变量。每停只处理影响它的 7 个差分，另两停的局部变量在该块导数严格为零。涉及跨停印刷面的部分仍计算全部 13 个扰动。保持双向映射、坐标变换次序、独立单次残差和最终解析导数。无跨会话缓存，不需要多开进程。
+
+只在 `requested` 的高清诊断 `rebin` 分支启用，审核记录增加 `batched_difference`。原方法、全阶段直接求导的反例以及分块方法可以分别调用。不得同时启用全阶段解析法和分块差分。
+
+| 同机交替顺序对照 | 逐参数差分 | 分块差分 |
+|---|---:|---:|
+| 七个合成开发组中位 ms | 611.79 | 382.48 |
+| 七组合计 ms | 4368.05 | 2702.42 |
+| 解析转箱阳性对照 ms | 854.2 | 664.9 |
+
+[5 项小测试](../verification/v20_verify/differential/test_stencil.py)验证双眼、零偏航、长短轴互换和异常边界。[逐组比较](../verification/v20_verify/differential/paired_stencil.py)中 8 组均更快。7 组中位缩短 37.48%。8 份联合方案的序列化字节全相同，原复核与单次复核输出完全一致。仍为七拒一通过。按顺序串接八个方案的二进制摘要再取 SHA-256 为 `ad01d5f9316d98f803f6107987eec9c159b2010c908b5407b0b816f02f896f8f`，进程峰值 236.66 MiB。这是同一台电脑、相同软件栈的结果。
+
+[短停计时](V20_AUTOMATIC_WALK.md)的实际并发输入对照，三停求解与复核从约 1604 ms 降到 1063 ms，连续许可从 4 帧增至 28 帧，提前约 0.58 s。单次平均 41.67 次回调/秒，最弱一秒仍只有 39 次。单次 CPU 计时包含主机负载，不等于真机性能。
+
+```powershell
+$r = 'verification/v20_verify/differential'
+python -B -X utf8 "$r/test_stencil.py" -v
+python -B -X utf8 "$r/paired_stencil.py"
+```

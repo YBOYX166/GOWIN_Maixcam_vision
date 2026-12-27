@@ -40,8 +40,12 @@ def functions(layout, visits, cam, network=None):
     return residual,derivative
 
 
-def fit(layout, visits, cam, start, network=None):
+def fit(layout, visits, cam, start, network=None, *, batched=False):
     residual,derivative = functions(layout,visits,cam,network)
+    if batched:
+        from .stencil import Columns
+        columns = Columns(layout,visits,cam,network,residual)
+        residual,derivative = columns.residual,columns.jacobian
     out = least_squares(residual,start,jac=derivative,x_scale="jac",max_nfev=32,ftol=1.e-7)
     need(out.success and np.isfinite(out.x).all(),"non_convergent")
     mag = np.linalg.norm(out.jac,axis=0)
@@ -53,11 +57,15 @@ def fit(layout, visits, cam, start, network=None):
                        condition=cond,cost=out.cost)
 
 
-def solve(visits,cam, *, all_stages):
+def solve(visits,cam, *, all_stages, batched=False):
     # Reassociation warps and quantizes the raw images. Very small numerical
     # changes can alter its point set. Keep the original solver upstream of
     # both training passes, then differentiate the final fixed observations.
-    early = fit if all_stages else reference.ground.fit
+    if batched:
+        from functools import partial
+        early = partial(fit,batched=True)
+    else:
+        early = fit if all_stages else reference.ground.fit
     try:
         layout = Ground.make(visits)
         p,trace = early(layout,visits,cam,layout.start)
@@ -85,9 +93,11 @@ def solve(visits,cam, *, all_stages):
     return dict(shape=shape,linked=linked)
 
 
-def freeze(visits, *, confirmed, same_support, all_stages=False, parallel_check=False):
+def freeze(visits, *, confirmed, same_support, all_stages=False, parallel_check=False,
+           batched=False):
     need(confirmed is True and same_support is True,"witness_required")
-    need(type(all_stages) is bool and type(parallel_check) is bool,"linearization_mode")
+    need(type(all_stages) is bool and type(parallel_check) is bool
+         and type(batched) is bool and not (all_stages and batched),"linearization_mode")
     need(len(visits)==3,"three_static_visits_required")
     cam = hd_probe.camera(visits[0].cam,require_hd=True)
     need(all(k.cam==cam for k in visits),"sensor_changed")
@@ -100,10 +110,10 @@ def freeze(visits, *, confirmed, same_support, all_stages=False, parallel_check=
             # burst. No access to shared dimensions or future LIVE frames.
             with ThreadPoolExecutor(1,thread_name_prefix="original_views") as worker:
                 identity_job = worker.submit(reference._identity,tuple(visits),cam)
-                fits = solve(slots,cam,all_stages=all_stages)
+                fits = solve(slots,cam,all_stages=all_stages,batched=batched)
                 identity = identity_job.result()
         else:
-            fits = solve(slots,cam,all_stages=all_stages)
+            fits = solve(slots,cam,all_stages=all_stages,batched=batched)
             identity = reference._identity(visits,cam)
     finally:
         for v in slots:

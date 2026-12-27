@@ -166,6 +166,7 @@ class CaptureBook:
                     from .. import differential
                     solver = differential
                     options["parallel_check"] = True
+                    options["batched"] = True
                 plan = solver.freeze([e[1] for e in visits], confirmed=True, same_support=True, **options)
                 diagnostic = (floor_shift.before_release(plan, [e[1] for e in visits])
                               if self.engine is still_fast else None)
@@ -191,6 +192,7 @@ class CaptureBook:
                     linearization="fixed_pairs_13" if self.rebin else "finite_difference",
                     packed=self.packed,
                     parallel_identity=self.rebin,
+                    batched_difference=self.rebin,
                     reviewer=reviewer.__name__.rsplit(".",1)[-1],
                     hypothesis_only=True,
                 )
