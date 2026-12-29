@@ -1731,7 +1731,7 @@
    if(state!=='settle'&&state!=='take'){
      const note=turnHelp(s,a,state);
      if(s.message!==state||now-s.cueAt>=250&&s.cueText!==note){
-       write('已记 '+s.prior.length+' / 3。'+note);
+       write('已记 '+s.prior.length+' / 3。'+surfaceNote(repeatState)+note);
        s.cueAt=now;s.cueText=note;
      }
    }else if(state==='settle'&&s.message!=='settle'){
@@ -1796,16 +1796,18 @@
         Math.abs(receipt.bearings?.[index]-p.angle)>.01||
         !Number.isFinite(receipt.bearings?.[index])||index<2&&!receipt.next)
        throw Error('自动复测回执不匹配');
-     repeatState={...receipt,saved:id};
+     const roofViews=[...(s.roofViews||[]),surfaceIssue(receipt,p,index)];
+     s.roofViews=roofViews;
+     repeatState={...receipt,saved:id,roofViews};
      s.setup=s.waitingView=null;
      s.prior.push(p);s.anchor=s.last=null;s.message='rotate';s.target=receipt.next_view;
      s.cueAt=when();s.cueText=null;
      if(receipt.summary){
-       turning=null;refreshRepeat();write('三视角完成 · 实时画面仍显示当前帧。');showRepeat(receipt);
+       turning=null;refreshRepeat();write('三视角完成 · 实时画面仍显示当前帧。');showRepeat(repeatState);
      }else{
        s.reading=null;s.conflict=null;s.waitUntil=when()+350;
        refreshRepeat();
-       write('已记 '+receipt.total+' / 3。'+(repeatTurn(receipt,true,p.angle)||
+       write('已记 '+receipt.total+' / 3。'+surfaceNote(repeatState)+(repeatTurn(receipt,true,p.angle)||
          '同一箱子换个角度，保持箱底朝下。与每次视向差至少 15°。'));
      }
    }catch(e){
@@ -1827,6 +1829,29 @@
    const m=shown?.m;
    return snapshot&&m?.origin==='inspection'&&m.mode==='measure'&&m.outcome==='solid'&&
           m.evidence?.route==='review'&&m.evidence?.visibility==='checked'&&m.box&&!trialView;
+ }
+ function surfaceIssue(memo,p,index){
+   const v=memo?.surface_notice;
+   if(!v||memo.guided!==true||memo.feedback!==true||memo.repeat_only!==true||
+      memo.accuracy_verified!==false||!Number.isInteger(index)||index<0||index>2||
+      memo.total!==index+1||v.index!==memo.total||memo.frames?.[index]!==p.id||
+      v.frame!==p.id||v.crc!==p.crc||v.exposures!==1||v.diagnostic_only!==true||
+      v.metric_authorized!==false||v.accuracy_verified!==false||
+      ![p.id,p.crc].every(n=>Number.isInteger(n)&&n>=0&&n<=0xffffffff))return null;
+   if(v.kind==='roof_conflict'||v.kind==='roof_weak')return v.kind;
+   return null;
+ }
+ function surfaceNote(memo,full=false){
+   const a=memo?.roofViews;
+   if(!Array.isArray(a)||!memo.feedback||memo.total!==a.length||a.length<1||a.length>3)return '';
+   const slots=k=>a.flatMap((v,i)=>v===k?[i+1]:[]).join('、');
+   const bad=slots('roof_conflict'),weak=slots('roof_weak');
+   if(!bad&&!weak)return '';
+   if(!full)return bad?'第 '+bad+' 次箱顶视差有冲突，本组相机保持不动。':
+     '第 '+weak+' 次箱顶证据不足。';
+   return (bad?'第 '+bad+' 次箱顶视差与静置模型冲突。':'')+
+     (weak?'第 '+weak+' 次箱顶缺少可靠支持。':'')+
+     '仅核对各次末帧，不判定尺寸误差。下组可抬高整副支架，让箱顶更清楚，重新核对距离和空场。';
  }
  function faceNote(memo,all=false){
    const rows=memo?.wall_coverage;
@@ -1989,6 +2014,8 @@
    const volumeSpan='三次分别计算的体积范围为 '+fmt(Math.min(...volumes),3)+'～'+fmt(Math.max(...volumes),3)+' L。';
    const check=summary.ok&&summary.projection;
    const advice=[];
+   const roof=surfaceNote(memo,true);
+   if(roof)advice.push(roof);
    const coverage=faceNote(memo,true);
    if(coverage)advice.push(coverage);
    const setup=setupNote(memo);

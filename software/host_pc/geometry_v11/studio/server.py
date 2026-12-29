@@ -170,7 +170,11 @@ class Web(Base):
                     len(h.get_all(k) or []) != 1 for k in ("X-Observation", "X-Series")):
                 return self.reply(400, "text/plain")
             try:
-                return self.send(desk.keep(h["X-Observation"], h["X-Series"]))
+                receipt = desk.keep(h["X-Observation"], h["X-Series"])
+                if receipt.get("feedback") is True:
+                    from ..v20.stop_advice import notice
+                    receipt = notice.attach(receipt, desk, h["X-Observation"])
+                return self.send(receipt)
             except ValueError as exc:
                 return self.send(dict(phase="rejected", reason=str(exc)[:80]))
         if not desk or self.path not in {"/do/"+s for s in desk.modes}:
