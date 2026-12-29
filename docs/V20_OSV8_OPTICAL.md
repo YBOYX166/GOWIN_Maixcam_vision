@@ -76,6 +76,35 @@ python -B -X utf8 "$r/compare_panels.py"
 
 `synthetic_walk.py --run` 另需本机已构建且能通过锁定校验的 E98 模型。它只对 1 米正常场景跑原始几何链，先冻结所有预测再评分。四次独立输入之间若可用物理内存不足 3600 MiB，最多等 180 秒，再执行原资源校验。因资源退出不计成测量结果。
 
+## 印刷相同能否看出换了箱
+
+这次沿用上面的十套合成输入，重新渲染并按相同顺序一次比较四种路线。每套的两张眼图都用各自的空场和校正掩码。读完十套并固定全部预测后，才对照合成尺寸。原来的 `inspect_matches` 仍保持每对独立选面的行为。
+
+**印刷闭环。** [三次共选](../verification/v20_verify/osv8_optical/panel_links.py)只在前四次曝光尝试让三对匹配都落在同一物理面。原最优配对若改选，两侧都必须换到另一块有独立支持的面。先查三次共区域和映射闭合，再优先最大化最弱配对的分数，同分才比总分。后四次曝光只能否决。该方法在 1 米完成一次印刷闭环，2 米仍只有第一、二停能对应。
+
+**形状复核。** [双眼各六个外角](../verification/v20_verify/osv8_optical/shape_witness.py)约束一副正交长方体。将中心光轴距离归一为 1，水平眼间位移作为自由量消去，因此只能估计两底边各自与竖边的比。每个角用二维软 L1 损失，二阶更新计算沿残差方向的曲率，保留全部观测。复核时按已配准的箱面排序。两个对数比例的差用两次拟合的协方差之和归一化，平方距离大于 13.82 判冲突，不超过 5.99 记为未见冲突，中间或证据不足记无法判断。两条界线仅为开发判据，没有实拍置信率含义。
+
+| 选印刷面与量比例的依据 | 同箱印刷对 /6 | 印刷闭环 /2 | 同箱可量比例的停姿 /6 | 同图案换箱仍匹配 /6 | 其中几何冲突 / 无法判断 | 无共同图案误配 /18 |
+|---|---:|---:|---:|---:|---:|---:|
+| 空场差异轮廓 | 4 | 1 | 2 | 4 | 0 / 4 | 0 |
+| [局部灰度跃迁](../verification/v20_verify/osv8_optical/rim_extract.py) | 0 | 0 | 1 | 0 | 0 / 0 | 0 |
+| [整条棱遮住背景纹理](../verification/v20_verify/osv8_optical/blind_rim.py) | 1 | 0 | 2 | 1 | 1 / 0 | 0 |
+| 差异轮廓找图案，独立用整条棱量比例 | 4 | 1 | 2 | 4 | 1 / 3 | 0 |
+
+最后一行的职责在运行前固定，没有按场景挑选结果。4 对同箱匹配中只确认 1 对未见比例冲突，其余 3 对无法判断。4 对同图案换箱中，阻止 1 对，其余 3 对仍不能确认。所有方法都没有取得三对形状证据齐全的同箱闭环。最后一行的两次有效姿态都在 1 米，按两项比例中较大的绝对相对误差统计，中位为 7.73%。不把它当成毫米精度或发布依据。
+
+**可复核记录。** 先前的局部轮廓方法在解析阴影例上会把箱底错移约 4 像素。保留真实梯度的排序后，6 项局部轮廓测试通过。但上述印刷对照中该路线仍未找到同箱对应。下列前五条合计 31 项测试均通过，涵盖噪声、阴影、平行印刷、少面、闭环交集、曲率差分及比例冲突。最后一条只在内存中生成对照，预测摘要 `1445cb92eaa6078b345ae53cfc5df475fc03b385609889550b85a453ae1318cc`。
+
+~~~powershell
+$r = "verification/v20_verify/osv8_optical"
+python -B -X utf8 "$r/test_panel_links.py"
+python -B -X utf8 "$r/test_rim_extract.py"
+python -B -X utf8 "$r/test_blind_rim.py"
+python -B -X utf8 "$r/test_shape_witness.py"
+python -B -X utf8 "$r/test_compare_shape.py"
+python -B -X utf8 "$r/compare_shape.py"
+~~~
+
 ## 已做验证
 
 - [网格和仿真入口](../verification/v20_verify/osv8_optical/test_grid_replay.py) 9 项、[印刷匹配](../verification/v20_verify/osv8_optical/test_prints.py) 13 项、[几何](../verification/v20_verify/osv8_optical/test_optical_solver.py) 8 项、[从文件到评分](../verification/v20_verify/osv8_optical/test_intake.py) 6 项均通过。最后一类用空深度替身检验拒测、篡改和顺序，未将其当作测量成功。

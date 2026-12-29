@@ -64,6 +64,7 @@
 
 - 新电脑按 [06/07](../verification/teammate_field_kit/v20/README.md) 采 OSV8 原始双目。已注册 E99 OSC9 的原接收机才用 [08/09](../verification/teammate_field_kit/v20/osc9/README.md) 取同帧原生 Q6。二者都是 VGA，选一条即可。原生 OSC9 通过 09 后用[只读离线求解](V20_OSC9_SOLVE.md)。OSV8 通过 07 后可[只查印刷对应，或在原工作站离线重算深度](V20_OSV8_OPTICAL.md)。两者分别报告，不混用原生与重算视差。
 - [合成转面比较](V20_OSV8_OPTICAL.md#先验证转面后能否找到同一片印刷)中，整面展开把有共同图案的直接匹配从 0/6 提至 4/6。同图案换箱也有 4/6 能匹配，两套同箱都没有形成三站闭环。只用于指导取景和几何复核。
+- [三次共选与换箱复核](V20_OSV8_OPTICAL.md#印刷相同能否看出换了箱)在合成同箱中找回 1/2 个印刷闭环。独立比例复核挡住 1/4 对图案相同的换箱，另 3 对证据不足。形状证据齐全的同箱闭环仍为 0/2，保留拒测。
 - 箱底两条对角线的交点是地面标记。可用 [10_Reference.html](../verification/teammate_field_kit/v20/10_Reference.html) 复核两条独立尺量。页面仅在本机计算。三次转面保留箱底中心和同一底面，尺量单独记录，拟合不读这些值。 [三停中心复核](../verification/teammate_field_kit/v20/11_Placement.html)可检查半径相同但横向移位的情况。
 - 远距复核先看[水平偏差](V20_RANGE_AUDIT.md)和[远距平面靶](V20_FAR_CHECK.md)的适用条件。保持盲测隔离，GitHub 只回报完成组数、通过情况和故障类别，原图、逐组尺量和站点信息留在本机。
 

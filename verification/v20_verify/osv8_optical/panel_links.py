@@ -122,17 +122,20 @@ def _walls(left, right):
 class _Stop:
     quads: np.ndarray
     background: tuple
+    corners: tuple
 
 
-def _stop(images, blank, masks, anchors):
+def _mask_rim(image, blank, region):
+    mask, offset = _boundary(image, blank, region)
+    return _hexagon(mask)+offset
+
+
+def _stop(images, blank, masks, anchors, rim):
     regions = [p._foreground(blank[e], images[e], masks[e], anchors[e]) for e in (0, 1)]
     _check(np.max(np.linalg.norm(regions[0][3]-regions[1][3], axis=1)) <= 1.5,
            "background_disagreement")
-    outlines = []
-    for e, region in enumerate(regions):
-        mask, offset = _boundary(images[e], blank[e], region)
-        outlines.append(_hexagon(mask)+offset)
-    return _Stop(_walls(*outlines), tuple(r[2] for r in regions))
+    outlines = tuple(rim(images[e], blank[e], region) for e, region in enumerate(regions))
+    return _Stop(_walls(*outlines), tuple(r[2] for r in regions), outlines)
 
 
 def _maps(quads):
@@ -362,6 +365,50 @@ def _fingerprints(group, common):
     return frozenset(sha256(plane[common]).digest() for frame in group for plane in frame)
 
 
+def _visible_transfer(plan, tiles):
+    """Limit cross-pair extrapolation to the patch centres still supported."""
+    order = [q for q in plan.tiles if q in plan.proven]
+    out = []
+    for model in plan.models:
+        passed = tuple(pt for pt, q in zip(model.centers, order, strict=True) if q in tiles)
+        _check(len(passed) >= 4, "small_panel_validation")
+        hull = cv.convexHull(np.array(passed, np.float32))
+        _check(cv.contourArea(hull) > 0., "localized_panel_agreement")
+        out.append(replace(model, centers=passed, hull=hull))
+    return tuple(out)
+
+
+def _coherent(choices):
+    """Resolve the common panel using only discovery frames, before any veto.
+
+    A second supported face on a box may be used in all three comparisons.
+    Never substitute a different mate for a feature on the winning face.
+    """
+    primary = {pair: options[0][1] for pair, options in choices.items()}
+    if len(primary) != 3:
+        return primary
+    pools = []
+    for pair in p.PAIRS:
+        winner = primary[pair]
+        pools.append([(cost, m) for cost, m in choices[pair]
+                      if m is winner or all(l != r for l, r in zip(m.faces, winner.faces))])
+    best, score = primary, (-1., -1.)
+    for hypothesis in product(*pools):
+        ranks, ordered = zip(*hypothesis)
+        ab, ac, bc = (m.faces for m in ordered)
+        if ab[0] != ac[0] or ab[1] != bc[0] or ac[1] != bc[1]:
+            continue
+        selected = dict(zip(p.PAIRS, ordered))
+        try:
+            closure = p._cycle({k: _visible_transfer(v, v.proven) for k, v in selected.items()})
+        except _FAIL:
+            continue
+        evidence = (min(ranks), sum(ranks))
+        if closure["state"] == "consistent" and score < evidence:
+            best, score = selected, evidence
+    return best
+
+
 def inspect_matches(rectified, valid):
     """Return (print report, confirmed native four-image correspondences).
 
@@ -369,6 +416,12 @@ def inspect_matches(rectified, valid):
     and points[N,4,2] in AL,BL,AR,BR order. Slots are left/right silhouette
     positions only. Points come exclusively from the discovery exposures.
     """
+    report, matches, _ = inspect_outline(rectified, valid, coherent=False)
+    return report, matches
+
+
+def inspect_outline(rectified, valid, *, rim=_mask_rim, coherent=True):
+    """Also return the independent, unadjusted six-point observations."""
     if (not isinstance(rectified, np.ndarray) or rectified.dtype != np.uint8
             or rectified.shape != (4, 8, 2, 480, 640) or rectified.flags.writeable):
         raise ValueError("readonly_four_eight_stereo_vga_uint8_required")
@@ -381,10 +434,10 @@ def inspect_matches(rectified, valid):
     fit = [p._mean(group[:4], valid) for group in rectified]
     anchors = [cv.goodFeaturesToTrack(fit[0][e], 400, .015, 9, mask=p._erode(masks[e], 9),
                                       blockSize=5) for e in (0, 1)]
-    stops, failed, reports, plans = {}, {}, {}, {}
+    stops, failed, reports, pools = {}, {}, {}, {}
     for i in (1, 2, 3):
         try:
-            stops[i] = _stop(fit[i], fit[0], masks, anchors)
+            stops[i] = _stop(fit[i], fit[0], masks, anchors, rim)
         except _FAIL as exc:
             failed[i] = str(exc) if isinstance(exc, p._Insufficient) else "unstable_silhouette"
     for pair in p.PAIRS:
@@ -421,7 +474,11 @@ def inspect_matches(rectified, valid):
                for q, other in choices[1:]):
             report["reason"] = "competing_panel"
             continue
-        plans[pair] = plan
+        pools[pair] = choices
+
+    plans = _coherent(pools) if coherent else {pair: opts[0][1] for pair, opts in pools.items()}
+    for pair, plan in plans.items():
+        report = reports[pair]
         report.update(four_image_loops=plan.loops, common_inliers=len(plan.rows),
                       p90_px=round(max(m.error for m in plan.models), 3))
 
@@ -437,16 +494,21 @@ def inspect_matches(rectified, valid):
                 _check(len(marks[0] | marks[pair[0]] | marks[pair[1]]) == 48,
                        "reused_exposure")
                 accepted, _ = _check_panel(plan, *_inputs(held, pair, stops), True)
+                transfer = _visible_transfer(plan, accepted) if coherent else plan.models
             except _FAIL as exc:
                 report["reason"] = str(exc) if isinstance(exc, p._Insufficient) else "unstable_challenge"
                 continue
             report.update(supported=True, reason="repeatable_local_print", held_tiles_min=len(accepted))
-            confirmed[pair] = plan.models
+            confirmed[pair] = transfer
             points = np.frombuffer(plan.rows.tobytes(), dtype=plan.rows.dtype).reshape(plan.rows.shape)
             matches[pair] = dict(faces=plan.faces, points=points)
     try:
         cycle = p._cycle(confirmed)
         if len(confirmed) == 3:
+            if coherent and cycle["state"] == "consistent":
+                before = p._cycle({k: _visible_transfer(v, v.proven) for k, v in plans.items()})
+                if before["state"] != "consistent":
+                    cycle = before
             ab, ac, bc = (plans[k].faces for k in p.PAIRS)
             if ab[0] != ac[0] or ab[1] != bc[0] or ac[1] != bc[1]:
                 cycle = dict(state="no_shared_area")
@@ -455,7 +517,7 @@ def inspect_matches(rectified, valid):
     report = dict(scope="local_print_only", pairs=list(reports.values()),
                   supported_pairs=len(confirmed), cycle=cycle, advisory_only=True,
                   metric_authorized=False, identity_verified=False, accuracy_verified=False)
-    return report, matches
+    return report, matches, {i: stop.corners for i, stop in stops.items()}
 
 
 def inspect_panels(rectified, valid):
