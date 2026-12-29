@@ -111,18 +111,28 @@ def budget():
     return room()
 
 
-def run(*, observer=None):
+def run(*, observer=None, payload=False):
     budget()
-    cam = Projector(811)
+    if payload:
+        # The decoded-frame baseline stays the default. This optional run
+        # starts from reassembled LIVE bytes and instruments the selector.
+        from packed_camera import ProjectedPayload
+        from geometry_v11.v20.live_relief.pending import Watched
+        cam = ProjectedPayload(811)
+        session = Watched
+    else:
+        cam = Projector(811)
+        session = Reacquire
     scenes = trajectory(cam.left.angles)
     cam.templates(scenes)
     budget()
     source = Local()
-    engine = Reacquire(PROFILE,cam.cam,source=sha256(b"one-camera-two-drops/v1").hexdigest(),
+    engine = session(PROFILE,cam.cam,source=sha256(b"one-camera-two-drops/v1").hexdigest(),
                        grid_sha=sha256(b"identity").hexdigest(), authorize=source.issue,
                        detach=source.detach, confirmed=True,same_support=True,packed=True)
     rows, times, segment, live = {}, {}, 0, sha256()
     latency = []
+    deadlines = []
     start = now()
     try:
         for seq, pose in enumerate(scenes,1):
@@ -148,6 +158,8 @@ def run(*, observer=None):
                 observer(engine,result,f)
             rows[seq] = result
             times[seq] = now()
+            if payload:
+                deadlines.append((seq,1e3*(stamp-due),1e3*(times[seq]-due),1e3*(times[seq]-stamp)))
             if result.reason=="loss_revoked":
                 latency.append(round((times[seq]-stamp)*1000,3))
             if source.offset(seq)==CLOSE:
@@ -162,6 +174,9 @@ def run(*, observer=None):
                drops=source.drops,joined_history=source.checks,
                revoke_callback_ms=latency,live=live.hexdigest(),history=source.digest.hexdigest(),
                peak_mib=budget(),**rates(list(times.values())))
+    if payload:
+        from packed_camera import scheduling
+        out["payload"] = scheduling(cam,deadlines,LOST)
     print(json.dumps(out,separators=(",",":"),allow_nan=False),flush=True)
     print(json.dumps(grade(out,rows,times),allow_nan=False),flush=True)
     return out, rows, times
