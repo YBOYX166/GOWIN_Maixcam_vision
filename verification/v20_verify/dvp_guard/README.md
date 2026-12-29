@@ -38,3 +38,23 @@ python -B verification/v20_verify/dvp_guard/decode.py a54d78563412ffc48e3000c58e
 ## 验证范围
 
 相机、原有配对器、边界管理和串口是实际 RTL。测试台提供准入、配对票据、核心完成和错误信号。局部顶层展开使用 `-i -tnull` 跳过未包含的 IP 和深度计算子模块，所有执行波形的测试均未用 `-i`。未运行全量深度算法、约束检查、PDS、上板或实拍，数字仿真不能证实板上断点的物理原因。接线、寄存级与字段定义见 `hardware/pds_board_vga64/contest_v20/dvp_guard/README.md`。
+
+## 怎样校对撤销记录与板端丢帧计数
+
+第 386 次新增 `SerialStream`，只接收调用方提供的字节块。按串口接收顺序输入，勿先按帧号排序。若用了扩展增益版，构造时传入工作站选定的 C1 解码函数。默认每类最多保留 32,768 个唯一编号，长测需分段并保留段界未配对数。
+
+```python
+from verification.v20_verify.dvp_guard.serial_stream import SerialStream
+
+s = SerialStream()
+for block in blocks:
+    s.push(block)
+totals = s.finish()
+for event in s.events():
+    print(event)
+```
+
+- 先看 `bad_crc`、`partial_bytes`、`uncertain_edges` 与 `overrun_seen`。一旦记录溢出，C2 条数不能代表实际撤销总数。
+- `matched_c2` 数的是与 A539 计数变化吻合的事件。`matched_lost` 数的是对应被丢弃的帧。新票打断可以同时丢掉当前帧和下一帧，若计数延后一拍，另计入 `delayed_new_pair`。
+- A539 本身没有 CRC。断字节、计数复位、同号内容冲突、已提交与撤销冲突均不能用作确定归因。该入口不校验面板请求票据。
+- 在仓库根运行 `python -B verification/v20_verify/dvp_guard/test_serial_stream.py`，10 个合成用例覆盖逐边界拆包、逐字节错误、回绕、重复、提交冲突、迟到事件、复位及容量。当前在线镜像没有 C2，实测归因仍待新固件。
