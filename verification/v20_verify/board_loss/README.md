@@ -27,3 +27,17 @@ python -B verification/v20_verify/board_loss/watch_loss.py --seconds 15
 `possible_common_cut_x` 只针对符合撤销特征的前缀。若假设中断发生在一个尚未公布的分片里，已收到 n 个包时，下一包可能的像素序号为 288n 至 288n+287，对 640 取余。末包只有 192 个像素，还可能已收齐但尚未提交。多个前缀的横坐标取交集，输出端点均包含。无样本或交集为空时返回空列表。该推算不排除已排队的包被抑制、采样端同时掉包等情况。
 
 本机一次 15 秒实测，首尾之外 629 个曝光中有 569 个齐包且有双见证，60 个丢尾且板内 lost 增一，其他类别合计 0。60 个前缀的公共候选范围为 **576～607**。见[实板记录](../../../docs/V20_LIVE_BOARD.md)。
+
+## 区分板内撤销、缺收和漏绘
+
+```powershell
+python -B -S verification/v20_verify/board_loss/test_align_telemetry.py
+python -B -S verification/v20_verify/board_loss/align_telemetry.py chain_YYYYMMDD_HHMMSS_ffffff.json
+```
+
+第二行替换为本机 `.sim_out/v19` 下的真实短测文件名，不带路径。只读该记录中绑定的单视图数值报告，不启动串口、接收器或浏览器。
+
+- `session_sequence` 反映整段串口跳号或重复。`uart_all` 只检查首末绘制曝光之间的 C1、D1 成对覆盖。即使已收帧都有见证，中间仍可能有连板端也没有提交的曝光。
+- `rx_missing_certain` 与 `accepted_not_drawn_certain` 分开列举。若多种排列都兼容计数、最早最长缺口和绘制帧号，只给候选集合及数量。驱动丢弃计数只定位到两个采样时刻之间，不能指定是哪一帧。
+
+在一次有两帧缺收的 Bank42 短测中，有一帧的 C1、D1 共同缺失且下一次 lost 增一。另一处两个连续未绘制的编号中只能确定一个缺收、一个漏绘。随后一次 2520 帧的完整收取中，未绘制的唯一一帧已经通过接收与分析。两次均只反映对应测量区间。
