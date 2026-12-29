@@ -29,6 +29,42 @@
 
 两种距离合并计算的 Python 稀疏查询中位为 26.32 ms，连通分支另需 67.97 ms。这些是本机受负载影响的参考实现用时，尚未跑全图。即便去掉连通分支，也不能把它放在每帧 25 ms 的展示路径里。
 
+## 放回 216 对实拍后是否值得换解
+
+E97 开发组包括 21 次有箱和 6 次空场，每次静置 8 对。先[冻结预测](../verification/v20_verify/paired_votes/dev_compare.py)，再用另一个进程读尺量。在[求解副本](../verification/v20_verify/paired_votes/dev_refit.py)试用远邻，最终验收仍查原生观测。370,673 个待核像素中只改了 284 个，约 0.077%。19 个原模型中有 16 个采用了新提案。第四项是体积，第五项是中心斜距。拒测计入分母。
+
+| 主解 | 三边，原 → 加远邻 | 四项 | 五项 |
+|---|---:|---:|---:|
+| 单次精测 | 9 → 9 / 21 | 4 → 4 / 21 | 2 → 2 / 10 |
+| 转面后用斜率 | 10 → 10 / 21 | 6 → 6 / 21 | 2 → 2 / 10 |
+| 转面后保留绝对视差 | 11 → 11 / 21 | 4 → 4 / 21 | 2 → 2 / 10 |
+
+单次最差边的百分误差中位从 2.396% 变为 2.387%，P90 同为 10.176%。合成立面残差下降没有带来实拍合格数增加。停用邻点替换。[CPU 内核](../verification/v20_verify/paired_votes/wide_cpu.py)只做了四项等价性单测，未用于计分或工作站。
+
+[亚像素周期试验](../verification/v20_verify/subpixel_phase/check_transfer.py)用前四帧地面拟合一像素周期的正弦偏差，后四帧换区检验。共有 14 组前后都能估计，只有 7 组同号。下表为各组中位绝对残差的中位数，单位 px。前后沿用同一个八帧区域，只能检验区域内重复性。保留原有标定和原码。
+
+| 表面 | 可用组数 | 原码 | 试验校正 | 打乱相位 |
+|---|---:|---:|---:|---:|
+| 地面 | 15 | 0.2457 | 0.2464 | 0.2439 |
+| 箱体立面 | 6 | 0.3439 | 0.3495 | 0.3458 |
+
+本机完成 01 号实拍对照。复现只用新编号和已有 E97 开发缓存。
+
+~~~powershell
+$r = 'verification/v20_verify'
+$id = '02'
+python -s -B -X utf8 "$r/paired_votes/dev_compare.py" predict $id
+if ($LASTEXITCODE) { throw '预测失败' }
+$seal = (Get-FileHash ".sim_out/v20/dev_votes/$id/predictions.json").Hash.ToLowerInvariant()
+python -s -B -X utf8 "$r/paired_votes/dev_compare.py" score $id $seal
+if ($LASTEXITCODE) { throw '计分失败' }
+python -s -B -X utf8 "$r/subpixel_phase/check_transfer.py"
+~~~
+
+- 预测 `b2e02e4b69ba83992592d1863a8b65742592420fd465755dd9ed2682d704ff6a`
+- 评分 `60c242be13f1ba5c5b3f9077d57ddcebcd60cab0d50f76555a50eded505f6488`
+- 周期试验输入版本摘要 `ea40effc9a530703752d990cbde21da96da5d8d1a5f0d82faa7c82a6208ed49c`
+
 ## 复核命令与记录
 
 前四个测试不依赖实拍图片，合计 27 项通过。其后需原合成缓存和已冻结的 `prediction_constrained01`。示例编号 02 应选尚未使用的两位数。三个步骤分别检查输入摘要，文件已经存在时停止。
