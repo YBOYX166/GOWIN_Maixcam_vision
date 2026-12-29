@@ -54,3 +54,23 @@ $r = 'verification/v20_verify/differential'
 python -B -X utf8 "$r/test_stencil.py" -v
 python -B -X utf8 "$r/paired_stencil.py"
 ```
+
+## 相同三视角求解，减少印刷面的重复变换
+
+[印刷面配准](../software/host_pc/geometry_v11/v20/print_fast/__init__.py)按实体面与眼别分组，同组最多同时保留三个变换图。原顺序输出匹配，单次训练、复核及不同会话不共用图像。对 uint8 图用 256 桶累计直方图算 4% 和 96% 分位，查表做相同的归一化。同一矩形的角点遮罩只建一次。启用 `quick_print` 的高清诊断快路径还检查[本轮撤销事件](V20_AUTOMATIC_WALK.md#联合拟合中途缺帧旧解何时真正退出)。
+
+同机交替先后次序。每次计时均从 `differential.freeze` 进入到返回，含原配准或快速配准与检查点，不含采集、原图解码和解后复核。
+
+| 输入 | 分块差分原实现 | 分块差分加新配准 |
+|---|---:|---:|
+| 七套开发输入中位 | 180.02 ms | 174.46 ms |
+| 七套合计 | 1348.63 ms | 1215.97 ms |
+| 另一个解析正例 | 319.42 ms | 316.38 ms |
+
+本次合计少 9.8%。8 套的冻结计划逐字节相同，复核输出相同，维持七拒一通过。计划摘要串接后 SHA-256 为 `ad01d5f9316d98f803f6107987eec9c159b2010c908b5407b0b816f02f896f8f`，工作集峰值 239.24 MiB。6 项数值测试通过。不能跨不同运行把这些秒数直接相加。
+
+```powershell
+$r = "verification/v20_verify/print_fast"
+python -B -X utf8 "$r/test_fast.py" -v
+python -B -X utf8 "$r/paired_network.py"
+```

@@ -226,3 +226,34 @@ python -B -X utf8 "$p/analytic_walk/residency.py" swap
 python -B -X utf8 verification/v20_verify/requested/test_reacquire.py -v
 python -B -X utf8 verification/v20_verify/analytic_walk/rejoin.py
 ```
+
+## 联合拟合中途缺帧，旧解何时真正退出
+
+[撤销回放](../verification/v20_verify/interruptible/midfit.py)刻意制造另一种丢帧。解析相机 811 连续生成 1,101 次曝光，取走第 440 帧。第 441 帧仍拍到旧箱。试验屏障将第一轮已经进入真实联合求解的线程停在第 5 个检查点，主机收到第 441 帧并撤销旧轮后才放开。只有这段故障注入人为等待，两个分支的输入、时钟节奏、丢帧位置、空场长度和提交规则一样。对照组忽略数值循环内的退出信号，仍由末端提交检查否决。耗时从第 441 帧撤销回调结束算起。
+
+| 接收端事件 | 只在末端拦截 | 在求解中也响应撤销 |
+|---|---:|---:|
+| 旧任务完成 | 342.187 ms | 0.217 ms |
+| 允许新轮开始 | 第 456 帧，375.956 ms | 第 442 帧，38.957 ms |
+| 新箱进入 | 第 532 帧，2.187 s | 第 532 帧，2.187 s |
+| 再次申请原图 | 第 540 帧，2.381 s | 第 540 帧，2.381 s |
+| 获得新联合模型 | 第 924 帧，11.612 s | 第 941 帧，12.021 s |
+| 最少回调数，1 / 5 / 10 秒 | 40 / 206 / 414 | 40 / 206 / 414 |
+| 平均回调数每秒，最长间隔 | 41.605，46.09 ms | 41.604，45.68 ms |
+| 本机峰值 | 259.7 MiB | 255.8 MiB |
+
+**旧资源早释放约 337 ms，这组回放的新模型反而晚了 409 ms。** 新箱何时进入是固定的。两轮都需要第 540、661、791 帧三次新请求，最后一次申请到模型出现分别为 3.200、3.609 秒。不能把清理加速换算成尺寸更快交付。计时包含本机负载差异。
+
+[任务簿](../software/host_pc/geometry_v11/v20/requested/book.py)每轮有独立撤销事件。快速路径在重拟合、算残差、算雅可比、变换印刷面和两两配准处检查。旧身份线程、图像校验与发送端仍须结束，不能只凭中断标记提前授权。原先未结束的第三停不会越过丢帧，新轮只能用三组连续的 8 对原图及其各自后继 3 帧。第 1076 帧撤走新箱，全部模型随之撤销。两个分支的相机、LIVE、历史和新轮求解计划摘要逐项相同。
+
+这组试验测主机处理已解码的模拟载荷。没有发包和绘制，不测真机速度或尺寸。4 项撤销单测和 31 项相关回归通过。复现需要 Win64 原生解码器与足够空闲内存。
+
+```powershell
+$env:OPENBLAS_NUM_THREADS = $env:OMP_NUM_THREADS = $env:MKL_NUM_THREADS = "1"
+$k = "verification/v20_verify"
+python -B -X utf8 "$k/interruptible/test_withdraw.py" -v
+python -B -X utf8 "$k/interruptible/midfit.py" both
+Push-Location "$k/requested"
+try { python -B -X utf8 -m unittest test_retire test_reacquire test_pipeline test_regions test_book test_close test_series }
+finally { Pop-Location }
+```

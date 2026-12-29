@@ -40,12 +40,22 @@ def functions(layout, visits, cam, network=None):
     return residual,derivative
 
 
-def fit(layout, visits, cam, start, network=None, *, batched=False):
+def fit(layout, visits, cam, start, network=None, *, batched=False, checkpoint=None):
     residual,derivative = functions(layout,visits,cam,network)
     if batched:
         from .stencil import Columns
         columns = Columns(layout,visits,cam,network,residual)
         residual,derivative = columns.residual,columns.jacobian
+    if checkpoint is not None:
+        objective,gradient = residual,derivative
+
+        def residual(p):
+            checkpoint()
+            return objective(p)
+
+        def derivative(p):
+            checkpoint()
+            return gradient(p)
     out = least_squares(residual,start,jac=derivative,x_scale="jac",max_nfev=32,ftol=1.e-7)
     need(out.success and np.isfinite(out.x).all(),"non_convergent")
     mag = np.linalg.norm(out.jac,axis=0)
@@ -57,15 +67,27 @@ def fit(layout, visits, cam, start, network=None, *, batched=False):
                        condition=cond,cost=out.cost)
 
 
-def solve(visits,cam, *, all_stages, batched=False):
+def solve(visits,cam, *, all_stages, batched=False, quick_print=False, checkpoint=None):
     # Reassociation warps and quantizes the raw images. Very small numerical
     # changes can alter its point set. Keep the original solver upstream of
     # both training passes, then differentiate the final fixed observations.
+    from functools import partial
+    final = partial(fit,checkpoint=checkpoint)
     if batched:
-        from functools import partial
-        early = partial(fit,batched=True)
+        early = partial(final,batched=True)
     else:
-        early = fit if all_stages else reference.ground.fit
+        early = final if all_stages else reference.ground.fit
+
+    def associate(layout,p,eyes):
+        if checkpoint is not None:
+            checkpoint()
+        if quick_print:
+            from .. import print_fast
+            return print_fast.print_net(layout,p,cam,eyes,checkpoint=checkpoint)
+        return layout.print_net(p,cam,eyes)
+
+    if checkpoint is not None:
+        checkpoint()
     try:
         layout = Ground.make(visits)
         p,trace = early(layout,visits,cam,layout.start)
@@ -75,8 +97,8 @@ def solve(visits,cam, *, all_stages, batched=False):
                     linked=dict(reason="missing_shape",candidates=[]))
     steps,contacts = [],[]
     try:
-        for stage in (early,fit):
-            net = layout.print_net(p,cam,[v.train for v in visits])
+        for stage in (early,final):
+            net = associate(layout,p,[v.train for v in visits])
             contacts.append(net.trace())
             p,trace = stage(layout,visits,cam,p,net)
             steps.append(trace)
@@ -85,7 +107,9 @@ def solve(visits,cam, *, all_stages, batched=False):
     except measure.NUMERIC as ex:
         return dict(shape=shape,linked=dict(reason=str(ex)[:96],associations=contacts,candidates=[]))
     try:
-        check = layout.print_net(p,cam,[v.check for v in visits])
+        check = associate(layout,p,[v.check for v in visits])
+        if checkpoint is not None:
+            checkpoint()
         linked["print_check"] = faceprint.confirm(check,layout.print_state(p))
         linked["transfer"] = "ok"
     except measure.NUMERIC as ex:
@@ -94,18 +118,26 @@ def solve(visits,cam, *, all_stages, batched=False):
 
 
 def freeze(visits, *, confirmed, same_support, all_stages=False, parallel_check=False,
-           batched=False, isolated_usage=None):
+           batched=False, isolated_usage=None, quick_print=False, checkpoint=None):
     need(confirmed is True and same_support is True,"witness_required")
     need(type(all_stages) is bool and type(parallel_check) is bool
          and type(batched) is bool and not (all_stages and batched),"linearization_mode")
     need(isolated_usage is None or (parallel_check and type(isolated_usage) is dict
          and not isolated_usage),"identity_usage")
     need(len(visits)==3,"three_static_visits_required")
+    need(type(quick_print) is bool and (checkpoint is None or callable(checkpoint)),"fit_schedule")
+    if checkpoint is not None:
+        checkpoint()
     cam = hd_probe.camera(visits[0].cam,require_hd=True)
     need(all(k.cam==cam for k in visits),"sensor_changed")
     keys = [s for k in visits for s in k.signatures]
     need(len(set(keys))==len(keys)==48,"reused_exposure")
     slots = [still_fast._Residuals(v) for v in visits]
+
+    def fit_slots():
+        return solve(slots,cam,all_stages=all_stages,batched=batched,
+                     checkpoint=checkpoint,quick_print=quick_print)
+
     try:
         if parallel_check:
             # Reads the three independent seeds and the second half of each
@@ -116,11 +148,17 @@ def freeze(visits, *, confirmed, same_support, all_stages=False, parallel_check=
                 else:
                     from . import local_witness
                     identity_job = worker.submit(local_witness.check,tuple(visits),cam,isolated_usage)
-                fits = solve(slots,cam,all_stages=all_stages,batched=batched)
+                # On withdrawal the executor still joins the independent
+                # witness. The previous worker may not outlive its session.
+                fits = fit_slots()
                 identity = identity_job.result()
         else:
-            fits = solve(slots,cam,all_stages=all_stages,batched=batched)
+            fits = fit_slots()
+            if checkpoint is not None:
+                checkpoint()
             identity = reference._identity(visits,cam)
+        if checkpoint is not None:
+            checkpoint()
     finally:
         for v in slots:
             v.recent.clear()

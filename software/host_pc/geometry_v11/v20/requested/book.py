@@ -2,7 +2,7 @@
 
 from dataclasses import replace
 from copy import deepcopy
-from threading import Lock
+from threading import Event, Lock
 from time import perf_counter
 from .. import trackproof as tp, constrained, hd_probe, hd, still_fast, floor_shift
 from .. import review_once
@@ -40,6 +40,7 @@ class CaptureBook:
         self.serial = Lock()
         self.guard = Lock()
         self.abort = None
+        self._withdrawn = Event()
         self.visits = []
         self._originals = []
         self.outcome = None
@@ -57,9 +58,16 @@ class CaptureBook:
                  and seq == request.first + 10, "wrong_window")
             self.windows.append((request.first, request.record(seq)["stationary"]))
 
+    def _checkpoint(self):
+        # Escape the solver's numeric fallback. The worker translates this
+        # to a cancelled request, keeping the original withdrawal reason.
+        if self._withdrawn.is_set():
+            raise RuntimeError("cancelled")
+
     def cut(self, why):
         with self.guard:
             self.abort = self.abort or str(why)[:96] or "cut"
+            self._withdrawn.set()
             self.visits.clear()
             self._originals.clear()
             self.outcome = None
@@ -86,6 +94,7 @@ class CaptureBook:
                     self.profile, tuple(burst), tuple(marks), tuple(tail), deepcopy(record), previous,
                     packed=self.packed
                 )
+                self._checkpoint()
                 verified = tp._reference(visit, native_crc, live_crc, True)
                 stamp = tp._visit(self.header, visit, self.detector, verified)
                 with self.guard:
@@ -103,9 +112,10 @@ class CaptureBook:
                 admitted = perf_counter()
                 if self.rebin:
                     from .regions import refit
-                    prepared = refit(visit.images[:8], self.cam)
+                    prepared = refit(visit.images[:8], self.cam, checkpoint=self._checkpoint)
                 else:
                     prepared = self.engine.prepare(visit.images[:8], self.cam)
+                self._checkpoint()
                 final = visit.images[8:]
                 original = None
                 if self.rebin:
@@ -170,9 +180,12 @@ class CaptureBook:
                     solver = differential
                     options["parallel_check"] = True
                     options["batched"] = True
+                    options["quick_print"] = True
+                    options["checkpoint"] = self._checkpoint
                     if self.isolated_identity:
                         options["isolated_usage"] = {}
                 plan = solver.freeze([e[1] for e in visits], confirmed=True, same_support=True, **options)
+                self._checkpoint()
                 identity_usage = options.get("isolated_usage")
                 diagnostic = (floor_shift.before_release(plan, [e[1] for e in visits])
                               if self.engine is still_fast else None)
@@ -187,6 +200,7 @@ class CaptureBook:
                 options = dict(originals=originals) if self.rebin else {}
                 result = reviewer.review(plan, held, independent=True, **options)
                 del held
+                self._checkpoint()
                 hint = floor_shift.guidance(diagnostic, result)
                 if hint is not None:
                     result["retake"] = hint

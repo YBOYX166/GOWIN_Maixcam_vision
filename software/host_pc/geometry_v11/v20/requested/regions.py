@@ -64,5 +64,30 @@ class Ordered:
         return s.rays[selection]*(s.fb/s.code[selection,None])
 
 
-def refit(first,cam):
-    return still_fast._prepare(first,cam,lambda s:edge_fit.Supported(Ordered(s)))
+class _Revocable(edge_fit.Supported):
+    """Keep the original solve but stop between the two wall refits."""
+    def __init__(self,scene,checkpoint):
+        self._checkpoint = checkpoint
+        checkpoint()
+        super().__init__(Ordered(scene))
+
+    def _pose(self, ends):
+        self._checkpoint()
+        return super()._pose(ends)
+
+    def _positions(self, vertices):
+        self._checkpoint()
+        return super()._positions(vertices)
+
+    def start(self):
+        self._checkpoint()
+        initial = super().start()
+        self._checkpoint()
+        return initial
+
+
+def refit(first,cam,*,checkpoint=None):
+    if checkpoint is None:
+        return still_fast._prepare(first,cam,lambda s:edge_fit.Supported(Ordered(s)))
+    checkpoint()
+    return still_fast._prepare(first,cam,lambda s:_Revocable(s,checkpoint))
