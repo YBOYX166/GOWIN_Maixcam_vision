@@ -111,7 +111,7 @@ def budget():
     return room()
 
 
-def run():
+def run(*, observer=None):
     budget()
     cam = Projector(811)
     scenes = trajectory(cam.left.angles)
@@ -143,6 +143,9 @@ def run():
             live.update(f.seq.to_bytes(4,"big")+f.crc.to_bytes(4,"big"))
             result = engine.live(f,stage=lambda e,x: source.stage(e,x,pair))
             require(result.seq==seq and seq not in rows,"sequence")
+            if observer is not None:
+                # Include all surface processing in the measured callback.
+                observer(engine,result,f)
             rows[seq] = result
             times[seq] = now()
             if result.reason=="loss_revoked":
@@ -161,6 +164,7 @@ def run():
                peak_mib=budget(),**rates(list(times.values())))
     print(json.dumps(out,separators=(",",":"),allow_nan=False),flush=True)
     print(json.dumps(grade(out,rows,times),allow_nan=False),flush=True)
+    return out, rows, times
 
 
 if __name__=="__main__":
