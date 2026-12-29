@@ -292,6 +292,7 @@ class Confirm:
             from ..v20.reentry.line_light import Guard as guard_type
             self.provenance["two_walls_confirmed"] = True
             self.provenance["paired_probes"] = initial.trace["paired_probes"]
+            self.provenance["texture_probes"] = initial.trace.get("texture_probes", False)
         self.guard = (guard_type(anchor, rays, self.proposal, initial.zones)
                       if initial.zones is not None else None)
         if self.guard is not None:
