@@ -5,6 +5,7 @@ E99 sessions and are never eligible for publishing a joint measurement.
 One pass over pixels, private local numerical file, separate scoring process.
 """
 from collections import Counter
+from hashlib import sha256
 from pathlib import Path
 from time import perf_counter, sleep
 import json
@@ -50,6 +51,86 @@ def path(tag):
     return p
 
 
+def _plain(obj):
+    return json.dumps(obj, sort_keys=True, allow_nan=False, default=d.plain,
+                      separators=(",", ":")).encode("ascii")
+
+
+def _side_digest(info, pattern):
+    # No image, template or keypoint ever enters a checkpoint. Detect even
+    # a one-bit change in the ephemeral evidence regenerated at resume.
+    h = sha256(info.binding)
+    for face in pattern.faces:
+        h.update(_plain([face.index, face.roof]))
+        h.update(face.left)
+        h.update(face.right)
+    return h.hexdigest()
+
+
+def _attach(raw, model, cam, evidence):
+    pattern = identity.extract(raw, model, cam, evidence=evidence)
+    info = fit.observe(raw, model, cam, evidence=evidence)
+    return _side_digest(info, pattern), (model, pattern, info)
+
+
+def _compute(raw, cam):
+    t = perf_counter()
+    handoff = []
+    candidate, detail = stationary.reconstruct(raw, cam, compact=True, handoff=handoff)
+    ms = 1000.*(perf_counter()-t)
+    combined = detail["combined"]
+    new = dict(reason=combined) if candidate is None else tr.shape(candidate, cam)
+    old, attached, mark, method = new, None, None, None
+    recovered = False
+    if detail.get("source") == "measured_compact":
+        other, info = stationary.reconstruct(raw, cam)
+        need(other is None and info["combined"] == "missing_views", "unexpected_fallback")
+        old = dict(reason=info["combined"])
+        recovered = candidate is not None
+    if candidate is not None and detail.get("floor_observed"):
+        try:
+            evidence = fit.checked_anchor(handoff[0][1], candidate, cam)[1]
+            mark, attached = _attach(raw, candidate, cam, evidence)
+            method = candidate["method"]
+        except measure.NUMERIC:
+            mark = "refused"
+    item = dict(ordinary=old, compact=new, method=method, worker_ms=ms, mark=mark,
+                recovered=recovered)
+    return item, attached
+
+
+def cached(group, uid, raw, cam, inputs):
+    """Read only this verified group's numerical result, or create it once."""
+    need(group == group.resolve() and group.parent.parent.parent ==
+         (d.ROOT/".sim_out"/"v20"/"turn_compare"), "cache_path")
+    binding = sha256(_plain([uid, cam, inputs, CONTROL]))
+    for frame in raw:
+        binding.update(memoryview(frame).cast("B"))
+    signature = binding.hexdigest()
+    if group.exists():
+        need(group.stat().st_size <= 16384, "oversize_cache")
+        saved = json.loads(group.read_bytes())
+        item = saved["item"]
+        need(signature == saved["input"] and
+             saved["seal"] == sha256(_plain([signature, item])).hexdigest(), "stale_cache")
+        for name in ("ordinary", "compact"):
+            tr.shape(item[name], cam)
+        linked = None
+        if item["mark"] not in (None, "refused"):
+            from geometry_v11.v19 import burst_fast
+            model = dict(item["compact"], method=item["method"])
+            stamp, linked = _attach(raw, model, cam, burst_fast.evidence(raw))
+            need(stamp == item["mark"], "changed_evidence")
+        return item, linked, True
+    item, linked = _compute(raw, cam)
+    blob = _plain(dict(input=signature, item=item,
+                       seal=sha256(_plain([signature, item])).hexdigest()))
+    need(len(blob) <= 16384 and ungraded(), "invalid_checkpoint")
+    with group.open("xb") as f:
+        f.write(blob)
+    return item, linked, False
+
+
 def predict(tag):
     need(d.np.__version__ == "2.0.2" and native.connect() and ungraded(), "prediction_process")
     models, graph, camera = previous(*CONTROL)
@@ -60,38 +141,26 @@ def predict(tag):
     rows, seen = {}, {}
     totals = Counter()
     ms = []
+    pieces = target.parent/"parts"
+    need(pieces.resolve() == pieces, "cache_alias")
+    pieces.mkdir(exist_ok=True)
+    resumed = 0
     for uid, raw, cam in samples():
         memory()
         need(cam == camera and uid not in rows and uid in models and ungraded(), "changed_roll")
-        t = perf_counter()
-        handoff = []
-        candidate, detail = stationary.reconstruct(raw, cam, compact=True, handoff=handoff)
-        ms.append(1000.*(perf_counter()-t))
-        source = detail.get("source")
-        combined = detail["combined"]
-        new = (dict(reason=combined) if candidate is None else tr.shape(candidate, cam))
-        # 'compact' is entered only after the ordinary detector reports
-        # missing_views. Verify that counterfactual on every recovered case.
-        old = new
-        if source == "measured_compact":
-            other, info = stationary.reconstruct(raw, cam)
-            need(other is None and info["combined"] == "missing_views", "unexpected_fallback")
-            old = dict(reason=info["combined"])
-            totals["recovered"] += int(candidate is not None)
-        rows[uid] = dict(refine=models[uid], ordinary=old, compact=new)
-        if candidate is not None and detail.get("floor_observed"):
-            try:
-                evidence = fit.checked_anchor(handoff[0][1], candidate, cam)[1]
-                descriptor = identity.extract(raw, candidate, cam, evidence=evidence)
-                info = fit.observe(raw, candidate, cam, evidence=evidence)
-                del evidence
-                seen[uid] = (candidate, descriptor, info)
-                totals["sidecars"] += 1
-            except measure.NUMERIC:
-                totals["refused_sidecars"] += 1
-        del raw, handoff
-        if len(rows) % 9 == 0:
-            print("DEV", len(rows), memory(), flush=True)
+        item, linked, hit = cached(pieces/("%02d.json" % len(rows)), uid, raw, cam, start)
+        ms.append(item["worker_ms"])
+        resumed += int(hit)
+        if item["recovered"]:
+            totals["recovered"] += 1
+        rows[uid] = dict(refine=models[uid], ordinary=item["ordinary"], compact=item["compact"])
+        if linked is not None:
+            seen[uid] = linked
+            totals["sidecars"] += 1
+        elif item["mark"] == "refused":
+            totals["refused_sidecars"] += 1
+        del raw, linked
+        print("DEV", len(rows), "resumed", resumed, flush=True)
     need(ungraded() and rows.keys() == models.keys() and len(rows) == 27, "incomplete")
     # All triangles in the previously sealed *appearance* graph, never by
     # object name, size, distance or success. Test independent checks only.
@@ -114,7 +183,7 @@ def predict(tag):
     need(start == version() and ungraded(), "code_change")
     write(target, dict(**SCOPE, control=CONTROL, methods=METHODS, source=start, rows=rows,
                        counters=dict(totals), worker_ms=d.np.percentile(ms, [50,95]).round(2).tolist(),
-                       peak_mib=memory()))
+                       resumed=resumed, peak_mib=memory()))
 
 
 def score(tag, digest):

@@ -150,6 +150,33 @@ class Station(TestCase):
         self.assertFalse(update())
         self.assertIsNone(desk._context)
 
+    def test_resume_only_the_same_exposure_and_build(self):
+        from tempfile import TemporaryDirectory
+        import e97_station as dev
+        raw = tuple(d.np.frombuffer(f["raw"], DTYPE).reshape(480,640)
+                    for f in packets(32, 0))
+        with TemporaryDirectory() as root, patch.object(dev.d, "ROOT", Path(root).resolve()):
+            folder = dev.path("00").parent / "parts"
+            folder.mkdir(parents=True)
+            path = folder/"00.json"
+            item, linked, hit = dev.cached(path, 7, raw, CAM, "fixed")
+            self.assertFalse(hit)
+            self.assertIsNotNone(linked)
+            self.assertLess(path.stat().st_size, 16384)
+            with patch.object(dev, "_compute", side_effect=AssertionError("full recompute")):
+                copy, restored, hit = dev.cached(path, 7, raw, CAM, "fixed")
+                self.assertTrue(hit)
+                self.assertEqual(dev._plain(item), dev._plain(copy))
+                self.assertEqual(linked[2].binding, restored[2].binding)
+                for uid, inputs, group in [(8,"fixed",raw), (7,"new",raw), (7,"fixed",raw[::-1])]:
+                    with self.assertRaisesRegex(ValueError, "stale_cache"):
+                        dev.cached(path, uid, group, CAM, inputs)
+                record = json.loads(path.read_bytes())
+                record["item"]["mark"] = "refused"
+                path.write_bytes(dev._plain(record))
+                with self.assertRaisesRegex(ValueError, "stale_cache"):
+                    dev.cached(path, 7, raw, CAM, "fixed")
+
     def test_guided_session(self):
         from geometry_v11.v20.reentry import stationary
         with patch.object(stationary, "_search", wraps=stationary._search) as searches:
