@@ -1,0 +1,378 @@
+{
+  "explanation": "Offline synthetic controls. Reassembled LIVE payload, diagnostic host output only. No board, transport or screen timing.",
+  "held": {
+    "walk": {
+      "analytic_only": true,
+      "firmware": false,
+      "device": false,
+      "display": false,
+      "isolated_identity": false,
+      "identity_usage": null,
+      "peak_sum_mib": 254.8,
+      "mode": "turn",
+      "seed": 811,
+      "live_digest": "967b8f4931bd2c47448592ff81d1f88fff2b839f6d28bdd480da01abc7a9f28a",
+      "authorized": false,
+      "rebin": true,
+      "overlap": true,
+      "hold": true,
+      "offload": true,
+      "history_digest": "3126178241b6a943b603d5f38bb287fb7c986bc1d18020cf57a4a855e4e852f0",
+      "staged": true,
+      "template_bytes": 15902712,
+      "synthetic_setup_ms": 235,
+      "packed": true,
+      "paced": true,
+      "longest_joint": 133,
+      "delivery_lag_ms": [
+        0.336,
+        0.585,
+        27.503
+      ],
+      "callback_lag_ms": [
+        4.13,
+        9.465,
+        33.874
+      ],
+      "replay_ms": 13839.74,
+      "worst_gaps_ms": [
+        {
+          "seq": 393,
+          "gap": 35.97,
+          "source": 29.59,
+          "observer": 6.37,
+          "late": 33.87
+        },
+        {
+          "seq": 132,
+          "gap": 32.66,
+          "source": 22.82,
+          "observer": 9.82,
+          "late": 16.09
+        },
+        {
+          "seq": 262,
+          "gap": 31.98,
+          "source": 11.14,
+          "observer": 12.83,
+          "late": 13.33
+        }
+      ],
+      "ready_by": [
+        140,
+        263,
+        430
+      ],
+      "observed_by": [
+        140,
+        263,
+        430
+      ],
+      "plan": "764498ed9076f4be746a078f3ed8175f6637cf56969096393d51cee363ad412c",
+      "deliveries": 576,
+      "mean": 41.658,
+      "minimum_counts": [
+        40,
+        206,
+        415
+      ],
+      "max_interval_ms": 35.97,
+      "synthetic_input_ms": [
+        4.611,
+        10.562,
+        29.587
+      ],
+      "observer_ms": [
+        3.775,
+        8.884,
+        19.994
+      ],
+      "tracking_ms": [
+        5.443,
+        11.162,
+        44.307
+      ],
+      "commands": [
+        [
+          1,
+          27
+        ],
+        [
+          2,
+          147
+        ],
+        [
+          3,
+          271
+        ]
+      ],
+      "joins": [
+        8,
+        8,
+        8
+      ],
+      "stationary": [
+        true,
+        true,
+        true
+      ],
+      "retired": [
+        114,
+        235,
+        563
+      ],
+      "retired_because": [
+        "uncertain",
+        "uncertain",
+        "no_target"
+      ],
+      "motion_review_ms": 78.90469999983907,
+      "tracked": 576,
+      "visit_reason": [
+        "ok",
+        "ok",
+        "ok"
+      ],
+      "eligibility": [
+        true,
+        true,
+        true
+      ],
+      "solved_late": false,
+      "queue": 2,
+      "motion_error": null,
+      "continuity": "consistent_visible_motion_only",
+      "solver_ms": [
+        441.71,
+        510.67,
+        476.19
+      ],
+      "admission_ms": [
+        92.7,
+        144.95,
+        113.32
+      ],
+      "joint_split_ms": [
+        905.38,
+        144.97
+      ],
+      "first_joint": 430,
+      "last_joint": 562,
+      "joint_ms": 1050.3516000171658,
+      "decision": "ok",
+      "vetoes": [],
+      "overlays": 133,
+      "joint": 133,
+      "status_counts": {
+        "no_current_measurement": 440,
+        "full_insufficient_q6_planes": 1,
+        "full_q6_plane_conflict": 2,
+        "ok": 133
+      },
+      "peak_mib": 254.8
+    },
+    "memory": {
+      "original_bytes_at_solve": [
+        0,
+        0,
+        0
+      ],
+      "sampled_bytes": [
+        58982400,
+        58982400,
+        58982400
+      ],
+      "assembled_only": true
+    }
+  },
+  "swap": {
+    "walk": {
+      "analytic_only": true,
+      "firmware": false,
+      "device": false,
+      "display": false,
+      "isolated_identity": false,
+      "identity_usage": null,
+      "peak_sum_mib": 254.6,
+      "mode": "swap",
+      "seed": 811,
+      "live_digest": "3e2cdfaf1f0a16125e2cd850d9980002b2b06a4bda2757e03a27fce578f06477",
+      "authorized": false,
+      "rebin": true,
+      "overlap": true,
+      "hold": true,
+      "offload": true,
+      "history_digest": "f232abf3b30efaddca8cf7a70998777846ac6f18515bc38164208561fe01aa99",
+      "staged": true,
+      "template_bytes": 15902712,
+      "synthetic_setup_ms": 276.1,
+      "packed": true,
+      "paced": true,
+      "longest_joint": 0,
+      "delivery_lag_ms": [
+        0.337,
+        0.571,
+        2.973
+      ],
+      "callback_lag_ms": [
+        3.572,
+        6.462,
+        15.837
+      ],
+      "replay_ms": 13839.72,
+      "worst_gaps_ms": [
+        {
+          "seq": 384,
+          "gap": 33.73,
+          "source": 5.86,
+          "observer": 14.3,
+          "late": 15.84
+        },
+        {
+          "seq": 388,
+          "gap": 31.54,
+          "source": 7.49,
+          "observer": 12.78,
+          "late": 12.93
+        },
+        {
+          "seq": 127,
+          "gap": 27.5,
+          "source": 10.71,
+          "observer": 10.75,
+          "late": 10.91
+        }
+      ],
+      "ready_by": [
+        144,
+        261,
+        397
+      ],
+      "observed_by": [
+        144,
+        261,
+        397
+      ],
+      "plan": "e3a6873e0f4d6088a98a6612a0b83339315fa92c6b5e340518cddc437f95b303",
+      "deliveries": 576,
+      "mean": 41.65,
+      "minimum_counts": [
+        41,
+        207,
+        416
+      ],
+      "max_interval_ms": 33.73,
+      "synthetic_input_ms": [
+        5.48,
+        10.258,
+        16.509
+      ],
+      "observer_ms": [
+        3.24,
+        6.034,
+        14.302
+      ],
+      "tracking_ms": [
+        5.992,
+        8.612,
+        19.244
+      ],
+      "commands": [
+        [
+          1,
+          27
+        ],
+        [
+          2,
+          149
+        ],
+        [
+          3,
+          271
+        ]
+      ],
+      "joins": [
+        8,
+        8,
+        8
+      ],
+      "stationary": [
+        true,
+        true,
+        true
+      ],
+      "retired": [
+        114,
+        235,
+        563
+      ],
+      "retired_because": [
+        "uncertain",
+        "uncertain",
+        "no_target"
+      ],
+      "motion_review_ms": 0.7896000170148909,
+      "tracked": 576,
+      "visit_reason": [
+        "ok",
+        "ok",
+        "ok"
+      ],
+      "eligibility": [
+        true,
+        true,
+        false
+      ],
+      "solved_late": false,
+      "queue": 1,
+      "motion_error": null,
+      "continuity": "lost_bidirectional_flow",
+      "solver_ms": [
+        537.69,
+        417.87,
+        454.5
+      ],
+      "admission_ms": [
+        142.37,
+        104.61,
+        126.7
+      ],
+      "joint_split_ms": [
+        237.59,
+        61.2
+      ],
+      "first_joint": null,
+      "last_joint": null,
+      "joint_ms": 298.78939999616705,
+      "decision": "unlinked_prints",
+      "vetoes": [
+        "unlinked_prints",
+        "missing_transfer",
+        "live_veto",
+        "contradictory_print"
+      ],
+      "overlays": 0,
+      "joint": 0,
+      "status_counts": {
+        "no_current_measurement": 574,
+        "full_insufficient_q6_planes": 1,
+        "full_q6_plane_conflict": 1
+      },
+      "peak_mib": 254.6
+    },
+    "memory": {
+      "original_bytes_at_solve": [
+        0,
+        0,
+        0
+      ],
+      "sampled_bytes": [
+        58982400,
+        58982400,
+        58982400
+      ],
+      "retained_control": false,
+      "assembled_only": true
+    }
+  }
+}

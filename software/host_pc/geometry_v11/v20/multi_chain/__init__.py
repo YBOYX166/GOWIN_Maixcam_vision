@@ -46,6 +46,22 @@ class Check:
             return False, False, str(e)[:72]
 
 
+@dataclass
+class _Handoff:
+    """Move the only queued copy of the three image tuples into add().
+
+    A ThreadPoolExecutor retains its argument tuple until the callback exits.
+    Passing frames there directly pins all eight originals throughout solve().
+    This wrapper is owned by one work item. It never edits any input frame.
+    """
+    images: tuple | None
+
+    def add(self, actor, **options):
+        need(self.images is not None, "history_already_consumed")
+        images, self.images = self.images, None
+        return actor.add(*images, **options)
+
+
 class Angles:
     """Call live for each LIVE frame; accumulate complete verified histories separately.
 
@@ -128,13 +144,11 @@ class Angles:
         self.armed = None
         self.last = None
 
-    def _run(self, burst, marks, tail, record):
+    def _run(self, handoff, record):
         t = perf_counter()
         a = record["first"]
-        seed = self.actor.add(
-            burst,
-            marks,
-            tail,
+        seed = handoff.add(
+            self.actor,
             record=record,
             native_crc=[self.native_crc[a + i] for i in range(8)],
             live_crc=[self.live_crc[a + i] for i in range(11)],
@@ -200,7 +214,7 @@ class Angles:
                     need(len(self.audit) == self.count-1, "previous_fit_pending")
                 need("released_s" in receipt and not self.future, "invalid_release")
                 self.future = self.pool.submit(
-                    self._run, tuple(burst), tuple(marks), tuple(tail), dict(receipt)
+                    self._run, _Handoff((tuple(burst), tuple(marks), tuple(tail))), dict(receipt)
                 )
                 self.armed = None
         except (ValueError, KeyError, RuntimeError) as e:

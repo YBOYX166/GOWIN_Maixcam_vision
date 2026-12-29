@@ -124,10 +124,10 @@ def rates(times):
 
 
 def run(mode, seed=811, *, overlap=False, hold=False, rebin=False, offload=False, staged=False,
-        packed=False, paced=False, isolated_identity=False):
+        packed=False, paced=False, isolated_identity=False, camera_factory=Projector, audit_book=None):
     room()
     setup = clock()
-    camera = Projector(seed)
+    camera = camera_factory(seed)
     cached = 0
     if staged:
         cached = camera.templates(sequence(camera.left.angles,mode,overlap=overlap,hold=hold))
@@ -142,6 +142,8 @@ def run(mode, seed=811, *, overlap=False, hold=False, rebin=False, offload=False
                      mode="extent", confirmed=True, same_support=True, fixed=False, native_crc={},
                      live_crc={}, authorize=dispatch.authorize, rebin=rebin, packed=packed,
                      isolated_identity=isolated_identity)
+    if audit_book is not None:
+        engine.actor = audit_book(engine.actor)
     times, projection, decision, states = [], [], [], []
     observed, lateness, finish_age = [], [], []
     stream = sha256()
