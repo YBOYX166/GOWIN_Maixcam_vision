@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'; base-uri 'none'; connect-src 'none'">
+<title>三次转箱后，中心动了吗？ · OmniStereo</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;color:#162d37;background:#f3f6f5;font:15px/1.65 system-ui,"Microsoft YaHei",sans-serif}
+main{max-width:1120px;padding:24px;margin:auto}
+header,.bar,.actions{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{padding-bottom:14px;border-bottom:1px solid #cddad7}
+header strong{letter-spacing:.01em;font-size:19px}
+header small{font-weight:600;color:#41615f}
+.step{display:inline-block;color:#006753;background:#d9efe8;padding:2px 10px;border-radius:5px;font-size:13px;font-weight:700}
+h1{font-size:clamp(24px,4vw,32px);margin:22px 0 4px;line-height:1.35}
+h2{font-size:18px;margin:0 0 10px}
+p{margin:6px 0 12px}
+.muted,.help,small{color:#46616b}
+.help,small{font-size:13px}
+.grid{display:grid;grid-template-columns:1fr 1.08fr;gap:18px;align-items:start;margin-top:20px}
+article,form{background:white;padding:20px;border-radius:12px;border:1px solid #d6e0de}
+article+article{margin-top:16px}
+svg{display:block;width:100%;max-height:200px;background:#f5f8f8;border-radius:8px}
+svg text{font:14px system-ui,"Microsoft YaHei",sans-serif;fill:#163945}
+ol{padding-left:23px;margin-bottom:8px}
+li{padding:2px 0}
+li::marker{color:#007360;font-weight:700}
+label{display:block;font-weight:600}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+input[type=text]{border:1px solid #aec1c5;border-radius:6px;font:17px/1.4 system-ui;font-variant-numeric:tabular-nums;color:#103441;padding:8px 10px;width:100%;min-width:0;margin-top:4px;background:#fbfdfd}
+input:focus-visible,button:focus-visible,summary:focus-visible{outline:3px solid #eab646;outline-offset:2px}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;text-align:left;font-size:14px}
+th,td{border-bottom:1px solid #e4ebec;padding:10px 5px}
+th{font-weight:600}
+thead th{color:#465b65;font-size:13px}
+.readings th:first-child{width:17%;white-space:nowrap}
+.readings td{padding:5px}
+.readings td input{margin:0}
+.bounds{margin-top:18px}
+.agree{display:flex;gap:8px;font-size:14px;font-weight:500;margin:16px 0;align-items:flex-start}
+input[type=checkbox]{margin:5px 0 0;accent-color:#006753;width:17px;height:17px;flex:none}
+button{font:600 15px system-ui,"Microsoft YaHei",sans-serif;border:1px solid #c9d6d5;background:white;border-radius:7px;color:#294852;padding:12px 18px;cursor:pointer}
+button.primary{border-color:#006753;color:white;background:#006753;flex:1}
+button.primary:hover{background:#004f41}
+.result{border-top:4px solid #aabdc3}
+.result h2{margin-bottom:6px}
+.result[data-tone=warn]{border-color:#c67919}
+.result[data-tone=warn] h2{color:#905014}
+.result[data-tone=ok]{border-color:#007360}
+.result[data-tone=ok] h2{color:#005545}
+.result[data-tone=stop]{border-color:#b13e25}
+.result[data-tone=stop] h2{color:#9d351e}
+.result:focus{outline:none}
+details{margin:20px 0;padding:12px;border-top:1px solid #cddad7;color:#34545d}
+summary{font-weight:700;cursor:pointer}
+code{font-size:14px;overflow-wrap:anywhere}
+@media(max-width:840px){main{padding:14px}.grid{display:flex;flex-direction:column}.grid>*{width:100%}
+article,form{padding:15px}header{flex-wrap:wrap}header small{font-size:12px}td,th{padding:8px 3px}}
+@media(max-width:430px){body{font-size:14px}.two{gap:9px}table{font-size:13px}thead th{font-size:12px}main{padding:10px}article,form{padding:12px}.result td{overflow-wrap:anywhere}}
+</style>
+</head>
+<body>
+<main>
+<header><strong>OmniStereo <span class="step">PG200</span></strong><small>11　现场复核　/　离线使用　/　毫米</small></header>
+<h1>三次转箱后，中心动了吗？</h1>
+<p class="muted">给同一箱子、同一机位的三次停姿做可选检查。只量镜头到箱子的距离，可能漏掉横向移动。再用一个侧方固定点就能交叉核对。</p>
+<div class="grid">
+<section>
+<article>
+<h2>一次定好两个点，每停读两个数</h2>
+<svg viewBox="0 0 430 213" role="img" aria-label="俯视地面，双目垂足 O 和辅助点 P 固定。每次量 O、P 到本次实际箱底中心 M 的距离。沿圆弧移动时 OM 不变，PM 改变。">
+<path d="M18 172H412" stroke="#94a8ad" stroke-dasharray="4 4"/>
+<path d="M59 172H370" fill="none" stroke="#1b4252" stroke-width="2.5"/>
+<path d="M85 30 A144 144 0 0 1 186 104" fill="none" stroke="#928461" stroke-width="1.8" stroke-dasharray="5 4"/>
+<path d="M59 172L85 30M370 172L85 30" fill="none" stroke="#aec1bd" stroke-dasharray="4 4"/>
+<g transform="translate(145 56.5) rotate(-18)">
+<rect x="-46" y="-23" width="92" height="46" rx="2" stroke="#337a71" fill="#ddf2e9"/>
+<path d="M-46 -23L46 23M-46 23L46 -23" stroke="#579b8b" stroke-width="1.4"/>
+</g>
+<path d="M59 172L145 56.5L370 172" fill="none" stroke="#007360" stroke-width="2.5"/>
+<g fill="#153d4e"><circle cx="59" cy="172" r="5"/><circle cx="370" cy="172" r="5"/></g>
+<circle cx="145" cy="56.5" r="5" fill="#007360"/><circle cx="85" cy="30" r="4" fill="#b57724"/>
+<text x="22" y="198">O　镜头垂足</text><text x="319" y="198">P　辅助点</text>
+<text x="158" y="195">固定间距 OP</text><text x="200" y="45">M　本次箱底中心</text>
+<text x="45" y="117">OM · r</text><text x="259" y="104">PM</text><text x="11" y="23">另一停</text>
+</svg>
+<ol>
+<li><b>定点。</b>O 沿用双目镜头中点的地面垂足。P 在侧方选一个容易复测的点，尽量拉开间距。量一次 OP。三次箱底中心都应在直线 OP 的同一侧。</li>
+<li><b>找实际中心。</b>每次拍完 8 对，箱子先别动。记下地面上两个相对底角，移开箱子，连线取中点 M。按本次实际落点量，不能用原来计划摆放的十字代替。</li>
+<li><b>沿地面拉直卷尺。</b>分别量 OM、PM。清走临时标记和尺，按原流程转箱。若保留三套角点至最后再量，请分清停姿编号，勿遮住图像。</li>
+</ol>
+<small>O、P、相机和地面应全程固定。这里核对地面位移，OM 是地面距 r，箱心斜距还要结合机高和箱高另算。无需输入尺寸、照片或实物编号。</small>
+</article>
+</section>
+<section>
+<form id="readings" autocomplete="off" novalidate>
+<div class="bar"><h2>填写地面读数</h2><span class="step">全部用 mm</span></div>
+<div class="two">
+<label>两点间距 OP<input type="text" inputmode="decimal" name="op" maxlength="10"></label>
+<label>允许位移 T · 可选<input type="text" inputmode="decimal" name="t" maxlength="10" placeholder="只查移动可留空"></label>
+</div>
+<table class="readings">
+<thead><tr><th>停姿</th><th>OM · 地面距 r</th><th>PM · 辅助距离</th></tr></thead>
+<tbody>
+<tr><th>第 1 次</th><td><input type="text" name="a1" aria-label="第一次 OM" inputmode="decimal" maxlength="10"></td><td><input type="text" name="b1" aria-label="第一次 PM" inputmode="decimal" maxlength="10"></td></tr>
+<tr><th>第 2 次</th><td><input type="text" name="a2" aria-label="第二次 OM" inputmode="decimal" maxlength="10"></td><td><input type="text" name="b2" aria-label="第二次 PM" inputmode="decimal" maxlength="10"></td></tr>
+<tr><th>第 3 次</th><td><input type="text" name="a3" aria-label="第三次 OM" inputmode="decimal" maxlength="10"></td><td><input type="text" name="b3" aria-label="第三次 PM" inputmode="decimal" maxlength="10"></td></tr>
+</tbody>
+</table>
+<div class="two bounds">
+<label>每次读尺误差上限 e<input type="text" name="e" inputmode="decimal" maxlength="10" placeholder="未知留空"></label>
+<label>每次标点误差上限 p<input type="text" name="p" inputmode="decimal" maxlength="10" placeholder="未知留空"></label>
+</div>
+<p class="help">e 包括每条距离的对齐、读数、拉尺与刻度误差，含 OP。p 是每个标点 M 到真实底面中心的最大平面距离，含底角落笔和取中点。填能保证的上限，不能用两次读数相近代替。T 为自行设定的摆放容差。</p>
+<label class="agree"><input type="checkbox" name="fixed">确认相机、O 和 P 没动，地面平整，三个 M 都在直线 OP 同侧，且箱子始终用同一底面。</label>
+<div class="actions"><button type="reset">清空</button><button class="primary" type="submit">核对三次位置</button></div>
+</form>
+<article id="result" class="result" aria-live="polite" tabindex="-1" style="margin-top:16px">
+<h2 id="status">等待地面读数</h2>
+<p id="advice">只在这一页内计算。不会保存、上传或改动采集记录，也不会把读数送给测量程序。</p>
+<div id="out" hidden>
+<table><thead><tr><th>停姿</th><th>平面位移</th><th>|r 变化|</th><th>判定</th></tr></thead><tbody id="rows"></tbody></table>
+<p class="help">均为毫米。每格是保守下界至上界。地面距 r 相同，箱子也可能沿以 O 为圆心的圆弧移动。区间包含 0 时，不能断言中心完全重合。</p>
+</div>
+</article>
+</section>
+</div>
+<details>
+<summary>误差范围如何计算，什么时候应复测？</summary>
+<p>以 O 为原点，OP 为横轴，M 位于前半平面。令 s = OP、a = OM、b = PM。横坐标 x = (a² − b² + s²)/(2s)，纵坐标 y = √(a² − x²)。若不确定三次是否同侧，距离读数无法排除镜像位置。</p>
+<p>每条距离允许 ±e。三停共用同一个 s，先求可行交集，再以整数微米向外取整。计算横向差时抵消共同的 s² 项。两次标点的位移再向两端各放宽 2p，不假定误差独立。上下界外的位移可以排除，区间内并非每个值都一定可行。</p>
+<p>下界大于 T 才判超限。上界不大于 T 才判界内。T 为空时只报告能否排除零位移。若区间太宽，可让 P 与 O 隔得更远，让三次中心远离直线 OP，再独立复测。不要为了通过而调小误差上限。</p>
+<p>该方法不检查双目光心、绝对尺度、标定、箱体身份或测量精度。若起点选错却一直固定，三停仍可能一致。出现冲突请核对角点、读尺和固定点，保留原始记录。</p>
+</details>
+</main>
+<script id="geometry">
+"use strict";
+// Exact integer micrometres. Only division and roots require directed rounding.
+const min=(a,b)=>a<b?a:b, max=(a,b)=>a>b?a:b;
+const floorDiv=(x,d)=>x<0n?-((-x+d-1n)/d):x/d;
+const ceilDiv=(x,d)=>-floorDiv(-x,d);
+function root(n) {
+  if(n<2n) return n;
+  let a=n, b=(a+1n)/2n;
+  while(b<a) { a=b; b=(a+n/a)/2n; }
+  return a;
+}
+function ceilRoot(n) { const a=root(n); return a*a===n?a:a+1n; }
+const add=(a,b)=>[a[0]+b[0],a[1]+b[1]];
+const sub=(a,b)=>[a[0]-b[1],a[1]-b[0]];
+const twice=a=>add(a,a);
+const lowerAbs=a=>max(0n,max(a[0],-a[1]));
+const upperAbs=a=>max(-a[0],a[1]);
+const square=a=>[lowerAbs(a)**2n,upperAbs(a)**2n];
+function product(a,b) {
+  const ends=[a[0]*b[0],a[0]*b[1],a[1]*b[0],a[1]*b[1]];
+  return [ends.reduce(min),ends.reduce(max)];
+}
+function div(a,b) {
+  return [floorDiv(a[0],a[0]<0n?b[0]:b[1]),ceilDiv(a[1],a[1]<0n?b[1]:b[0])];
+}
+const intersect=(a,b)=>[max(a[0],b[0]),min(a[1],b[1])];
+function um(raw) {
+  const v=String(raw??"").trim();
+  if(!v) return null;
+  if(!/^[0-9]{1,6}(?:\.[0-9]{1,3})?$/.test(v)) return -1n;
+  const [whole,part=""]=v.split(".");
+  const n=1000n*BigInt(whole)+BigInt(part.padEnd(3,"0"));
+  return n<=100000000n?n:-1n;
+}
+function locate(a,b,s) {
+  const aa=square(a), bb=square(b), diff=sub(aa,bb);
+  let x=div(add(diff,square(s)),twice(s));
+  x=intersect(x,[-a[1],a[1]]);
+  x=intersect(x,[s[0]-b[1],s[1]+b[1]]);
+  if(x[1]<x[0]) return null;
+  const yy=intersect(sub(aa,square(x)),sub(bb,square(sub(x,s))));
+  if(yy[1]<=0n || yy[0]>yy[1]) return null;
+  return {a,b,aa,bb,diff,x,y:[root(max(0n,yy[0])),ceilRoot(yy[1])]};
+}
+function separation(u,v,s,p,t) {
+  // OP is common. Its squared term cancels before forming the interval.
+  const dx=intersect(sub(u.x,v.x),div(sub(u.diff,v.diff),twice(s)));
+  let dy=sub(u.y,v.y);
+  const sy=add(u.y,v.y), sx=add(u.x,v.x);
+  if(sy[0]>0n) {
+    dy=intersect(dy,div(sub(sub(u.aa,v.aa),product(dx,sx)),sy));
+    dy=intersect(dy,div(sub(sub(u.bb,v.bb),product(dx,sub(sx,twice(s)))),sy));
+  }
+  if(dx[0]>dx[1] || dy[0]>dy[1]) return null;
+  const sq=add(square(dx),square(dy));
+  const ra=sub(u.a,v.a), rb=sub(u.b,v.b);
+  const lo=max(root(sq[0]),max(lowerAbs(ra),lowerAbs(rb)));
+  const hi=min(ceilRoot(sq[1]),min(u.a[1]+v.a[1],u.b[1]+v.b[1]));
+  if(lo>hi) return null;
+  const lower=max(0n,lo-2n*p), upper=hi+2n*p;
+  const radial=[max(0n,lowerAbs(ra)-2n*p),min(upper,upperAbs(ra)+2n*p)];
+  const state=t===null ? (lower>0n?"moved":"uncertain") :
+    lower>t?"conflict":upper<=t?"within":"uncertain";
+  return {state,lower,upper,radial};
+}
+function inspect(input) {
+  const data={};
+  const reject=(state,reason)=>({state,reason,pairs:[]});
+  for(const name of ["op","a1","b1","a2","b2","a3","b3","e","p","t"]) {
+    const value=um(input[name]);
+    if(value===null && !["e","p","t"].includes(name)) return reject("invalid","incomplete");
+    if(value!==null && (value<0n || (name!=="t" && value===0n))) return reject("invalid","format");
+    data[name]=value;
+  }
+  if(input.fixed!==true) return reject("uncertain","reference");
+  const {op,e,p,t}=data;
+  if(e===null || p===null) return reject("uncertain","bounds");
+  const interval=v=>[v-e,v+e];
+  let s=interval(op);
+  const observations=[];
+  for(let i=1;i<=3;i++) {
+    const a=interval(data["a"+i]), b=interval(data["b"+i]);
+    if(min(a[0],b[0])<=0n || op<=e) return reject("uncertain","wide");
+    // The three strict triangle inequalities must share a single physical OP.
+    s=intersect(s,[lowerAbs(sub(a,b)),a[1]+b[1]]);
+    if(s[0]>=s[1]) return reject("inconsistent","triangle");
+    observations.push([a,b]);
+  }
+  const points=observations.map(([a,b])=>locate(a,b,s));
+  if(points.includes(null)) return reject("inconsistent","triangle");
+  const pairs=[];
+  for(const [i,j] of [[0,1],[0,2],[1,2]]) {
+    const pair=separation(points[i],points[j],s,p,t);
+    if(!pair) return reject("inconsistent","triangle");
+    pairs.push({...pair,label:(i+1)+"–"+(j+1)});
+  }
+  const state=pairs.some(v=>v.state==="conflict")?"conflict":
+    pairs.some(v=>v.state==="moved")?"moved":
+    pairs.every(v=>v.state==="within")?"within":"uncertain";
+  return {state,reason:state,pairs};
+}
+</script>
+<script id="interface">
+"use strict";
+const byId=id=>document.getElementById(id);
+const form=byId("readings");
+const labels={within:"界内",conflict:"超限",moved:"已移动",uncertain:"待核"};
+const notices={
+  idle:["等待地面读数","只在这一页内计算。不会保存、上传或改动采集记录，也不会把读数送给测量程序。",""],
+  incomplete:["还有读数没填","请填写 OP 和三次 OM、PM，单位均为毫米。","warn"],
+  format:["请核对数值","请填写正数，最多三位小数，最大 100000 毫米。只有 T 可以填 0。未知误差请留空。","warn"],
+  reference:["无法确定位置关系","请先核对固定点和同侧条件。若机位、垂足或辅助点移动过，这三次不能直接比较。","warn"],
+  bounds:["误差范围未知","请给出读尺与标点的绝对误差上限。缺少任一项就无法判断移动是否超出了读数误差。","warn"],
+  wide:["读尺误差过大","误差上限已达到某一距离，无法可靠确定固定点或箱心。请检查单位和读尺方法。","warn"],
+  triangle:["距离读数互相矛盾","在所填误差范围内，三个位置无法共用这条 OP 基线。检查是否串行、用错单位或量到了其他标记。不能据此断定箱子移动。","stop"],
+  conflict:["至少一对停姿超限","即使计入所填误差，仍有位移超过 T。请核对原始角点和固定点，勿直接共用旧箱心。","stop"],
+  moved:["至少两次箱心位置不同","计入误差后仍能排除完全重合。未填写容差 T，暂不判断是否超限。","warn"],
+  within:["三次位移都在设定范围内","按给出的误差上限，三对位移的保守上界均不大于 T。这里只核对摆放一致性。","ok"],
+  uncertain:["证据不足，无法确定","当前读数不能确定是否超限或是否移动。请检查误差来源，必要时扩大 OP 间距后独立复测。","warn"]
+};
+function mm(n) {
+  return String(n/1000n)+"."+(n%1000n).toString().padStart(3,"0");
+}
+function render(report) {
+  const [title,message,tone]=notices[report.reason];
+  byId("result").dataset.tone=tone;
+  byId("status").textContent=title;
+  byId("advice").textContent=message;
+  const rows=byId("rows");
+  rows.replaceChildren();
+  for(const pair of report.pairs) {
+    const row=document.createElement("tr");
+    for(const value of [pair.label,mm(pair.lower)+"～"+mm(pair.upper),
+                        mm(pair.radial[0])+"～"+mm(pair.radial[1]),labels[pair.state]]) {
+      const cell=document.createElement("td");
+      cell.textContent=value;
+      row.appendChild(cell);
+    }
+    rows.appendChild(row);
+  }
+  byId("out").hidden=report.pairs.length===0;
+}
+function clearResult(){render({reason:"idle",pairs:[]});}
+form.addEventListener("input",clearResult);
+form.addEventListener("reset",clearResult);
+window.addEventListener("pagehide",()=>{form.reset();clearResult();});
+form.addEventListener("submit",ev=>{
+  ev.preventDefault();
+  const input={};
+  for(const el of form.elements) if(el.name) input[el.name]=el.type==="checkbox"?el.checked:el.value;
+  render(inspect(input));
+  byId("result").focus();
+});
+</script>
+</body>
+</html>
