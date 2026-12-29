@@ -9,7 +9,8 @@ module osh4_pg200_v20 #(
     parameter [31:0] SRC_IP=0, DST_IP=0,
     parameter [15:0] PORT=16'd52010, EPOCH=16'd1,
     parameter [31:0] GRID_ID=0, GRID_CRC=0,
-    parameter integer FX_INT=0, FY_INT=0, CX_INT=0, CY_INT=0, FB_MM_Q6=0
+    parameter integer FX_INT=0, FY_INT=0, CX_INT=0, CY_INT=0, FB_MM_Q6=0,
+    parameter RECOVER_SHORT=1'b0
 )(
     input wire clk,rstn,ref_clk_p,ref_clk_n,
     input wire uart_rx,output wire uart_tx,
@@ -47,7 +48,9 @@ module osh4_pg200_v20 #(
                          .txc(txc),.txctl(txctl),.txd(txd));
 
     wire init_ok,phase_ok;
-    hd_sensor_v20 #(.MODE(MODE)) sensors(
+    // Optional metric-mode lock retention. RAW and ROM inspection stay strict.
+    hd_sensor_v20 #(.MODE(MODE),
+        .RECOVER_SHORT(RECOVER_SHORT && !RAW_ONLY && !CANDIDATE)) sensors(
         .clk(clk),.rst(rst27),.pclk_a(cam1_pclk),.pclk_b(cam2_pclk),
         .vs_a(cam1_vsync),.vs_b(cam2_vsync),.href_a(cam1_href),.href_b(cam2_href),
         .cam1_reset(cam1_reset),.cam2_reset(cam2_reset),
