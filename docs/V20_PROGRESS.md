@@ -8,7 +8,7 @@
 |---|---|---|
 | 用真机演示 | [工作站](../software/README.md) → [已注册 VGA 42 帧档](V19_REAL_GEOMETRY_SELECTION.md) | 同一帧的双目、原生 Q6、测距、可见面。查看遮挡或移走后能否撤销三边 |
 | 同一个实物转面 | [工作站自动三视角](V20_MULTIVIEW.md) | 操作者确认同箱、支架不动。[试摆](V20_MULTIVIEW.md#第一次摆放不合适时怎么调)只提示方向，到「已记」再转。各次的相机坐标、中心距和原始点云独立保留 |
-| 新增有量尺的实拍 | [采集步骤](../verification/teammate_field_kit/v20/README.md) → [选箱与取景](V20_CAPTURE_ENVELOPE.md) | 先按 #2 做两套，1 米和 2 米各一只，每套空场加三次停稳、每次 8 对 |
+| 新增有量尺的实拍 | [采集步骤](../verification/teammate_field_kit/v20/README.md) → [选箱与取景](V20_CAPTURE_ENVELOPE.md) | 先按 #2 做两套，1 米和 2 米各一只，每套空场加三次停稳、每次 8 对。OSV8 在保存前[对照背景和前几次摆放](../verification/teammate_field_kit/v20/README.md#按-y-之前看什么)，姿态重复时可按 T 重新填角度 |
 | 看模型是否准确 | [实拍单次](V19_REAL_GEOMETRY_SELECTION.md) → [多角度对照](V20_TRIAD.md) → [距离拆分](V20_REAL_JOINT.md) | 返回率、拒测、空场误报和过线次数分列，同时检查替换原方案后失去几次合格结果 |
 | 看 720p 的证据 | [跨分辨率对照](V20_OPTICAL_COMPARISON.md) → [三停联合](V20_CONSTRAINED.md) → [自动请求与绘制回执](V20_REQUESTED.md) | 曝光来源、运动、原生深度复核和实际绘制；合成曝光的数值成绩只在开发记录内使用 |
 

@@ -18,6 +18,7 @@ KIT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(KIT/"same_rig"), str(KIT)]
 import field
 import rig_audit
+import pose_advice
 from rig_audit import need, finite, cv2, np
 from stereo_source import burst_metadata, write_png
 
@@ -171,11 +172,12 @@ def save(root, config, index, yaw, observations):
     plain(group/"receipt.json",{name:sha256(data).hexdigest() for name,data in files.items()})
 
 
-def audit(root, fit, *, partial=False):
+def audit(root, fit, *, partial=False, checked=None):
     need(root.resolve()==root,"路径已改变")
     config=json.loads(rig_audit.payload(root/"plan.json"))
     validate_plan(config,fit)
     angles,signatures=[],set()
+    local=[]
     previous=None
     for i,key in enumerate(STEPS):
         group=root/key
@@ -205,17 +207,24 @@ def audit(root, fit, *, partial=False):
         if previous is not None:
             need(0<(start-previous)%2**32<2**31, "拍摄次序改变，或中途重启了相机")
         previous=detail["frames"][-1]
+        if checked is not None:
+            local.append(pose_advice.decode_checked(files))
+    if checked is not None:
+        # No partial callback when any saved receipt or label is invalid.
+        checked.extend(local)
     return config,angles,signatures
 
 
 def totals(parent, fit):
     counts,seen,review,items=Counter(),set(),0,set()
+    advice=Counter()
     need(parent.resolve()==parent,"不可使用重定向目录")
     for path in sorted(parent.glob("set_[0-9a-f]*")):
         if not re.fullmatch(r"set_[0-9a-f]{16}",path.name):
             continue
         try:
-            rec,angles,content=audit(path,fit)
+            checked=[]
+            rec,angles,content=audit(path,fit,checked=checked)
             need(len(angles)==3 and seen.isdisjoint(content),"重复或不完整")
             tag=(rec["tier_mm"],rec["item"].casefold())
             seen.update(content)
@@ -223,11 +232,14 @@ def totals(parent, fit):
             counts[rec["tier_mm"]]+=1
         except (KeyError,OSError,TypeError,ValueError,cv2.error):
             review+=1
+            continue
+        advice[pose_advice.report(checked,sum(counts.values()),rec["tier_mm"])]+=1
     print("VGA · 仅本轮开发样本 · 一套为同一实物的三个角度，另含一组空场")
     for t in TIERS:
         print(f"{t/1000:g} m　完整 {counts[t]} 套　不同实物 {sum(v[0]==t for v in items)} 个")
     print(f"实物组 {sum(counts.values())*3}，空场 {sum(counts.values())}，未完成或待复核 {review} 套。")
-    print("仅核对完整性，姿态、实物身份和尺量由现场同学核对。")
+    print(f"完整套装的取景预检　未见明显风险 {advice['ok']}　人工核对 {advice['review']}　建议重拍 {advice['retake']}")
+    print("取景建议不改变完整套数。请另核实两面清晰度、实物身份、方向和尺量。")
     return counts,review
 
 
@@ -271,7 +283,7 @@ def new_plan(fit):
     return root
 
 
-def shoot():
+def shoot(checked):
     import osv8_source
     print("取景中。两眼都完整、清晰、无人无手时按空格，Esc 退出。先采到内存，按 Y 才保存。")
     window="V20 - CAM1 left / CAM2 right"
@@ -285,8 +297,12 @@ def shoot():
             if key==32:
                 candidate=analyze(osv8_source.grab(8,8.,False))
                 image=np.hstack([a[1] for a in candidate[1]])
+                state=pose_advice.before_save(checked,tuple(a[1] for a in candidate[1]))
+                status={"empty":"EMPTY", "ok":"VIEW", "review":"CHECK CONSOLE",
+                        "retake":"RETAKE ADVISED - CHECK CONSOLE"}[state]
+                keys="Y: save     R: retry     " + ("T: new angle     " if checked else "") + "ESC: leave"
                 banner=np.zeros((44,1280),np.uint8)
-                cv2.putText(banner,"Y: save these 8 pairs     R: retry     ESC: leave",
+                cv2.putText(banner,status+"     "+keys,
                             (18,29),cv2.FONT_HERSHEY_SIMPLEX,.7,245,2)
                 cv2.imshow(window,np.vstack((image,banner)))
                 while True:
@@ -295,6 +311,8 @@ def shoot():
                         return candidate
                     if key==27 or cv2.getWindowProperty(window,cv2.WND_PROP_VISIBLE)<1:
                         raise KeyboardInterrupt
+                    if checked and key in (ord("t"),ord("T")):
+                        return None  # Re-read actual yaw for this still-unsaved visit.
                     if key in (ord("r"),ord("R")):
                         break
     finally:
@@ -318,7 +336,8 @@ def collect(fit):
     if root is None:
         root=new_plan(fit)
     while True:
-        p,angles,_=audit(root,fit,partial=True)
+        checked=[]
+        p,angles,_=audit(root,fit,partial=True,checked=checked)
         i=1+len(angles) if (root/STEPS[0]).exists() else 0
         if i==4:
             print("已完成一整套。继续另一只实物请重新打开采集入口。")
@@ -330,7 +349,10 @@ def collect(fit):
         else:
             yaw=read_yaw(p,angles)
         try:
-            observation=shoot()
+            observation=shoot(checked)
+            if observation is None:
+                print("本次没有保存。调整实物后重新填写角度。")
+                continue
         except (OSError,ValueError,cv2.error) as exc:
             print("本次未存入，",exc)
             if input("按回车重试，输入 Q 结束 > ").strip().upper()=="Q":
