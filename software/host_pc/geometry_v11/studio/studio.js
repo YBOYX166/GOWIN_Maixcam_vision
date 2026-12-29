@@ -1552,13 +1552,81 @@
      Array.isArray(band)&&band.length===2&&band.every(Number.isFinite)&&
      band[0]>=0&&band[0]<band[1]&&band[1]<=90&&band[1]-band[0]<=2*c.tolerance_deg+1e-6;
  }
+ function isOpening(c){
+   const band=c?.stop_deg;
+   return c?.first_unrecorded===true&&c.future_turns===2&&c.accuracy_verified===false&&
+     c.simulated===true&&c.feedback_required===true&&c.support_checked===true&&
+     ['left','right'].includes(c.away)&&Number.isInteger(c.angle_deg)&&
+     c.angle_deg>=5&&c.angle_deg<=60&&[2,5].includes(c.tolerance_deg)&&
+     Number.isInteger(c.min_face_px)&&c.min_face_px>=22&&Array.isArray(band)&&
+     band.length===2&&band.every(Number.isFinite)&&band[0]>=0&&band[1]<=90&&
+     band[1]>band[0]&&band[1]-band[0]<=2*c.tolerance_deg+1e-6;
+ }
+ function openingCue(s){
+   return !s.prior.length&&s.setup&&isOpening(s.setup.cue)?s.setup:null;
+ }
+ function matchOpening(s,from,proof,now,elapsed){
+   const m=shown?.m,c=proof?.setup,t=proof?.frame;
+   if(!m||turning!==s||s.prior.length||s.setup||s.generation!==generation||
+      s.profile!==cameraKey(m)||!canRotate()||shown.spatialKind!=='cuboid'||$('sheet').open||
+      document.hidden||now-s.started>180000||elapsed<0||elapsed>=200||
+      proof?.phase!=='position'||proof.total!==0||proof.next||proof.metric_authorized!==false||
+      proof.diagnostic_only!==true||proof.accuracy_verified!==false||!isOpening(c)||!t||
+      !Number.isFinite(proof.age_ms)||proof.age_ms<0||proof.age_ms+elapsed>=215||
+      cameraKey(proof)!==s.profile||!Number.isInteger(proof.initial)||
+      proof.initial!==m.solid?.initial||!Number.isInteger(t.id)||!Number.isInteger(t.crc)||
+      t.id<0||t.id>0xffffffff||t.crc<0||t.crc>0xffffffff||
+      ((t.id-from.id)>>>0)>6||t.id===from.id&&t.crc!==from.crc||
+      Math.abs((m.frame.id-t.id)|0)>6||t.id===m.frame.id&&t.crc!==m.frame.crc)return null;
+   // The server may have reached a newer exposure. Check the original,
+   // advisory and currently displayed cubes, including heading and centre.
+   const p=turnSample({frame:t,cam:m.cam},proof.anchor),a=turnSample(m,shown.box);
+   if(!turnStable(from,p)||!turnStable(p,a)||!turnStable(from,a))return null;
+   return {from:p,cue:c};
+ }
+ async function preposition(s,a){
+   if(s.probing||s.setup||s.prior.length||!Number.isInteger(shown?.m?.solid?.initial))return false;
+   const start=when(),initial=shown.m.solid.initial;
+   s.probing=a;s.probeLost=false;
+   try{
+     const res=await request('/first-view',{method:'POST',headers:{'X-Upright':'confirmed'}});
+     if(s.probeLost||initial!==res?.m?.initial)return false;
+     const landed=matchOpening(s,a,res.m,when(),when()-start);
+     if(!landed)return false;
+     s.setup=landed;s.anchor=s.last=null;s.count=0;
+     s.message='rotate';s.cueAt=when();s.cueText=null;
+     const c=landed.cue;
+     write('试摆 · 0 / 3。底心不动，把画面'+(c.away==='right'?'右':'左')+
+       '端往远处转约 '+c.angle_deg+'°。这次试摆不记录。');
+     return true;
+   }catch(_){return false}
+   finally{s.probing=false}
+ }
+ function tryOpening(s,a,now){
+   // Request geometric advice only after the same complete live box
+   // persists. Never request the eight-frame measurement of a thin view.
+   if(!a||s.setup||s.prior.length||!['short','long'].includes(a.sight)||
+      !Number.isInteger(shown.m.solid?.initial)){s.waitingView=null;return}
+   const old=s.waitingView;
+   if(!old||now-old.at>180||((a.id-old.last.id)>>>0)>6||!turnStable(old.first,a)||
+      old.initial!==shown.m.solid.initial){
+     s.waitingView={first:a,last:a,at:now,since:now,n:1,initial:shown.m.solid.initial};return;
+   }
+   if(a.id===old.last.id||a.crc===old.last.crc)return;
+   old.last=a;old.n++;old.at=now;
+   if(old.n>=8&&now-old.since>=250&&old.tries!==2&&(!old.tries||now-old.sent>=750)){
+     old.tries=(old.tries||0)+1;old.sent=now;
+     void preposition(s,a);
+   }
+ }
  function turnArrival(s,a){
    if(!a)return 'wait';
    if(a.sight)return a.sight;
-   if(!s.prior.length)return '';
-   const cue=s.target;
-   if(!isTurnTarget(cue))return 'plan';
-   const step=turned(s.prior.at(-1),a),goal=cue.angle_deg*(cue.away==='right'?1:-1);
+   const setup=openingCue(s);
+   if(!s.prior.length&&!s.setup)return '';
+   const cue=setup?.cue??s.target;
+   if(!setup&&!isTurnTarget(cue))return 'plan';
+   const step=turned(setup?.from??s.prior.at(-1),a),goal=cue.angle_deg*(cue.away==='right'?1:-1);
    if(!Number.isFinite(step)||Math.abs(goal-step)>cue.tolerance_deg+1e-7||
       a.angle<cue.stop_deg[0]-1e-7||a.angle>cue.stop_deg[1]+1e-7||!turnFresh(a,s.prior))return 'rotate';
    return '';
@@ -1567,9 +1635,10 @@
    const note={edge:'纸箱靠近画面边缘，保持相机不动，将箱子居中。',range:'当前距离超出视差范围，请停止后调整取景。',
      pose:'取景信息不完整，请检查相机和标定。',plan:'缺少可信转向，请停止本组并重新开始。',
      short:'窄面太薄，请多露出窄面。',long:'宽面太薄，请多露出宽面。'};
-   if(!s.prior.length)return note[reason]||'请让双眼都看清两个侧面。';
-   if(!['short','long','rotate'].includes(reason)||!isTurnTarget(s.target))return note[reason]||'等待测量依据';
-   const cue=s.target,move=turned(s.prior.at(-1),a),goal=cue.angle_deg*(cue.away==='right'?1:-1);
+   const setup=openingCue(s);
+   if(!s.prior.length&&!setup)return note[reason]||'请让双眼都看清两个侧面。';
+   if(!['short','long','rotate'].includes(reason)||(!setup&&!isTurnTarget(s.target)))return note[reason]||'等待测量依据';
+   const cue=setup?.cue??s.target,move=turned(setup?.from??s.prior.at(-1),a),goal=cue.angle_deg*(cue.away==='right'?1:-1);
    if(!Number.isFinite(move))return '转向不清楚，请保持同一个底面。';
    const diff=goal-move;
    if(Math.abs(diff)>cue.tolerance_deg)
@@ -1654,7 +1723,9 @@
        }
      }
    }
-   if(s.reading||busy||now<s.waitUntil)return;
+   if(s.probing&&!turnStable(s.probing,a))s.probeLost=true;
+   if(s.reading||busy||s.probing||now<s.waitUntil)return;
+   tryOpening(s,a,now);
    const state=turnStep(s,a,now);
    if(state==='wait')return;
    if(state!=='settle'&&state!=='take'){
@@ -1706,6 +1777,11 @@
      const receipt=(await request('/repeat',{method:'POST',headers})).m;
      if(!valid()||!sameView())throw Error('取景已改变，本组结果已丢弃。请等记录完成后再转动。');
      if(receipt.phase!=='recorded'){
+       if(index===0&&receipt.phase==='rejected'&&['aim_no_route','aim_two_walls','aim_support'].includes(receipt.reason)&&
+          await preposition(s,a)){
+         s.reading=null;s.conflict=null;s.waitUntil=when()+350;
+         return;
+       }
        const hint={different_shapes:'三边跨度过大，无法确认为同一只箱',repeat_bearing:'与已记录的朝向太相似',
           aim_turn:'精测转向与建议不符',aim_bearing:'箱底中心偏离，请对准原位置',
           aim_outside:'两眼内都需给箱子四周留边',aim_two_walls:'请让宽窄两面都看得清',
@@ -1721,6 +1797,7 @@
         !Number.isFinite(receipt.bearings?.[index])||index<2&&!receipt.next)
        throw Error('自动复测回执不匹配');
      repeatState={...receipt,saved:id};
+     s.setup=s.waitingView=null;
      s.prior.push(p);s.anchor=s.last=null;s.message='rotate';s.target=receipt.next_view;
      s.cueAt=when();s.cueText=null;
      if(receipt.summary){

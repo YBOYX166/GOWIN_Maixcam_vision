@@ -156,6 +156,15 @@ class Web(Base):
                 if not re.fullmatch(r"[a-z0-9_]{1,52}",code): code="grid_solver"
                 report = dict(phase="rejected",reason=code)
             return self.send(report)
+        if self.path == "/first-view" and desk and self.server.stream:
+            if h.get_all("X-Upright") != ["confirmed"]:
+                return self.reply(400, "text/plain")
+            from ..v20.first_view import live
+            try:
+                suggestion = live.current(self.server.stream)
+            except measure.NUMERIC + (KeyError, TypeError, OverflowError):
+                suggestion = dict(phase="unavailable")
+            return self.send(suggestion)
         if self.path == "/repeat" and desk:
             if h.get_all("X-Upright") != ["confirmed"] or any(
                     len(h.get_all(k) or []) != 1 for k in ("X-Observation", "X-Series")):
