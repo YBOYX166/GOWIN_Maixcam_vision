@@ -54,7 +54,7 @@ python -B -X utf8 "$dir/test_relief.py" -v
 python -B -X utf8 "$dir/lag.py" e97 02
 if ($LASTEXITCODE) { throw 'e97 预测中断' }
 $vga = (Get-FileHash '.sim_out/v20/live_relief/e9702.surface.json').Hash.ToLowerInvariant()
-python -B -X utf8 "$dir/score_e97.py" lag 02 $vga
+python -s -B -X utf8 "$dir/score_e97.py" lag 02 $vga
 if ($LASTEXITCODE) { throw 'e97 评分中断' }
 python -B -X utf8 "$dir/lag.py" hd 02
 if ($LASTEXITCODE) { throw 'hd 预测中断' }
