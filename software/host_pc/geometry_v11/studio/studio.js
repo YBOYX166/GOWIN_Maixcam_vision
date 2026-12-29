@@ -1687,9 +1687,9 @@
  function endTurns(msg){
    dropRepeat();write(msg);
  }
- function startTurns(){
+ function startTurns(compare=false){
    if(!canRotate()||busy||repeatState){write('等待双摄实时画面，确认没有正在进行的测量。');return}
-   turning={profile:cameraKey(shown.m),generation,prior:[],started:when(),lastSeen:when(),waitUntil:0};
+   turning={profile:cameraKey(shown.m),generation,prior:[],started:when(),lastSeen:when(),waitUntil:0,compare:compare===true};
    refreshRepeat();
    write('自动三视角 0 / 3 · 两眼都需看清宽面和窄面。松手后静置，再点自动按钮可停止。');
  }
@@ -1751,7 +1751,10 @@
    lock(true);
    try{
      write('自动三视角 · 第 '+(index+1)+' 次，采集新 8 帧，保持不动。');
-     let t=(await request('/do/measure',{method:'POST'})).m;
+     const token=repeatState?.next||'aimed';
+     let t=(await (s.compare
+       ?request('/do/compare',{method:'POST',headers:{'X-Front':token}})
+       :request('/do/measure',{method:'POST'}))).m;
      const id=t.request,start=when();
      while(t.phase==='running'){
        if(!valid()||t.request!==id||when()-start>25000)throw Error('取景或任务已变化');
@@ -1773,7 +1776,7 @@
      };
      if(turnArrival(s,p)||!turnStable(a,p)||!sameView())
        throw Error('静置期间取景已改变，当前角度未记录。请等测量完成后再转动');
-     const headers={'X-Series':repeatState?.next||'aimed','X-Observation':id,'X-Upright':'confirmed'};
+     const headers={'X-Series':token,'X-Observation':id,'X-Upright':'confirmed'};
      const receipt=(await request('/repeat',{method:'POST',headers})).m;
      if(!valid()||!sameView())throw Error('取景已改变，本组结果已丢弃。请等记录完成后再转动。');
      if(receipt.phase!=='recorded'){
@@ -1783,7 +1786,7 @@
          return;
        }
        const hint={different_shapes:'三边跨度过大，无法确认为同一只箱',repeat_bearing:'与已记录的朝向太相似',
-          aim_turn:'精测转向与建议不符',aim_bearing:'箱底中心偏离，请对准原位置',
+          aim_turn:'精测转向与建议不符',aim_bearing:'实测视角偏离目标范围。保持箱底中心不动，按提示微调朝向',
           aim_outside:'两眼内都需给箱子四周留边',aim_two_walls:'请让宽窄两面都看得清',
           aim_support:'两眼看清的区域不够，请调整角度',
           aim_no_route:'当前角度无法安排剩余取景。请换个起始角度，或用手动静置复测'};
@@ -1798,7 +1801,7 @@
        throw Error('自动复测回执不匹配');
      const roofViews=[...(s.roofViews||[]),surfaceIssue(receipt,p,index)];
      s.roofViews=roofViews;
-     repeatState={...receipt,saved:id,roofViews};
+     repeatState={...receipt,saved:id,roofViews,compareRequested:s.compare};
      s.setup=s.waitingView=null;
      s.prior.push(p);s.anchor=s.last=null;s.message='rotate';s.target=receipt.next_view;
      s.cueAt=when();s.cueText=null;
@@ -1823,7 +1826,9 @@
    $('repeatView').classList.toggle('recorded',n>0);
  }
  function dropRepeat(){
+   const stop=turning?.compare&&repeatState?.next;
    turning=null;repeatState=null;refreshRepeat();
+   if(stop)void request('/do/compare-stop',{method:'POST',headers:{'X-Front':stop}}).catch(()=>{});
  }
  function readyVisit(){
    const m=shown?.m;
@@ -1926,8 +1931,9 @@
        dialog('三视角自动建模',[
          '只转同一个箱子，保持同一底面。请勿换箱、离开或移动相机。外观相同的箱子无法仅靠画面区分。',
          '先斜放，宽面窄面都看清。看到“已记”再转，按剩余角度微调后松手。三次各测全新 8 帧，限时 3 分钟。',
-         '只在内存记录测量值，不保存照片。若要手动复测，可直接关闭本页后点“静置测量”。'],
-         [['确认同一只箱，开始自动三视角',startTurns]]);
+         '普通复测取三次中位数。联合对照还会核对箱面印刷和原始视差，适合有清晰图案的纸箱。',
+         '只在内存保留读数和对照特征，不保存照片。选择任一项即确认三次使用同一只箱。'],
+         [['确认同一只箱，开始自动三视角',startTurns],['同一箱 · 加做联合对照',()=>startTurns(true)]]);
        return;
      }
      dialog(title,[...(plan?[plan]:[]),note,...rules],[...(memo?[reset]:[]),...(snapshot&&!trialView?[['返回实时',back]]:[])]);
@@ -1969,6 +1975,36 @@
    g.fillText('局部坐标 · 不表示当前姿态',859,329);
    return c;
  }
+ function comparisonLine(memo){
+   if(!memo.compareRequested)return null;
+   const c=memo.turn_comparison;
+   const no='没有获得完整的联合核验记录，保留普通复测结果。';
+   if(!c||c.method!=='slope'||c.count!==3||c.diagnostic_only!==true||
+      c.metric_authorized!==false||c.accuracy_verified!==false||!Array.isArray(c.frames)||
+      c.frames.length!==3||!c.frames.every((id,i)=>Number.isInteger(id)&&id===memo.frames?.[i])||
+      !Number.isInteger(c.links)||c.links<0||c.links>3)return {note:no};
+   const reason={
+     unverified:'至少一次缺少可核对的地面或原始曝光。',
+     weak_print:'箱面图案不足。下一组尽量让同一处印刷在三个角度都清晰可见。',
+     weak_depth:'有一面缺少足够的可信视差。',
+     no_cycle:'三个视角中只有 '+c.links+' / 3 对图案能互相确认。',
+     depth_conflict:'候选尺寸未通过第三次静置的原生视差或几何复核。',
+     different_projection:'换回其他角度后，候选尺寸对不上原来的箱角。',
+     base_conflict:'普通复测的三边或投影不一致。'
+   };
+   if(c.kind!=='compared')return {note:'联合对照未通过。'+(Object.hasOwn(reason,c.kind)?reason[c.kind]:no)};
+   const mm=c.mm, px=c.view_shift_px;
+   if(memo.summary?.show_model!==true||memo.summary.ok!==true||memo.guided!==true||
+      memo.feedback!==true||memo.repeat_only!==true||memo.accuracy_verified!==false||
+      c.links!==3||!Array.isArray(mm)||mm.length!==3||mm[0]<mm[1]||
+      !mm.every(n=>Number.isFinite(n)&&n>0)||!Number.isFinite(c.volume_cm3)||
+      Math.abs(c.volume_cm3-mm[0]*mm[1]*mm[2]/1000)>.001||
+      !Number.isFinite(c.shift_px)||c.shift_px<0||c.shift_px>4||
+      !Array.isArray(px)||px.length!==3||!px.every(x=>Number.isFinite(x)&&x>=0&&x<=4))return {note:no};
+   return {mm,note:'联合对照 · 三对图案一致，第三次原生视差复核通过。体积 '+
+     fmt(c.volume_cm3/1000,3)+' L，三个角度下箱角最大投影变化 '+fmt(Math.max(...px),2)+
+     ' px。仅供比较，实时模型和主读数保持原值。'};
+ }
  function setupNote(memo){
    const r=memo?.next_setup;
    if(memo?.guided!==true||memo.total!==3||memo.summary?.ok!==true||
@@ -1999,6 +2035,8 @@
    const body=[['静置末帧','长 mm','宽 mm','高 mm']];
    for(const [i,a] of memo.mm.entries())body.push(['#'+memo.frames[i],...a.map(v=>fmt(v))]);
    if(summary.ok)body.push(['复测中位值',...summary.median_mm.map(v=>fmt(v))]);
+   const secondary=comparisonLine(memo);
+   if(secondary?.mm)body.push(['联合对照',...secondary.mm.map(v=>fmt(v))]);
    body.push(['相对跨度',...summary.span_pct.map(v=>nicePercent(v,2))]);
    const desc=summary.ok?'三边中位数 '+summary.median_mm.map(v=>fmt(v)).join(' × ')+' mm，三边中位数相乘为 '+fmt(summary.median_volume_cm3/1000.,3)+' L。':
      summary.reason==='different_shapes'?'至少一边的跨度大于 8%。三次结果不一致，暂不汇总。':'距离和视角过于相似，暂不汇总。换大一些的角度重测。';
@@ -2014,6 +2052,7 @@
    const volumeSpan='三次分别计算的体积范围为 '+fmt(Math.min(...volumes),3)+'～'+fmt(Math.max(...volumes),3)+' L。';
    const check=summary.ok&&summary.projection;
    const advice=[];
+   if(secondary)advice.push(secondary.note);
    const roof=surfaceNote(memo,true);
    if(roof)advice.push(roof);
    const coverage=faceNote(memo,true);

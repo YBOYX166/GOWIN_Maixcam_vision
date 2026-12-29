@@ -28,7 +28,7 @@ def estimate(stream, raw, cam, refs):
     return reconstruct(raw, cam, refs)
 
 
-def evaluate(self, mode, gen, frames, request):
+def evaluate(self, mode, gen, frames, request, *, comparison=None):
     geom = self.stream.geom
     need(cadence.speed(geom)==42, "wrong_capture_class")
     raw, motion = cadence.frames8(frames, geom)
@@ -71,7 +71,15 @@ def evaluate(self, mode, gen, frames, request):
                 if str(exc) != "reference_overlap":
                     with self.guard:
                         self.reference = Timed(None, 0.)
-        box, detail = estimate(self.stream, raw, cam, refs)
+        if comparison is not None:
+            from ..v20.reentry import stationary
+            auto = getattr(self.stream, "auto", None)
+            need(mode == "measure" and not refs and getattr(self.stream, "_registered", False)
+                 and getattr(auto, "refinement", None) == "refine"
+                 and getattr(auto, "temporal_guard", False), "compare_live_only")
+            box, detail = stationary.reconstruct(raw, cam, compact=True, handoff=comparison)
+        else:
+            box, detail = estimate(self.stream, raw, cam, refs)
         check = detail.pop("ground", warning)
         if check is not None:
             result["ground"] = ground_link.attach(check, last)

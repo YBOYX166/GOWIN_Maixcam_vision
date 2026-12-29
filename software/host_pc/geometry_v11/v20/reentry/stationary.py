@@ -62,13 +62,14 @@ def _closed(stage):
         raise _PreviewOnly
 
 
-def _search(raw, cam, trace):
+def _search(raw, cam, trace, *, compact=False):
     # A facet slot selects the existing packed motion, evidence, floor,
     # grouped probes and wall kernels. Do not spend time building an open
     # tracking preview. Preserve the original closed-box refusal on that path.
     try:
         result = acquire.cold(
-            raw, cam, trace=trace, uprights=True, temporal_guard=True, checkpoint=_closed, facet_slot=[]
+            raw, cam, trace=trace, uprights=True, temporal_guard=True, checkpoint=_closed,
+            facet_slot=[], compact=compact
         )
     except _PreviewOnly as exc:
         need(
@@ -81,7 +82,7 @@ def _search(raw, cam, trace):
     return result
 
 
-def reconstruct(raw, cam):
+def reconstruct(raw, cam, *, compact=False, handoff=None):
     """An eight-pair request. All optical and half-burst vetoes are mandatory."""
     start = perf_counter()
     trace = {}
@@ -108,7 +109,9 @@ def reconstruct(raw, cam):
         )
         for key in ("raw_left", "raw_right"):
             need(len({zlib.crc32(f[key].tobytes()) for f in raw}) == 8, "repeated_eye")
-        first = _search(raw, cam, trace)
+        # The extra measured-floor nomination runs only after missing_views.
+        # It cannot retry a failed review, unsupported plane or motion veto.
+        first = _search(raw, cam, trace, compact=compact)
         final = acquire.reviewed(first, raw, "refine")
         ev, box = final.evidence, final.proposal
         need(ev is first.evidence and final.zones is None, "unbound_evidence")
@@ -132,6 +135,11 @@ def reconstruct(raw, cam):
             status["contact"] = _comparison(raw, cam, first, final)
         else:
             status["walls"] = trace["source"]
+        if handoff is not None:
+            # Worker-local only. Never put this object in a report, history
+            # or queue. Share immutable exposure buffers, not another fit.
+            need(compact and type(handoff) is list and not handoff, "invalid_handoff")
+            handoff.append((tuple(raw), final))
         return model, status
     except measure.NUMERIC as exc:
         status.update(

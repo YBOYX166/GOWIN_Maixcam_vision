@@ -53,12 +53,12 @@ E97 开发组包括 21 次有箱和 6 次空场，每次静置 8 对。先[冻�
 ~~~powershell
 $r = 'verification/v20_verify'
 $id = '02'
-python -s -B -X utf8 "$r/paired_votes/dev_compare.py" predict $id
+python -B -X utf8 "$r/paired_votes/dev_compare.py" predict $id
 if ($LASTEXITCODE) { throw '预测失败' }
 $seal = (Get-FileHash ".sim_out/v20/dev_votes/$id/predictions.json").Hash.ToLowerInvariant()
 python -s -B -X utf8 "$r/paired_votes/dev_compare.py" score $id $seal
 if ($LASTEXITCODE) { throw '计分失败' }
-python -s -B -X utf8 "$r/subpixel_phase/check_transfer.py"
+python -B -X utf8 "$r/subpixel_phase/check_transfer.py"
 ~~~
 
 - 预测 `b2e02e4b69ba83992592d1863a8b65742592420fd465755dd9ed2682d704ff6a`

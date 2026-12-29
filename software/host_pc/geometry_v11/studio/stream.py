@@ -143,6 +143,7 @@ class Stream:
                 from .surface_stage import Marker
                 self.marker = Marker()
         self.auto = None
+        self.turn_scope = None
         self._registered = automatic and registration_grid is not None
         if automatic:
             if registration_grid is None:
@@ -190,6 +191,20 @@ class Stream:
                 self.handoff.publish(self.output, value)
             self.output = value
             self.ready.notify_all()
+
+    def _automatic(self, ring, meta, planes):
+        # Only the panel thread changes the solver. A launch takes a snapshot
+        # of compact; no second worker or ring is allocated for steep turns.
+        scope = getattr(self, "turn_scope", None)
+        if (not scope or scope[0] != meta["rx_generation"] or
+                time.perf_counter() >= scope[1]):
+            return self.auto.update(ring, meta, planes)
+        previous = self.auto.compact
+        try:
+            self.auto.compact = True
+            return self.auto.update(ring, meta, planes)
+        finally:
+            self.auto.compact = previous
 
     def _collect_withdrawn(self):
         # Only the panel thread owns session state. After reset, the old
@@ -282,7 +297,7 @@ class Stream:
                     outcome = self.tracker.update(meta, planes)
                 before_auto = time.perf_counter()
                 if self.auto:
-                    meta["solid"] = self.auto.update(ring, meta, planes)
+                    meta["solid"] = self._automatic(ring, meta, planes)
                     if not self.side:
                         outcome["volume"] = meta["solid"]["state"] == "live"
                 before_surface = time.perf_counter()

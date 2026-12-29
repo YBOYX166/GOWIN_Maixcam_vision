@@ -151,6 +151,12 @@ def serve(port=18615, seconds=0, review=False, history=True, reader="direct", sh
                 extra.append(cargo_points.SOURCE)
                 if cargo_points.connect():
                     extra.extend([cargo_points.SO, cargo_points.TAG])
+            trigger = exposure_trigger.Trigger
+            if registered and refinement == "refine" and geom.wire.epoch == 99 and geom.capture_class == 42:
+                from geometry_v11.v20.turn_compare.station import CompareTrigger
+                trigger = CompareTrigger
+                for component in ("turn_compare", "face_information", "triad", "registration"):
+                    extra.extend((server.HERE.parent/"v20"/component).glob("*.py"))
             extra += [server.HERE/name for name, _ in server.ASSETS.values()]
             version = sources()
             version.update({p.relative_to(ROOT).as_posix(): sha(p) for p in extra})
@@ -173,7 +179,7 @@ def serve(port=18615, seconds=0, review=False, history=True, reader="direct", sh
                                                      automatic=True, diagnostics=True, chart=chart,
                                                      registration_grid=grid if registered else None,
                                                      refinement=refinement, profiler=profiler, split_surface=split_surface))
-            desk = exposure_trigger.Trigger(pipe)
+            desk = trigger(pipe)
             stack.callback(desk.close)
         srv = stack.enter_context(server.Server(pipe, desk, ledger, port, trial=trial))
         # Begin once in the explicit offline process. Never compete with

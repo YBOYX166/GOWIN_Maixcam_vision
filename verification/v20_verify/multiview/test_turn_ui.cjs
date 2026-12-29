@@ -20,7 +20,7 @@ assert.equal(note(testMemo),'');
 const {legacy,turns:records,controls}=JSON.parse(fs.readFileSync(0,'utf8'));
 const noop=()=>{},dom={open:false,classList:{toggle:noop}};
 const canvas={style:{},setAttribute:noop,getContext:()=>new Proxy({},{get:()=>noop})};
-let pending=null,saving=null;
+let pending=null,saving=null,comparing=false,stopped=null;
 let posts=0, start=0, now=1, message='', result='', s, race=false, move=false;
 const frame=(r,id)=>{
  const m=structuredClone(r.m);
@@ -36,7 +36,13 @@ const sx={
   when:()=>now,table:t=>t,fmt:n=>String(n),nicePercent:n=>String(n),dialog:t=>{result=t},
   request:async (url,o)=>{
     const r=records[posts];
-    if(url==='/do/measure'){
+    if(url==='/do/compare-stop'){
+      stopped=o.headers['X-Front'];
+      return {m:{stopped:true}};
+    }
+    if(url==='/do/measure'||url==='/do/compare'){
+      assert.equal(url, comparing?'/do/compare':'/do/measure');
+      if(comparing)assert.equal(o.headers['X-Front'],posts?records[posts-1].receipt.next:'aimed');
       start++;
       assert.equal(o.method,'POST');
       return {m:{phase:'running',request:r.m.request}};
@@ -205,6 +211,17 @@ async function whileSaving(mode,step=0){
  assert.equal(start,3);
  assert.ok(result.includes('跨度通过'),result);
  assert.equal(s.repeatState.total,3);
+ s.dropRepeat();comparing=true;posts=start=0;s.startTurns(true);
+ await feed(0,20);
+ assert.equal(posts,1,message);
+ s.dropRepeat();
+ assert.equal(stopped,records[0].receipt.next);
+ stopped=null;posts=start=0;s.startTurns(true);
+ for(let i=0;i<3;i++)await feed(i,24);
+ assert.equal(posts,3,message);
+ assert.ok(s.repeatState.compareRequested);
+ assert.equal(stopped,null);
+ comparing=false;
  s.dropRepeat();s.startTurns();move=true;posts=0;
  await feed(0,18);
  assert.equal(posts,0);
