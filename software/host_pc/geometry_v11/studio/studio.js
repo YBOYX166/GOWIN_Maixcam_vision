@@ -1931,9 +1931,9 @@
        dialog('三视角自动建模',[
          '只转同一个箱子，保持同一底面。请勿换箱、离开或移动相机。外观相同的箱子无法仅靠画面区分。',
          '先斜放，宽面窄面都看清。看到“已记”再转，按剩余角度微调后松手。三次各测全新 8 帧，限时 3 分钟。',
-         '普通复测取三次中位数。联合对照还会核对箱面印刷和原始视差，适合有清晰图案的纸箱。',
+         '两种模式都取三次中位数。有清晰印刷的纸箱可加做复核，核对三对图案和第三次的原始视差。',
          '只在内存保留读数和对照特征，不保存照片。选择任一项即确认三次使用同一只箱。'],
-         [['确认同一只箱，开始自动三视角',startTurns],['同一箱 · 加做联合对照',()=>startTurns(true)]]);
+         [['确认同一只箱，开始自动三视角',startTurns],['印刷纸箱 · 复核中位数',()=>startTurns(true)]]);
        return;
      }
      dialog(title,[...(plan?[plan]:[]),note,...rules],[...(memo?[reset]:[]),...(snapshot&&!trialView?[['返回实时',back]]:[])]);
@@ -1979,7 +1979,7 @@
    if(!memo.compareRequested)return null;
    const c=memo.turn_comparison;
    const no='没有获得完整的联合核验记录，保留普通复测结果。';
-   if(!c||c.method!=='slope'||c.count!==3||c.diagnostic_only!==true||
+   if(!c||c.method!=='median'||c.count!==3||c.diagnostic_only!==true||
       c.metric_authorized!==false||c.accuracy_verified!==false||!Array.isArray(c.frames)||
       c.frames.length!==3||!c.frames.every((id,i)=>Number.isInteger(id)&&id===memo.frames?.[i])||
       !Number.isInteger(c.links)||c.links<0||c.links>3)return {note:no};
@@ -1992,18 +1992,20 @@
      different_projection:'换回其他角度后，候选尺寸对不上原来的箱角。',
      base_conflict:'普通复测的三边或投影不一致。'
    };
-   if(c.kind!=='compared')return {note:'联合对照未通过。'+(Object.hasOwn(reason,c.kind)?reason[c.kind]:no)};
+   if(c.kind!=='compared')return {note:'中位数未通过额外复核。'+(Object.hasOwn(reason,c.kind)?reason[c.kind]:no)};
    const mm=c.mm, px=c.view_shift_px;
    if(memo.summary?.show_model!==true||memo.summary.ok!==true||memo.guided!==true||
       memo.feedback!==true||memo.repeat_only!==true||memo.accuracy_verified!==false||
       c.links!==3||!Array.isArray(mm)||mm.length!==3||mm[0]<mm[1]||
-      !mm.every(n=>Number.isFinite(n)&&n>0)||!Number.isFinite(c.volume_cm3)||
+      !Array.isArray(memo.summary.median_mm)||memo.summary.median_mm.length!==3||
+      !mm.every((n,i)=>Number.isFinite(n)&&n>0&&n===memo.summary.median_mm[i])||
+      !Number.isFinite(c.volume_cm3)||
       Math.abs(c.volume_cm3-mm[0]*mm[1]*mm[2]/1000)>.001||
       !Number.isFinite(c.shift_px)||c.shift_px<0||c.shift_px>4||
-      !Array.isArray(px)||px.length!==3||!px.every(x=>Number.isFinite(x)&&x>=0&&x<=4))return {note:no};
-   return {mm,note:'联合对照 · 三对图案一致，第三次原生视差复核通过。体积 '+
-     fmt(c.volume_cm3/1000,3)+' L，三个角度下箱角最大投影变化 '+fmt(Math.max(...px),2)+
-     ' px。仅供比较，实时模型和主读数保持原值。'};
+      !Array.isArray(px)||px.length!==3||!px.every(x=>Number.isFinite(x)&&x>=0&&x<=4)||
+      Math.abs(c.shift_px-px[2])>1e-6)return {note:no};
+   return {mm,note:'中位数已复核。三对图案一致，第三次静置的原生视差通过。三个角度的箱角最大偏移 '+
+     fmt(Math.max(...px),2)+' px。仅用于复测，不替代实时读数。'};
  }
  function setupNote(memo){
    const r=memo?.next_setup;
@@ -2036,7 +2038,7 @@
    for(const [i,a] of memo.mm.entries())body.push(['#'+memo.frames[i],...a.map(v=>fmt(v))]);
    if(summary.ok)body.push(['复测中位值',...summary.median_mm.map(v=>fmt(v))]);
    const secondary=comparisonLine(memo);
-   if(secondary?.mm)body.push(['联合对照',...secondary.mm.map(v=>fmt(v))]);
+   if(secondary?.mm)body[body.length-1][0]='中位数 · 已复核';
    body.push(['相对跨度',...summary.span_pct.map(v=>nicePercent(v,2))]);
    const desc=summary.ok?'三边中位数 '+summary.median_mm.map(v=>fmt(v)).join(' × ')+' mm，三边中位数相乘为 '+fmt(summary.median_volume_cm3/1000.,3)+' L。':
      summary.reason==='different_shapes'?'至少一边的跨度大于 8%。三次结果不一致，暂不汇总。':'距离和视角过于相似，暂不汇总。换大一些的角度重测。';

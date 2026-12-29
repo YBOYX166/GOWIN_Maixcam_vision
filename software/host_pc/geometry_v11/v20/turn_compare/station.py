@@ -124,6 +124,11 @@ class CompareTrigger(exposure_trigger.Trigger):
                 self.stream.turn_scope = self.series.visits[-1].generation, self._context.until
             else:
                 summary = receipt["summary"]
-                if not summary.get("ok") or not summary.get("show_model"):
+                # Never endorse a diagnostic attached to a different set
+                # of spans, even if its three frame identifiers are valid.
+                if (not summary.get("ok") or not summary.get("show_model") or
+                        (decision["kind"] == "compared" and
+                         (decision["method"] != "median" or
+                          decision["mm"] != summary["median_mm"]))):
                     decision = notice("base_conflict", n)
             return dict(receipt, turn_comparison=dict(decision, frames=list(receipt["frames"])))

@@ -1,4 +1,4 @@
-"""Optional same-box comparison. Only the last pose is re-estimated.
+"""Validate the ordinary three-stop median in the last exposure.
 
 The controller owns the ordered, disjoint eight-exposure visits. A proposal
 cannot become a live measurement, historical point source or alert input.
@@ -55,7 +55,7 @@ def same_panels(observed, cam):
 
 
 def notice(kind, n, edges=0, **fields):
-    return dict(kind=kind, count=n, links=edges, method="slope", diagnostic_only=True,
+    return dict(kind=kind, count=n, links=edges, method="median", diagnostic_only=True,
                 metric_authorized=False, accuracy_verified=False, **fields)
 
 
@@ -84,7 +84,7 @@ def estimate(prior, current, raw, cam, *, anchor=None):
         return notice("no_cycle", 3, n)
     try:
         proposed, shift = fit.solve(raw, models, tuple(o.information for o in observed),
-                                    cam, graph, anchor=anchor)
+                                    cam, graph, anchor=anchor, method="median")
         need(isfinite(shift) and 0 <= shift <= 4., "projection_guard")
         checked = measure.geometry(proposed["dims"], proposed["corners"], cam, proposed["xyz"])
         movement = repeat_projection.check([o.visit.corners for o in observed],

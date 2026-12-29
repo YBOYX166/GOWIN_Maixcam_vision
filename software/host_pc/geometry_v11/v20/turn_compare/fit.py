@@ -1,4 +1,4 @@
-"""Optional slope-only comparison for three independently inspected static bursts.
+"""Cross-check one size against three independently inspected static bursts.
 
 The caller supplies acquisition checks and the directed print graph from
 identity.link. Neither operator confirmation nor similar size creates an
@@ -176,7 +176,7 @@ def _review(raw, chart, ev, base, candidate, shift):
     need(np.isfinite(before) and after <= min(.28, before + .045), "new_depth_conflict")
 
 
-def solve(raw, models, infos, cam, graph, *, anchor=None):
+def solve(raw, models, infos, cam, graph, *, anchor=None, method="slope"):
     """Return only the third-pose measure.geometry and worst binocular move in px.
 
     Incoming models are unrounded station boxes with method. The returned
@@ -186,7 +186,15 @@ def solve(raw, models, infos, cam, graph, *, anchor=None):
         _cycle(graph)
         records = _records(models, infos, cam)
         need(_exposures(raw) == infos[2].exposures, "current_burst_changed")
-        proposal, shift = fi.propose(2, graph, models, records, cam, "slope")
+        if method == "median":
+            # Check the very same all-pose spans as multiview.summarize.
+            # The last pose supplies current pixels, not a privileged scale.
+            from ...quality.replicate import Measurement
+            dims = np.median([Measurement.read(box, cam).spans for box in models], axis=0)
+            proposal, shift = fi.gram.support(models[2], dims, cam)
+        else:
+            need(method == "slope", "invalid_comparison")
+            proposal, shift = fi.propose(2, graph, models, records, cam, "slope")
         need(0. <= shift <= MAX_MOVE_PX, "projection_guard")
         candidate = _shape(proposal, cam)
         if anchor is None:
