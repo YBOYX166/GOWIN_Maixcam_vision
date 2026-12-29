@@ -60,6 +60,7 @@ class Automatic:
         need(not open_faces or (self.rays is not None and temporal_guard and
              self.rate == 42 and refinement == "refine"), "invalid_facet_mode")
         self.open_faces = open_faces
+        self.paired_floor = False
         self.continuity = 0
         # A guard can reject a frame that is still visible in the RX ring.
         # Never let a fresh automatic attempt consume such a frame.
@@ -270,7 +271,7 @@ class Automatic:
                 self.stages[name[:-3]].append(value)
             elif name in ("source", "review", "method", "scope", "walls_error", "floor_error",
                           "compact_error", "facets_error", "motion_backend",
-                          "evidence_backend", "witness_backend", "probe_layout"):
+                          "evidence_backend", "witness_backend", "probe_layout", "paired_probes"):
                 self.routes[name+"_"+str(value)[:72]] += 1
         if pending.serial != self.serial or now-pending.submitted > 2.0 or stop.requested is not None:
             self.stats["orphaned"] += 1
@@ -399,10 +400,14 @@ class Automatic:
                                   continuity=self.continuity)
         kwargs = (dict(facet_slot=self.pending.facets, retained=tuple(self.recent))
                   if self.open_faces else {})
+        if self.paired_floor and self.open_faces and not self.compact:
+            kwargs["paired_floor"] = True
+            self.stats["local_attempts"] += 1
         self.stages["accumulate"].append(1000.*stamp_time(ring))
         self.job = self.pool.submit(acquire.initialize, self.geom, ring, self.rays,
                                     trace=self.pending.trace, refinement=self.refinement,
-                                    uprights=self.uprights, compact=self.compact,
+                                    uprights=self.uprights and not kwargs.get("paired_floor"),
+                                    compact=self.compact,
                                     temporal_guard=self.temporal_guard, checkpoint=self.pending.stop,
                                     **kwargs)
         self.stats["attempts"] += 1
@@ -623,10 +628,13 @@ class Automatic:
         except measure.NUMERIC as exc:
             self.stats["lost"] += 1
             self.reason = str(exc)[:72]
+            self.stats["challenge_failed_"+self.reason] += 1
             self.votes = 0
             self.geometry = None
             self.rest_origin = None
             self.failures += 1
+            if self.reason == "motion_near_object":
+                self.after_motion = True
             if self.failures >= 3 or self.reason in ("different_surface", "changed_surface",
                     "motion_at_object", "broad_motion", "not_a_new_frame"):
                 self.live = self.thumbnail = None
@@ -680,6 +688,7 @@ class Automatic:
                     acquisition_window_to_publish_ms=quantiles(tuple(self.delay)), algorithm="registered_v19",
                     capture_class=self.rate, refinement=self.refinement, uprights=self.uprights,
                     compact=self.compact, temporal_guard=self.temporal_guard, open_faces=self.open_faces,
+                    paired_floor=self.paired_floor,
                     states=dict(self.states), reasons=dict(self.reasons), routes=dict(self.routes),
                     stages_ms={k: quantiles(tuple(v)) for k, v in self.stages.copy().items()})
 

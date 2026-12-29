@@ -31,7 +31,14 @@ def estimate(stream, raw, cam, refs):
 def evaluate(self, mode, gen, frames, request, *, comparison=None):
     geom = self.stream.geom
     need(cadence.speed(geom)==42, "wrong_capture_class")
-    raw, motion = cadence.frames8(frames, geom)
+    if mode == "target":
+        from ..v19 import acquire
+        need(comparison is None and self.supports_target() and not self.reference.active()
+             and not self.first.active() and self.series is None, "local_measure_only")
+        raw, _ = acquire.verified(geom, frames)
+        motion = None  # Measured once inside acquire.cold on these exact frames.
+    else:
+        raw, motion = cadence.frames8(frames, geom)
     cam = m.camera(geom)
     last = frames[-1]
     meta = d.info(geom, last, 0., 0., {}, time.perf_counter())
@@ -40,7 +47,17 @@ def evaluate(self, mode, gen, frames, request, *, comparison=None):
                   frames=[cadence.stamp(f, geom) for f in frames], motion=motion, box=None, rx_generation=gen,
                   face=None, outcome="rejected")
     first = ref = None
-    if mode == "reference":
+    if mode == "target":
+        from ..v20.reentry import stationary
+        box, detail = stationary.reconstruct(raw, cam, rays=self.stream.auto.rays)
+        if detail.get("combined") in ("motion_at_object", "global_lighting_change",
+                                      "broad_motion", "overlapping_motion"):
+            raise ValueError("moved_surface")
+        result.update(box=box, evidence=detail, boundary=detail.get("boundary"),
+                      contact=detail.pop("contact", None), motion=detail.get("motion"))
+        if box is not None:
+            result.update(outcome="solid")
+    elif mode == "reference":
         blank = field_solve.Background(raw, cam)
         ref = ground_link.Reference.record(blank, last, gen, geom)
         result.update(outcome="reference", support=blank.old)

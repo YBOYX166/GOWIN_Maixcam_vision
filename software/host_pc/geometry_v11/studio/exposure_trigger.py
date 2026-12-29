@@ -20,8 +20,33 @@ def same_clock(anchor, tail):
     need(clock_matches(anchor,tail),"discontinuity")
 
 
+def counted_read(rx, now):
+    """Bind decoder counters and host delivery losses to a single generation.
+
+    The isolated reader changes gen under its own lock for every relay skip
+    and late delivery. Recheck gen at that lock, without nesting read()'s
+    non-reentrant lock. No changes to the signed receiver or pipe format.
+    """
+    for _ in range(3):
+        current, ring, rate, counts = rx.read(now)
+        if not hasattr(rx, "slow"):
+            return current, ring, rate, counts
+        with rx.lock:
+            if rx.gen != current:
+                continue
+            snapshot = dict(counts, delivery_late=rx.slow)
+            if rx.epoch is not None:
+                snapshot["relay_omitted"] = rx.epoch[1]
+            else:
+                # There is no trusted delivery boundary while a late frame
+                # is purging the parent ring. A new request may start clean.
+                need(rx.slow == 0 and not ring, "different_profile")
+            return current, ring, rate, snapshot
+    raise ValueError("different_profile")
+
+
 def loss_only(before, after, prior, tail, first, n):
-    """Validate a MIX42 accounting boundary, never bridge two exposures.
+    """Validate a registered OSR3 accounting boundary, never bridge two exposures.
 
     'missing' counts absent IDs, 'incomplete' counts discarded partial
     exposures. A run of missing IDs advances the decoder once, as does a
@@ -49,8 +74,18 @@ def loss_only(before, after, prior, tail, first, n):
 
 
 class Trigger(base.Inspection):
-    # Enabled only by the selected MIX42 + OSR3 live launcher.
+    # Enabled only by the selected MIX42 or Bank42 OSR3 live launcher.
     recover_loss = False
+    modes = (*base.Inspection.modes, "target")
+
+    def supports_target(self):
+        auto = getattr(self.stream, "auto", None)
+        return bool(self.recover_loss and getattr(self.stream, "_registered", False)
+                    and cadence.speed(self.stream.geom) == 42
+                    and getattr(auto, "open_faces", False)
+                    and getattr(auto, "temporal_guard", False)
+                    and getattr(auto, "refinement", None) == "refine"
+                    and getattr(auto, "rays", None) is not None)
 
     def __init__(self, stream, *, timeout=7.5):
         super().__init__(stream)
@@ -85,11 +120,13 @@ class Trigger(base.Inspection):
             self.available()
             click=time.perf_counter()
             rx = self.stream.rx
-            gen,ring,_,counts=rx.read(click)
-            renew = (self.recover_loss and mode == "measure" and self.series is None
+            renew = (self.recover_loss and mode in ("measure", "target") and self.series is None
                      and not self.reference.active() and not self.first.active()
                      and getattr(self.stream, "_registered", False)
                      and cadence.speed(self.stream.geom) == 42)
+            if mode == "target":
+                need(renew and self.supports_target() and token is None, "local_measure_only")
+            gen,ring,_,counts=counted_read(rx, click) if renew else rx.read(click)
             anchor=stamp(ring[-1],self.stream.geom) if ring else None
             if mode=="first":
                 self.first=base.Timed(None,0.)
@@ -121,7 +158,8 @@ class Trigger(base.Inspection):
                 self.available()
                 now=time.perf_counter()
                 need(now<deadline,"moved_surface" if restarts and peak==8 else "capture_timeout")
-                current,ring,_,counts=self.stream.rx.read(now)
+                current,ring,_,counts=(counted_read(self.stream.rx, now) if origin
+                                       else self.stream.rx.read(now))
                 if origin:
                     need(self.stream.rx is origin[0] and self.stream.geom is origin[1]
                          and current >= gen, "different_profile")

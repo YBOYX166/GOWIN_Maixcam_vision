@@ -12,7 +12,7 @@ from ..optics import bootstrap
 from .work_cut import uninterrupted
 
 
-def adjudicate(candidates, frames, cam, *, checkpoint=uninterrupted):
+def adjudicate(candidates, frames, cam, *, checkpoint=uninterrupted, full_face=None):
     """Return (box, proof, work). Stable ordering and every veto are retained."""
     rows = sorted(candidates, key=lambda item: -item[1]["score"])
     certified = []
@@ -36,12 +36,22 @@ def adjudicate(candidates, frames, cam, *, checkpoint=uninterrupted):
         except measure.NUMERIC:
             continue
         certified.append((box, dict(proof, observations=votes)))
-    model, info = facets.choose(certified)
+    try:
+        model, info = facets.choose(certified)
+    except ValueError as exc:
+        if full_face is None or str(exc) != "single_plane_explains_corner" or not certified:
+            raise
+        # choose() has already checked every competing geometry. Only
+        # challenge that same winner with more native pixels. Never search
+        # a lower-ranked candidate or turn a tie into a measurement.
+        model, info = certified[0]
+        info = dict(info, dense_fold=full_face(model))
     return model, info, dict(witnessed=len(certified), witness_checked=checked,
                              witness_skipped=len(rows)-checked)
 
 
-def pairs(chart, ev, frames, *, probes=None, checkpoint=uninterrupted):
+def pairs(chart, ev, frames, *, probes=None, checkpoint=uninterrupted,
+          partition=None, extra=None, full_face=None):
     """Drop-in counterpart of optics.bootstrap.pairs for a measured floor."""
     q, valid = ev.observed
     scan = uprights if probes is None else probes
@@ -49,11 +59,19 @@ def pairs(chart, ev, frames, *, probes=None, checkpoint=uninterrupted):
     columns = scan.accumulate(chart, q, valid)
     checkpoint("columns")
     hits = []
-    for row in search.hypotheses(chart, ev.eyes, columns):
+    candidates = search.hypotheses(chart, ev.eyes, columns)
+    if extra is not None:
+        # Keep the ordinary nominees in contention, including any veto
+        # arising from a different solid or a flat printed wall.
+        from itertools import chain
+        candidates = chain(candidates, extra(chart, ev.eyes, columns))
+    for row in candidates:
         checkpoint("side_fit")
         try:
             hits.append(bootstrap.evaluate(chart, q, valid, ev.eyes, columns, row))
         except measure.NUMERIC:
             continue
-    model, info, _ = adjudicate(hits, frames, chart.cam, checkpoint=checkpoint)
+    if partition is not None:
+        hits = partition(hits)
+    model, info, _ = adjudicate(hits, frames, chart.cam, checkpoint=checkpoint, full_face=full_face)
     return model, info

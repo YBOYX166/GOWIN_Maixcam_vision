@@ -111,9 +111,14 @@ class Guard:
         self.fixed = expanded(zones.excluded)
         self.outline = regions(proposal)
 
+    allow_empty_projection = False
+
+    def filtered(self, flags, masks):
+        return flags, masks
+
     def changes(self, raw):
         if self.packed is not None:
-            status, samples = self.packed.samples(raw)
+            status, samples = self.filtered(*self.packed.samples(raw))
             if not status:
                 return None
             masks = [self.address.project(cv2.dilate(samples[i], HALO), i)
@@ -123,7 +128,12 @@ class Guard:
             if not masks:
                 return None
         left, right = masks
-        need(cv2.countNonZero(left | right)/left.size < .08, "broad_motion")
+        count = cv2.countNonZero(left | right)
+        if not count and self.allow_empty_projection:
+            # All changed RAW sites, including their dilation and all four
+            # remap taps, are outside the calibrated rectified field of view.
+            return None
+        need(count/left.size < .08, "broad_motion")
         blocked = cv2.dilate(right, DISPARITIES, anchor=(95, 0))
         protected = cv2.dilate(blocked | left, WINDOW)
         need(0. < cv2.countNonZero(protected)/protected.size < .22, "broad_motion")

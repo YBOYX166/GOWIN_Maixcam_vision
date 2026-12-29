@@ -155,7 +155,7 @@ def serve(port=18615, seconds=0, review=False, history=True, reader="direct", sh
             if registered and refinement == "refine" and geom.wire.epoch == 99 and geom.capture_class == 42:
                 from geometry_v11.v20.turn_compare.station import CompareTrigger
                 trigger = CompareTrigger
-                for component in ("turn_compare", "face_information", "triad", "registration"):
+                for component in ("turn_compare", "face_information", "triad", "registration", "reentry"):
                     extra.extend((server.HERE.parent/"v20"/component).glob("*.py"))
             extra += [server.HERE/name for name, _ in server.ASSETS.values()]
             version = sources()
@@ -175,12 +175,19 @@ def serve(port=18615, seconds=0, review=False, history=True, reader="direct", sh
             if profiler:
                 profiler.begin = time.perf_counter()
             trial = motion_trial.MotionTrial()
-            pipe = stack.enter_context(stream.Stream(receiver, geom, observer=trial.observe,
-                                                     automatic=True, diagnostics=True, chart=chart,
-                                                     registration_grid=grid if registered else None,
-                                                     refinement=refinement, profiler=profiler, split_surface=split_surface))
+            # Bind the live admission rule before starting the worker. Manual
+            # inspection and compact/turn requests never seed this tracker.
+            paired_floor = bool(trial19 and split_surface and binding["transport"] == "OSR3"
+                                and (mixed or (lead and binding["run"].startswith("osr3_guard42_"))))
+            pipe = stream.Stream(receiver, geom, observer=trial.observe,
+                                 automatic=True, diagnostics=True, chart=chart,
+                                 registration_grid=grid if registered else None,
+                                 refinement=refinement, profiler=profiler, split_surface=split_surface)
+            if paired_floor:
+                pipe.auto.paired_floor = True
+            stack.enter_context(pipe)
             desk = trigger(pipe)
-            if trial19 and mixed and binding["transport"] == "OSR3" and split_surface:
+            if paired_floor:
                 desk.recover_loss = True
             stack.callback(desk.close)
         srv = stack.enter_context(server.Server(pipe, desk, ledger, port, trial=trial))

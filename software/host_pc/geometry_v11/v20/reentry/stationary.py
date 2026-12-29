@@ -62,14 +62,18 @@ def _closed(stage):
         raise _PreviewOnly
 
 
-def _search(raw, cam, trace, *, compact=False):
+def _search(raw, cam, trace, *, compact=False, rays=None):
     # A facet slot selects the existing packed motion, evidence, floor,
     # grouped probes and wall kernels. Do not spend time building an open
     # tracking preview. Preserve the original closed-box refusal on that path.
+    options = {}
+    if rays is not None:
+        from . import local
+        options.update(rays=rays, local=local)
     try:
         result = acquire.cold(
-            raw, cam, trace=trace, uprights=True, temporal_guard=True, checkpoint=_closed,
-            facet_slot=[], compact=compact
+            raw, cam, trace=trace, uprights=rays is None, temporal_guard=True, checkpoint=_closed,
+            facet_slot=[], compact=compact, **options
         )
     except _PreviewOnly as exc:
         need(
@@ -78,11 +82,15 @@ def _search(raw, cam, trace, *, compact=False):
             "invalid_preview_boundary",
         )
         raise ValueError(trace["floor_error"]) from exc
-    need(result.zones is None, "moved_surface")
+    need(result.zones is None or rays is not None, "moved_surface")
+    if rays is not None:
+        need(trace["floor_observed"] and trace.get("sides") == "ok" and
+             (result.proposal["method"] == "facets" or result.proposal.get("unassisted_check")),
+             "local_support_required")
     return result
 
 
-def reconstruct(raw, cam, *, compact=False, handoff=None):
+def reconstruct(raw, cam, *, compact=False, handoff=None, rays=None):
     """An eight-pair request. All optical and half-burst vetoes are mandatory."""
     start = perf_counter()
     trace = {}
@@ -111,10 +119,17 @@ def reconstruct(raw, cam, *, compact=False, handoff=None):
             need(len({zlib.crc32(f[key].tobytes()) for f in raw}) == 8, "repeated_eye")
         # The extra measured-floor nomination runs only after missing_views.
         # It cannot retry a failed review, unsupported plane or motion veto.
-        first = _search(raw, cam, trace, compact=compact)
+        if rays is not None:
+            from ...quality.scoped_motion import Rays
+            need(isinstance(rays, Rays) and not compact and handoff is None, "local_measure_only")
+        options = {} if rays is None else dict(rays=rays)
+        first = _search(raw, cam, trace, compact=compact, **options)
         final = acquire.reviewed(first, raw, "refine")
         ev, box = final.evidence, final.proposal
-        need(ev is first.evidence and final.zones is None, "unbound_evidence")
+        need(ev is first.evidence and final.zones is first.zones, "unbound_evidence")
+        if final.zones is not None:
+            need(rays is not None, "unbound_evidence")
+            final.zones.disjoint(box)
         boundary = box.get("review", dict(applied=False, reason=trace.get("review", "seed")))
         status.update(
             combined="ok",
@@ -131,7 +146,10 @@ def reconstruct(raw, cam, *, compact=False, handoff=None):
             dual_support=box.get("dual_support", False),
             adjusted=status["adjusted"],
         )
-        if trace["floor_observed"]:
+        if rays is not None:
+            from . import local
+            status.update(local.certify(first, final))
+        elif trace["floor_observed"]:
             status["contact"] = _comparison(raw, cam, first, final)
         else:
             status["walls"] = trace["source"]
@@ -147,6 +165,11 @@ def reconstruct(raw, cam, *, compact=False, handoff=None):
         )
         return None, status
     finally:
+        if rays is not None:
+            status.update(scope="local" if trace.get("zones") else "whole",
+                          motion=trace.get("motion"), exclusion=trace.get("zones"),
+                          light_rows=trace.get("light_rows"),
+                          static_fits=trace.get("static_fits"), moving_fits=trace.get("moving_fits"))
         status.update(
             floor_observed=bool(trace.get("floor_observed")),
             source=trace.get("source", "unconfirmed"),

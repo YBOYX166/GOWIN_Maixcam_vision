@@ -76,7 +76,7 @@ def half_check(trace, ev, engine, *, review=False):
 
 
 def cold(frames, cam, *, rays=None, trace=None, uprights=False, compact=False,
-         temporal_guard=False, checkpoint=uninterrupted, facet_slot=None):
+         temporal_guard=False, checkpoint=uninterrupted, facet_slot=None, local=None):
     """The input is exclusively 8 unaltered stereo exposures and the calibration."""
     need(len(frames) == 8 and all(not f.flags.writeable and f.dtype == DTYPE and
          f.shape == (480, 640) for f in frames), "read_only_burst")
@@ -97,7 +97,10 @@ def cold(frames, cam, *, rays=None, trace=None, uprights=False, compact=False,
     checkpoint("motion")
     if moving > 1.:
         need(rays is not None, "moved_surface")
-        zones = scan.inspect(rays) if scan is not None else scoped_motion.inspect(frames, rays)
+        if local is not None and scan is not None:
+            zones = local.line_light.cold(scan, frames, rays, trace)
+        else:
+            zones = scan.inspect(rays) if scan is not None else scoped_motion.inspect(frames, rays)
         trace["zones"] = zones.trace()
     if facet_slot is not None:
         # Only the explicitly enabled, verified E99 path uses the optional
@@ -115,7 +118,11 @@ def cold(frames, cam, *, rays=None, trace=None, uprights=False, compact=False,
         from . import support_cold_fast
         floor_args["numeric"] = support_cold_fast
     try:
-        chart, plane = support.fit(ev, cam, moving if zones is None else zones.retained, **floor_args)
+        stable = moving if zones is None else zones.retained
+        if local is None:
+            chart, plane = support.fit(ev, cam, stable, **floor_args)
+        else:
+            chart, plane = local.ground.fit(ev, cam, stable)
         trace.update(floor=plane, floor_observed=True)
     except measure.NUMERIC as exc:
         if not uprights or str(exc) not in NO_FLOOR:
@@ -137,12 +144,26 @@ def cold(frames, cam, *, rays=None, trace=None, uprights=False, compact=False,
             lid_probes, side_probes = cold_seed.probes(nominee, grouped=True)
         lid = solve.shot(lambda: bootstrap.lid(nominee, ev, probes=lid_probes))
         checkpoint("lid")
+        options = {}
+        if local is not None:
+            options["extra"] = local.rim_seed.candidates
+            options["full_face"] = lambda box: local.fold.confirm(box, cam, ev)
+            if zones is not None:
+                options["partition"] = lambda hits: local.isolation.stationary_hits(hits, zones, trace)
         sides = solve.shot(lambda: track_seed.pairs(nominee, ev, frames, probes=side_probes,
-                                                    checkpoint=checkpoint))
+                                                    checkpoint=checkpoint, **options))
         checkpoint("sides")
+        if local is not None and "dims" in sides:
+            lid = local.inspect_lid(lid, chart, ev, frames)
+            if "dense_fold" in sides["evidence"]:
+                trace["dense_fold"] = sides["evidence"]["dense_fold"]
         for k, result in (("lid", lid), ("sides", sides)):
             trace[k] = result.get("reason", "ok")
             trace[k+"_ms"] = result["ms"]
+        if options:
+            # A moving scene needs the independently witnessed pair, even when
+            # a lid alone could produce a plausible, smaller static outline.
+            need("dims" in sides, trace["sides"])
         proposal = inference.select(solve.combine(dict(reason="no_reference"), lid), sides)
         if compact and proposal.get("reason") == "missing_views":
             # The optional compact route needs an actual floor and may
@@ -243,7 +264,12 @@ class Confirm:
     """The receiving stream owns provenance, continuity and freshness checks."""
     def __init__(self, initial, anchor, rays):
         relative = initial.trace.get("refinement") == "refine"
-        self.lock = Lock(initial.engine, initial.evidence.eyes, differential=relative,
+        tracker = initial.engine
+        if initial.trace.get("local_certified"):
+            from ..v20.reentry.repeatable import prospective
+            tracker = prospective(initial)
+            initial.trace["paired_probes"] = tracker is not initial.engine
+        self.lock = Lock(tracker, initial.evidence.eyes, differential=relative,
                          stable=initial.evidence.observed[1])
         self.proposal = initial.proposal
         self.source = initial.trace["source"]
@@ -260,7 +286,12 @@ class Confirm:
         if checked:
             self.provenance["temporal_faces"] = len(checked)
         self.eye_keys = ()
-        self.guard = (Guard(anchor, rays, self.proposal, initial.zones)
+        guard_type = Guard
+        if initial.trace.get("local_certified"):
+            from ..v20.reentry.line_light import Guard as guard_type
+            self.provenance["two_walls_confirmed"] = True
+            self.provenance["paired_probes"] = initial.trace["paired_probes"]
+        self.guard = (guard_type(anchor, rays, self.proposal, initial.zones)
                       if initial.zones is not None else None)
         if self.guard is not None:
             initial.trace["scope"] = "packed" if self.guard.packed is not None else "portable"
@@ -324,7 +355,7 @@ def prior_eyes(frames, keys, retained):
 
 def initialize(geom, frames, rays=None, *, trace=None, refinement="seed", uprights=True,
                compact=False, temporal_guard=False, checkpoint=uninterrupted, facet_slot=None,
-               retained=()):
+               retained=(), paired_floor=False):
     t = perf_counter()
     trace = {} if trace is None else trace
     try:
@@ -337,6 +368,12 @@ def initialize(geom, frames, rays=None, *, trace=None, refinement="seed", uprigh
             need(not facet_slot and refinement == "refine" and temporal_guard and
                  cadence.speed(geom) == 42 and rays is not None, "invalid_facet_slot")
         kwargs = dict(facet_slot=facet_slot) if facet_slot is not None else {}
+        if paired_floor:
+            from ..v20.reentry import local
+            need(facet_slot is not None and not compact and geom.wire.epoch == 99
+                 and isinstance(rays, scoped_motion.Rays), "local_measure_only")
+            uprights = False
+            kwargs["local"] = local
         try:
             fitted = cold(raw, measure.camera(geom), rays=rays, trace=trace,
                           uprights=uprights, compact=compact, temporal_guard=temporal_guard,
@@ -345,7 +382,13 @@ def initialize(geom, frames, rays=None, *, trace=None, refinement="seed", uprigh
             if facet_slot:
                 facet_slot[0].eye_keys = tuple(keys)
         checkpoint("nomination")
-        fitted = reviewed(fitted, raw, refinement)
+        initial = fitted
+        fitted = reviewed(initial, raw, refinement)
+        if paired_floor:
+            # No manual request, reference object, retired result or previous
+            # frame can become an anchor. Publish only after new challenges.
+            local.certify(initial, fitted)
+            trace["local_certified"] = True
         checkpoint("reviewed")
         trace["method"] = fitted.proposal.get("method", "unknown")
         result = Confirm(fitted, raw[-1], rays)

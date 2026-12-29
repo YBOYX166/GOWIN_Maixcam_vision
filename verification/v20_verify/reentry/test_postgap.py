@@ -154,6 +154,30 @@ class PostGap(TestCase):
         acq = self.check(self.click, self.prefix, self.empty, partial, partial, last)
         self.assertEqual((acq["receiver_changes"], acq["reacquired"]), (2, 2))
 
+    def test_host_drop_mixed_with_decoded_gap_is_a_veto(self):
+        import threading
+        source = Feed([self.click, self.prefix, self.fresh, self.fresh])
+        source.gen = self.fresh[0]
+        source.slow = 2
+        source.epoch = (self.fresh[1][-1]["generation"], 3)
+        source.lock = threading.Lock()
+        # Reject a snapshot racing two older generations, bind the third
+        # to the current counters, never mutate the decoder's own counts.
+        state = trigger.counted_read(source, .1)
+        self.assertEqual(state[:2], self.fresh[:2])
+        self.assertEqual(state[3]["delivery_late"], 2)
+        self.assertEqual(state[3]["relay_omitted"], 3)
+        self.assertNotIn("relay_omitted", self.fresh[3])
+        for field in ("relay_omitted", "delivery_late"):
+            after = self.fresh[:3] + (dict(self.fresh[3], **{field: 1}),)
+            self.check(self.click, self.prefix, after, error="different_profile")
+        source.epoch = None
+        with self.assertRaisesRegex(ValueError, "different_profile"):
+            trigger.counted_read(source, .1)
+        source.gen = 100
+        with self.assertRaisesRegex(ValueError, "different_profile"):
+            trigger.counted_read(source, .1)
+
     def test_seven_after_loss_never_borrow_one_or_extend_deadline(self):
         seven = snapshot(104, 110, rx=6, gen=8, complete=109, incomplete=1)
         state = self.check(self.click, self.prefix, self.empty, seven,
