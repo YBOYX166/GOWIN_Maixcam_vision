@@ -39,8 +39,10 @@ python -B -X utf8 "$experiment/generate.py" 01
 # 以下命令才会计算新帧。每次只开一个低优先级进程，已完成的场景保留。
 python -B -X utf8 "$experiment/generate.py" 01 --count 28
 # 全部完成后依次使用 ALL 和 SEALED 输出的完整 SHA-256。
-python -B -X utf8 "$experiment/predict_height.py" 01 <ALL摘要>
-python -B -X utf8 "$experiment/score_height.py" 01 <SEALED摘要>
+$all = Read-Host '复制 ALL 后面的 64 位摘要'
+python -B -X utf8 "$experiment/predict_height.py" 01 $all
+$seal = Read-Host '复制 SEALED 后面的 64 位摘要'
+python -B -X utf8 "$experiment/score_height.py" 01 $seal
 ```
 
 仅当可用物理内存超过 2.5 GiB、可用提交量超过 9 GiB 且磁盘可容纳余下文件时分配新任务。遇到 `postpone_low_ram` 先释放运行进程，资源恢复后重用同一实验编号和同一条生成命令。已封存的场景在汇总前统一验签。若是摘要错误或不完整写入，需先定位原因，不能删除失败项再统计。
