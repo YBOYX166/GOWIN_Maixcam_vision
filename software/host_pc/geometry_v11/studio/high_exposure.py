@@ -31,10 +31,19 @@ def estimate(stream, raw, cam, refs):
 def evaluate(self, mode, gen, frames, request, *, comparison=None):
     geom = self.stream.geom
     need(cadence.speed(geom)==42, "wrong_capture_class")
+    # A regular static shot (including a guided visit) may use the same
+    # registered support policy as the one-shot search. Printed-face
+    # matching, empty-room references and the adjacent-face pair still
+    # require global stillness. No live geometry enters this decision.
+    scoped = (mode == "measure" and comparison is None
+              and getattr(getattr(self.stream, "auto", None), "auto_scope", False)
+              and self.supports_target() and geom.wire.epoch == 99
+              and not self.reference.active() and not self.first.active())
     if mode == "target":
-        from ..v19 import acquire
         need(comparison is None and self.supports_target() and not self.reference.active()
              and not self.first.active() and self.series is None, "local_measure_only")
+    if mode == "target" or scoped:
+        from ..v19 import acquire
         raw, _ = acquire.verified(geom, frames)
         motion = None  # Decide the policy from these verified frames below.
     else:
@@ -47,7 +56,7 @@ def evaluate(self, mode, gen, frames, request, *, comparison=None):
                   frames=[cadence.stamp(f, geom) for f in frames], motion=motion, box=None, rx_generation=gen,
                   face=None, outcome="rejected")
     first = ref = None
-    if mode == "target":
+    if mode == "target" or scoped:
         from ..v20.reentry import stationary
         box, detail = stationary.target(raw, cam, self.stream.auto.rays)
         if detail.get("combined") in ("motion_at_object", "global_lighting_change",
@@ -57,6 +66,15 @@ def evaluate(self, mode, gen, frames, request, *, comparison=None):
                       contact=detail.pop("contact", None), motion=detail.get("motion"))
         if box is not None:
             result.update(outcome="solid")
+        elif (scoped and detail.get("support_policy") == "whole_frame"
+              and detail.get("combined") != "repeated_eye"):
+            # A globally still burst may still describe a single face.
+            # Never turn a motion veto into a partial pose or a second solve.
+            try:
+                face, _ = face8(frames, cam)
+                result.update(face=face, outcome="surface")
+            except m.NUMERIC as exc:
+                detail["face"] = str(exc)[:80]
     elif mode == "reference":
         blank = field_solve.Background(raw, cam)
         ref = ground_link.Reference.record(blank, last, gen, geom)

@@ -4,6 +4,7 @@ A Series holds numbers only. Never keep the images here or use the summary as
 a box, as a stream frame or for alert generation.
 """
 from dataclasses import dataclass
+import math
 import secrets
 from udp_contest_v9 import CLOCK
 from . import cadence
@@ -32,6 +33,28 @@ class Visit:
         audit=r["evidence"]
         need(audit["route"]=="review" and audit["used_reference"] is False and
              audit["visibility"]=="checked" and not r["box"].get("fresh"),"only_six_planes")
+        motion = r.get("motion")
+        if motion is not None:
+            need(type(motion) in (int, float) and math.isfinite(motion) and motion >= 0.,
+                 "invalid_motion")
+        policy = audit.get("support_policy")
+        if policy is not None or (motion is not None and motion > 1.):
+            # Only a fresh, measured-floor E99 record may use the local
+            # two-wall proof. Other acquisition modes remain globally still.
+            need(r.get("capture_class") == 42 and r["frame"]["epoch"] == 99
+                 and motion is not None and audit.get("motion") == motion
+                 and audit.get("combined") == "ok" and audit.get("solver") == "v19_refine"
+                 and audit.get("floor_observed") is True and audit.get("source") == "measured_floor"
+                 and isinstance(audit.get("perimeter"), dict) and audit["perimeter"].get("clear") is True,
+                 "missing_stationary_support")
+            if motion > 1.:
+                need(policy == "two_walls" and audit.get("facets") == "ok"
+                     and isinstance(audit.get("exterior"), (tuple, list))
+                     and len(audit["exterior"]) == 2, "local_support_required")
+            else:
+                need(policy == "whole_frame"
+                     and (audit.get("top") == "ok" or audit.get("facets") == "ok"),
+                     "missing_stationary_support")
         frames=r["frames"]
         need(len(frames)==8 and frames[-1]==r["frame"],"wrong_observation")
         for x,y in zip(frames,frames[1:]):
