@@ -124,11 +124,10 @@ def lid(chart,ev,*,probes=None):
 
 def evaluate(chart, q, mask, eyes, columns, row):
     merit, _, original, _ = row
-    box, metrics = anchor.adjust(chart, eyes, q, mask, original)
+    box, metrics = anchor.adjust(chart, eyes, q, mask, original, require_two_walls=True)
     outline = facets.outlines(chart, eyes, box)
     cr = np.asarray(box["corners"])
     extra = facets.continuation(chart, columns, cr)
-    need(min(metrics["tiles"][1:]) >= 3, "unverified_short_side")
     need(max(extra) <= 4, "wall_continues")
     need(outline["boundary"] > .28 and outline["corner"] > .25 and
          outline["short_arc"] > .15 and outline["fold"] > .12, "broken_outline")

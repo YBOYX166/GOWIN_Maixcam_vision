@@ -166,6 +166,16 @@ def serve(port=18615, seconds=0, review=False, history=True, reader="direct", sh
                                                  trial19=trial19, refinement=refinement,
                                                  temporal_guard=bool(registered and refinement == "refine")))
             print(destination.name, flush=True)
+            # Bind the live admission rule before starting the worker. Manual
+            # inspection and compact/turn requests never seed this tracker.
+            paired_floor = bool(trial19 and split_surface and binding["transport"] == "OSR3"
+                                and (mixed or (lead and binding["run"].startswith("osr3_guard42_"))))
+            discovery = None
+            if paired_floor:
+                # Create before joining the receiver. On exit the live worker
+                # drains before its anonymous slot is torn down.
+                from geometry_v11.v20.reentry.cold_slot import Slot
+                discovery = stack.enter_context(Slot(grid))
             kw = dict(transport=binding["transport"]) if trial19 else {}
             opened = isolated_input.live(geom, grid, reader=reader, **kw)
             if prefer_reader:
@@ -175,16 +185,13 @@ def serve(port=18615, seconds=0, review=False, history=True, reader="direct", sh
             if profiler:
                 profiler.begin = time.perf_counter()
             trial = motion_trial.MotionTrial()
-            # Bind the live admission rule before starting the worker. Manual
-            # inspection and compact/turn requests never seed this tracker.
-            paired_floor = bool(trial19 and split_surface and binding["transport"] == "OSR3"
-                                and (mixed or (lead and binding["run"].startswith("osr3_guard42_"))))
             pipe = stream.Stream(receiver, geom, observer=trial.observe,
                                  automatic=True, diagnostics=True, chart=chart,
                                  registration_grid=grid if registered else None,
                                  refinement=refinement, profiler=profiler, split_surface=split_surface)
             if paired_floor:
                 pipe.auto.paired_floor = True
+                pipe.auto.discovery = discovery
             stack.enter_context(pipe)
             desk = trigger(pipe)
             if paired_floor:

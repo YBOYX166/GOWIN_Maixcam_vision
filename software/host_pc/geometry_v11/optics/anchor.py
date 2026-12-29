@@ -55,9 +55,13 @@ class Linearization:
         return v,j
 
 
-def adjust(chart,eyes,q,mask,box):
+def adjust(chart,eyes,q,mask,box,*,require_two_walls=False):
     start = np.asarray(box["corners"])
     op = Linearization(chart,eyes,q,mask,start)
+    # bootstrap.evaluate requires both vertical faces. These counts are
+    # fixed at the original rays and returned unchanged as metrics["tiles"].
+    if require_two_walls:
+        need(min(op.points.counts[1:]) >= 3, "unverified_short_side")
     model = op.local
     lower = -np.r_[6., 6., min(.65, .06*model.center[2]/model.delta),
                    np.repeat(.12*model.width,3), np.minimum(.14*model.sizes/model.scale,12.)]

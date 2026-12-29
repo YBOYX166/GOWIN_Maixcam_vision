@@ -61,6 +61,7 @@ class Automatic:
              self.rate == 42 and refinement == "refine"), "invalid_facet_mode")
         self.open_faces = open_faces
         self.paired_floor = False
+        self.discovery = None
         self.continuity = 0
         # A guard can reject a frame that is still visible in the RX ring.
         # Never let a fresh automatic attempt consume such a frame.
@@ -402,6 +403,9 @@ class Automatic:
                   if self.open_faces else {})
         if self.paired_floor and self.open_faces and not self.compact:
             kwargs["paired_floor"] = True
+            if self.discovery is not None:
+                kwargs["slot"] = self.discovery
+                self.stats["slot_attempts"] += 1
             self.stats["local_attempts"] += 1
         self.stages["accumulate"].append(1000.*stamp_time(ring))
         self.job = self.pool.submit(acquire.initialize, self.geom, ring, self.rays,

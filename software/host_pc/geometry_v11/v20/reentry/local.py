@@ -4,9 +4,9 @@ import numpy as np
 
 from ... import field_solve, measure, panels
 from ...joint import facets
-from . import fold, ground, isolation, line_light, rim_seed
+from . import fast_rim, fold, ground, isolation, line_light, rim_seed
 
-__all__ = ["fold", "ground", "isolation", "line_light", "rim_seed", "inspect_lid"]
+__all__ = ["fast_rim", "fold", "ground", "isolation", "line_light", "rim_seed", "inspect_lid"]
 
 
 def _opposes(corners, cam, evidence, bit):

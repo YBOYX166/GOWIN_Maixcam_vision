@@ -146,7 +146,8 @@ def cold(frames, cam, *, rays=None, trace=None, uprights=False, compact=False,
         checkpoint("lid")
         options = {}
         if local is not None:
-            options["extra"] = local.rim_seed.candidates
+            from functools import partial
+            options["extra"] = partial(local.fast_rim.candidates, checkpoint=checkpoint)
             options["full_face"] = lambda box: local.fold.confirm(box, cam, ev)
             if zones is not None:
                 options["partition"] = lambda hits: local.isolation.stationary_hits(hits, zones, trace)
@@ -355,7 +356,7 @@ def prior_eyes(frames, keys, retained):
 
 def initialize(geom, frames, rays=None, *, trace=None, refinement="seed", uprights=True,
                compact=False, temporal_guard=False, checkpoint=uninterrupted, facet_slot=None,
-               retained=(), paired_floor=False):
+               retained=(), paired_floor=False, slot=None):
     t = perf_counter()
     trace = {} if trace is None else trace
     try:
@@ -374,21 +375,25 @@ def initialize(geom, frames, rays=None, *, trace=None, refinement="seed", uprigh
                  and isinstance(rays, scoped_motion.Rays), "local_measure_only")
             uprights = False
             kwargs["local"] = local
-        try:
-            fitted = cold(raw, measure.camera(geom), rays=rays, trace=trace,
-                          uprights=uprights, compact=compact, temporal_guard=temporal_guard,
-                          checkpoint=checkpoint, **kwargs)
-        finally:
-            if facet_slot:
-                facet_slot[0].eye_keys = tuple(keys)
-        checkpoint("nomination")
-        initial = fitted
-        fitted = reviewed(initial, raw, refinement)
-        if paired_floor:
-            # No manual request, reference object, retired result or previous
-            # frame can become an anchor. Publish only after new challenges.
-            local.certify(initial, fitted)
-            trace["local_certified"] = True
+        if slot is not None:
+            need(paired_floor, "local_measure_only")
+            fitted = slot.fit(raw, measure.camera(geom), rays, trace, checkpoint)
+        else:
+            try:
+                fitted = cold(raw, measure.camera(geom), rays=rays, trace=trace,
+                              uprights=uprights, compact=compact, temporal_guard=temporal_guard,
+                              checkpoint=checkpoint, **kwargs)
+            finally:
+                if facet_slot:
+                    facet_slot[0].eye_keys = tuple(keys)
+            checkpoint("nomination")
+            initial = fitted
+            fitted = reviewed(initial, raw, refinement)
+            if paired_floor:
+                # No manual request, reference object, retired result or previous
+                # frame can become an anchor. Publish only after new challenges.
+                local.certify(initial, fitted)
+                trace["local_certified"] = True
         checkpoint("reviewed")
         trace["method"] = fitted.proposal.get("method", "unknown")
         result = Confirm(fitted, raw[-1], rays)
