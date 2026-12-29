@@ -1632,6 +1632,7 @@
    return '';
  }
  function turnHelp(s,a,reason){
+   if(reason==='adjust')return s.adjust.note;
    const note={edge:'纸箱靠近画面边缘，保持相机不动，将箱子居中。',range:'当前距离超出视差范围，请停止后调整取景。',
      pose:'取景信息不完整，请检查相机和标定。',plan:'缺少可信转向，请停止本组并重新开始。',
      short:'窄面太薄，请多露出窄面。',long:'宽面太薄，请多露出宽面。'};
@@ -1657,8 +1658,52 @@
      (Math.min(a.dims[0]/a.dims[1],p.dims[0]/p.dims[1])>1.08||
       Math.abs(a.angle+p.angle-90)>=15));
  }
+ function lastTurnCorrection(s,trigger,precise,live){
+   // Only before /repeat, while both live poses still agree with the
+   // measurement. Accepted visits, token and original deadline stay intact.
+   const cue=s.target,prior=s.prior.at(-1);
+   if(![1,2].includes(s.prior.length)||!isTurnTarget(cue)||!turnStable(trigger,live)||
+      turnArrival(s,precise)!=='rotate')return null;
+   const goal=cue.angle_deg*(cue.away==='right'?1:-1),step=turned(prior,precise);
+   const [low,high]=cue.stop_deg,tol=cue.tolerance_deg;
+   const off=Math.abs(step)-cue.angle_deg;
+   if(!Number.isFinite(step)||Math.sign(step)!==Math.sign(goal))return null;
+   const turnMiss=Math.abs(off)>tol+1e-7;
+   if(!turnMiss&&precise.angle>=low-1e-7&&precise.angle<=high+1e-7)return null;
+   // Intersect the signed turn and folded bearing intervals for BOTH
+   // estimates. The sign of d(bearing)/d(turn) can reverse across the box.
+   let lo=-Infinity,hi=Infinity;
+   for(const p of [precise,live]){
+     const u=p.up,x=p.axis,r=p.center;
+     const slope=Math.sign(dot3(x,r)*dot3(u,[x[1]*r[2]-x[2]*r[1],
+       x[2]*r[0]-x[0]*r[2],x[0]*r[1]-x[1]*r[0]]));
+     if(!slope)return null;
+     const move=goal-turned(prior,p),mid=((low+high)/2-p.angle)*slope;
+     lo=Math.max(lo,move-tol,mid-(high-low)/2);
+     hi=Math.min(hi,move+tol,mid+(high-low)/2);
+   }
+   if(!(lo<hi&&lo*hi>0))return null;
+   const sign=Math.sign(lo);
+   // Require at least a degree of deliberate motion from both live
+   // samples. Do not count the solver's own disagreement as movement.
+   const min=Math.max(1,1-sign*turned(trigger,live),Math.min(Math.abs(lo),Math.abs(hi)));
+   const max=Math.max(Math.abs(lo),Math.abs(hi));
+   if(!(min<max))return null;
+   const why=turnMiss?'精测转角比目标'+(off>0?'多':'少')+'了 '+Math.abs(off).toFixed(1)+'°':
+     '精测视角 '+precise.angle.toFixed(1)+'°，目标 '+low.toFixed(1)+'°～'+high.toFixed(1)+'°';
+   const next=s.prior.length===1?'第二次':'第三次';
+   const note=(s.prior.length===1?'第一次已保留。':'前两次已保留。')+next+why+
+     '。固定箱底中心，从刚才的位置把画面'+(sign>0?'右':'左')+'端往远处转约 '+
+     ((min+max)/2).toFixed(1)+'°，松手后只重测'+next+'。';
+   return {from:live,sign,min,max,note};
+ }
  function turnStep(s,a,now){
-   const help=turnArrival(s,a);
+   let help=turnArrival(s,a);
+   if(!help&&s.adjust){
+     const {from,sign,min,max}=s.adjust,delta=sign*turned(from,a),gap=(a.id-from.id)>>>0;
+     if(!gap||gap>=0x80000000||a.crc===from.crc||!(delta>=min-1e-7&&delta<=max+1e-7))
+       help='adjust';
+   }
    if(help){
      s.anchor=null;s.last=null;s.count=0;
      return help;
@@ -1770,15 +1815,29 @@
         cameraKey(m)!==s.profile||!p)throw Error('未获得本次静置主解。确认没有加载空场，露出两面重试。');
      // /repeat can finish after the last live cuboid changed or vanished.
      // Read the view afresh on both sides of the asynchronous write.
-     const sameView=()=>{
-       const c=shown.spatialKind==='cuboid'?turnSample(shown.m,shown.box):null;
-       return !s.conflict&&!turnArrival(s,c)&&turnStable(a,c)&&turnStable(p,c);
-     };
-     if(turnArrival(s,p)||!turnStable(a,p)||!sameView())
+     const liveSample=()=>shown.spatialKind==='cuboid'?turnSample(shown.m,shown.box):null;
+     const sameView=c=>!s.conflict&&!turnArrival(s,c)&&turnStable(a,c)&&turnStable(p,c);
+     const live=liveSample();
+     if(!turnStable(a,p)||!sameView(live))
        throw Error('静置期间取景已改变，当前角度未记录。请等测量完成后再转动');
+     if(s.adjust){
+       const gap=(p.id-s.adjust.frame)>>>0;
+       if(!gap||gap>=0x80000000||s.adjust.request===id||p.crc===s.adjust.crc)
+         throw Error('未收到新的静置测量，请重新开始。');
+     }
+     if(turnArrival(s,p)){
+       const adjust=index>0&&repeatState?.total===index&&repeatState.next===token&&
+         lastTurnCorrection(s,a,p,live);
+       if(!adjust)throw Error('精测取景偏离目标，当前角度未记录。请重新开始。');
+       s.adjust={...adjust,request:id,frame:p.id,crc:p.crc};
+       s.reading=s.conflict=s.anchor=s.last=null;s.count=0;
+       s.message='adjust';s.cueAt=when();s.cueText=adjust.note;
+       write(adjust.note);
+       return;
+     }
      const headers={'X-Series':token,'X-Observation':id,'X-Upright':'confirmed'};
      const receipt=(await request('/repeat',{method:'POST',headers})).m;
-     if(!valid()||!sameView())throw Error('取景已改变，本组结果已丢弃。请等记录完成后再转动。');
+     if(!valid()||!sameView(liveSample()))throw Error('取景已改变，本组结果已丢弃。请等记录完成后再转动。');
      if(receipt.phase!=='recorded'){
        if(index===0&&receipt.phase==='rejected'&&['aim_no_route','aim_two_walls','aim_support'].includes(receipt.reason)&&
           await preposition(s,a)){
@@ -1802,7 +1861,7 @@
      const roofViews=[...(s.roofViews||[]),surfaceIssue(receipt,p,index)];
      s.roofViews=roofViews;
      repeatState={...receipt,saved:id,roofViews,compareRequested:s.compare};
-     s.setup=s.waitingView=null;
+     s.setup=s.waitingView=s.adjust=null;
      s.prior.push(p);s.anchor=s.last=null;s.message='rotate';s.target=receipt.next_view;
      s.cueAt=when();s.cueText=null;
      if(receipt.summary){
