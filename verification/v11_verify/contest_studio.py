@@ -180,6 +180,8 @@ def serve(port=18615, seconds=0, review=False, history=True, reader="direct", sh
                                                      registration_grid=grid if registered else None,
                                                      refinement=refinement, profiler=profiler, split_surface=split_surface))
             desk = trigger(pipe)
+            if trial19 and mixed and binding["transport"] == "OSR3" and split_surface:
+                desk.recover_loss = True
             stack.callback(desk.close)
         srv = stack.enter_context(server.Server(pipe, desk, ledger, port, trial=trial))
         # Begin once in the explicit offline process. Never compete with

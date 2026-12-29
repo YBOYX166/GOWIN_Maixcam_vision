@@ -20,7 +20,38 @@ def same_clock(anchor, tail):
     need(clock_matches(anchor,tail),"discontinuity")
 
 
+def loss_only(before, after, prior, tail, first, n):
+    """Validate a MIX42 accounting boundary, never bridge two exposures.
+
+    'missing' counts absent IDs, 'incomplete' counts discarded partial
+    exposures. A run of missing IDs advances the decoder once, as does a
+    long hardware interval over 90 ms. Rebind, stale, CRC and certificate
+    failures must never be classified as ordinary packet loss.
+    """
+    fields = ("complete", "incomplete", "missing", "capture_gap")
+    diff = {k: after.get(k, 0) - before.get(k, 0) for k in before.keys() | after.keys()}
+    need(all(v >= 0 and (not v or k in fields) for k, v in diff.items()), "different_profile")
+    done, partial, missed, pauses = (diff.get(k, 0) for k in fields)
+    need(done >= n and partial + missed > 0 and 3 * pauses <= partial + missed
+         and pauses <= done, "different_profile")
+    if prior is None:
+        # Clicked during a reset. Nothing from the previous burst can be
+        # reused. Counter evidence still has to exclude a fault or rebind.
+        return
+    delta = (tail["id"] - prior["id"]) & 0xffffffff
+    ahead = (first["id"] - prior["id"]) & 0xffffffff
+    jumps = tail["generation"] - prior["generation"] - partial - pauses
+    need(0 <= prior["generation"] < first["generation"] == tail["generation"]
+         and 2 <= ahead <= delta < 1 << 31 and delta == done + partial + missed
+         and int(missed > 0) <= jumps <= missed, "different_profile")
+    need(first["arrival"] > prior["arrival"] and first["crc"] != prior["crc"]
+         and clock_matches(prior, first) and clock_matches(prior, tail), "discontinuity")
+
+
 class Trigger(base.Inspection):
+    # Enabled only by the selected MIX42 + OSR3 live launcher.
+    recover_loss = False
+
     def __init__(self, stream, *, timeout=7.5):
         super().__init__(stream)
         need(0.<timeout<=8.,"invalid_timeout")
@@ -53,7 +84,12 @@ class Trigger(base.Inspection):
                      secrets.compare_digest(token,first["token"]),"expired_front")
             self.available()
             click=time.perf_counter()
-            gen,ring,_,_=self.stream.rx.read(click)
+            rx = self.stream.rx
+            gen,ring,_,counts=rx.read(click)
+            renew = (self.recover_loss and mode == "measure" and self.series is None
+                     and not self.reference.active() and not self.first.active()
+                     and getattr(self.stream, "_registered", False)
+                     and cadence.speed(self.stream.geom) == 42)
             anchor=stamp(ring[-1],self.stream.geom) if ring else None
             if mode=="first":
                 self.first=base.Timed(None,0.)
@@ -65,12 +101,17 @@ class Trigger(base.Inspection):
             request=secrets.token_hex(12)
             self.state=dict(phase="running",mode=mode,request=request,step="acquire",
                             contiguous=0,peak=0,wait_ms=0,motion_restarts=0)
-            self.job=threading.Thread(target=self.collect,args=(mode,request,click,gen,anchor),
+            origin = (rx, self.stream.geom, counts) if renew else None
+            self.job=threading.Thread(target=self.collect,args=(mode,request,click,gen,anchor,origin),
                                       name="fresh-burst",daemon=True)
             self.job.start()
             return self.status()
 
-    def collect(self,mode,request,click,gen,anchor):
+    def collect(self,mode,request,click,gen,anchor,origin=None):
+        boundary = gen
+        previous = origin[2] if origin else None
+        reacquired = 0
+        absolute = anchor
         deadline=click+self.timeout
         floor=click
         peak=restarts=gaps=0
@@ -80,10 +121,15 @@ class Trigger(base.Inspection):
                 self.available()
                 now=time.perf_counter()
                 need(now<deadline,"moved_surface" if restarts and peak==8 else "capture_timeout")
-                current,ring,_,_=self.stream.rx.read(now)
+                current,ring,_,counts=self.stream.rx.read(now)
+                if origin:
+                    need(self.stream.rx is origin[0] and self.stream.geom is origin[1]
+                         and current >= gen, "different_profile")
                 # A producer can commit while we are descheduled at the lock.
                 now=time.perf_counter()
                 self.available()
+                if origin:
+                    need(now < deadline, "moved_surface" if restarts and peak == 8 else "capture_timeout")
                 if current!=gen:
                     gaps+=1
                     gen=current
@@ -91,8 +137,24 @@ class Trigger(base.Inspection):
                 burst=tuple(f for f in ring if f["seconds"]>floor)
                 if burst:
                     tail=stamp(burst[-1],self.stream.geom)
-                    if prior is not None:
+                    if origin and current != boundary:
+                        first = stamp(burst[0], self.stream.geom)
+                        need((prior is None or all(first[k] == prior[k] for k in ("epoch", "cal")))
+                             and all(first[k] == tail[k] for k in ("epoch", "cal"))
+                             and all(f["generation"] == first["generation"] for f in burst),
+                             "different_profile")
+                        loss_only(previous, counts, prior, tail, first, len(burst))
+                        anchor = first
+                        reacquired += 1
+                    elif prior is not None:
                         same_clock(prior,tail)
+                    if origin:
+                        if absolute is None:
+                            absolute = tail
+                        need(clock_matches(absolute, tail), "discontinuity")
+                        # A reset notification can precede the next receipt.
+                        # Advance the baseline only when a real frame arrives.
+                        previous, boundary = counts, current
                     prior=tail
                     if anchor is not None:
                         same_clock(anchor,tail)
@@ -104,6 +166,8 @@ class Trigger(base.Inspection):
                 with self.guard:
                     self.state.update(contiguous=n,peak=peak,wait_ms=elapsed,
                                       motion_restarts=restarts,receiver_changes=gaps)
+                    if origin:
+                        self.state["reacquired"] = reacquired
                 if n!=8 or now-burst[-1]["seconds"]>=.16:
                     self.abort.wait(.009)
                     continue
@@ -131,6 +195,8 @@ class Trigger(base.Inspection):
             result.update(elapsed_ms=(finish-click)*1000.,solve_ms=(finish-begin)*1000.,
                           acquisition=dict(wait_ms=elapsed,receiver_changes=gaps,
                                            motion_restarts=restarts,post_trigger=True))
+            if origin:
+                result["acquisition"]["reacquired"] = reacquired
             base.d.encode(result)
             with self.guard:
                 if self.closed or self.abort.is_set():
