@@ -14,6 +14,7 @@
 <script src="/gauge.js" defer></script>
 <script src="/ruler.js" defer></script>
 <script src="/q6-heat.js" defer></script>
+<script src="/target-search.js" defer></script>
 <script src="/studio.js" defer></script>
 </head>
 <body>
@@ -147,6 +148,8 @@
   </section>
   <section class="action card liveOnly">
     <button id="measure" class="go"><svg><use href="#scan"/></svg><span>静置测量 · 8 帧</span></button>
+    <button id="targetOnce" hidden title="用新采集的 8 帧检查静止箱体。请露出两个相邻立面和箱底周围的地面。">单组找箱</button>
+    <button id="targetAuto" hidden title="保持箱子和相机不动。每组采集全新 8 帧，最多 8 组或 25 秒。再次点击可停止。">自动找箱</button>
     <button id="pose">分两次测</button>
     <button id="background">空场参照</button>
     <button id="repeatView" title="同箱换角度，各做一次静置测量。仅保留三次测量值。">三次复测</button>
@@ -159,6 +162,11 @@
     </div>
     <button id="checkContact" hidden>对照解</button>
     <button id="return" hidden>返回实时</button>
+    <details id="targetLog" hidden>
+      <summary aria-live="polite"></summary>
+      <ol></ol>
+      <small>箱心相距不超过 20 mm，且每边差值不超过 5 mm 或两次中较短读数的 3%，才记为两次一致。只显示末组原读数。</small>
+    </details>
     <div class="notice" id="notice" role="status">保持箱体静止，尽量露出两个相邻面</div>
   </section>
   <section class="action card reviewOnly">

@@ -21,6 +21,7 @@ ASSETS = {"": ("index.html", "text/html"), "studio.css": ("studio.css", "text/cs
           "ruler.js": ("ruler.js", "text/javascript"), "ruler.css": ("ruler.css", "text/css"),
           "packing.js": ("packing.js", "text/javascript"),
           "location-proof.js": ("location-proof.js", "text/javascript"),
+          "target-search.js": ("target-search.js", "text/javascript"),
           "studio.js": ("studio.js", "text/javascript"), "space.js": ("space.js", "text/javascript")}
 
 
@@ -84,7 +85,9 @@ class Web(Base):
         params = parse_qs(path.query)
         stream, desk, history = self.server.stream, self.server.desk, self.server.history
         if path.path == "/about":
+            supports = getattr(desk, "supports_target", None)
             return self.send(dict(name="OmniStereo-Studio", version=1, physical=stream is not None,
+                                  target_available=stream is not None and callable(supports) and supports() is True,
                                   catalog=history is not None, motion=self.server.trial is not None))
         if path.path == "/bench-clock" and stream and getattr(stream, "profiler", None) is not None:
             return self.send(dict(qpc=time.perf_counter(), session=stream.profiler.begin))

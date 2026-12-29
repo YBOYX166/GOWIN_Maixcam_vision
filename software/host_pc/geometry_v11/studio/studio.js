@@ -1241,6 +1241,7 @@
      }else if(packet&&!packet.m.live){
        // An explicit reset cuts the measurement immediately. A normal
        // HTTP 204 long-poll timeout has no packet and retains the age gate.
+       if(packet.m.fault)targetSearch?.stop('相机连接中断，已停止找箱');
        offline(true);
        interval=12;
      }else if(packet?.m.live)transport.discarded++;
@@ -1262,6 +1263,7 @@
    }
  },80);
  document.addEventListener('visibilitychange',()=>{
+   if(document.hidden)targetSearch?.stop('页面已转入后台，停止找箱');
    if(!archive&&!frozen&&!snapshot){
      newContext();
      if(!document.hidden)offline();
@@ -1464,6 +1466,8 @@
  function lock(t){
    busy=t;
    for(const id of ['measure','pose','background','archive','repeatView','checkContact','return'])$(id).disabled=t;
+   if(targetSearch?.running||!t)$('archive').disabled=!client?.catalog;
+   targetSearch?.refresh();
  }
  function confirmPose(){
    if(front){
@@ -2181,37 +2185,69 @@
    set('pose',front?'测相邻面':'分两次测');
    write(messages[m.outcome]||'本组已完成');show(packet);
  }
+ // One request owns both the report and its pixels. A retired search may
+ // finish on the server, but must never poll again or replace a later view.
+ async function take(mode,valid=()=>true){
+   if(!valid())return;
+   const opts={method:'POST',headers:mode==='adjacent'&&front?{'X-Front':front}:{}};
+   let t=(await request('/do/'+mode,opts)).m;
+   if(!valid())return;
+   const id=t.request;
+   if(mode==='clear'||t.phase==='rejected')return t;
+   if(!id)throw Error('没有独立的观测编号');
+   const started=when();
+   while(t.phase==='running'){
+     if(t.step==='acquire'){
+       const status=t.motion_restarts?'刚才有移动，请松手静置':t.receiver_changes?'收到断帧，已重新计数':'请保持静止';
+       write(status+' · 新帧 '+t.contiguous+' / 8 · '+(t.wait_ms/1000).toFixed(1)+' 秒');
+     }else if(t.step==='verify')write('连续 8 帧已收齐 · 正在核验静止和几何');
+     await wait(130);
+     if(!valid())return;
+     t=(await request('/state')).m;
+     if(!valid())return;
+     if(t.request!==id||when()-started>25000)throw Error('任务已变更或超时');
+   }
+   if(t.phase==='rejected')return t;
+   if(t.phase!=='ready'||!t.has_report)throw Error('未得到独立报告');
+   const packet=await request('/observation?id='+encodeURIComponent(id));
+   if(!valid())return;
+   const m=packet?.m;
+   if(m?.request!==id||m.mode!==mode||m.live!==false||m.origin!=='inspection'||!packet.raw)
+     throw Error('报告已过期，请重新静置');
+   return {packet,request:id};
+ }
+ const targetSearch=window.TargetSearch?.create({
+   once:$('targetOnce'),auto:$('targetAuto'),log:$('targetLog'),take,lock,show:inspectDisplay,why,write,
+   available:()=>!cloud&&client?.physical===true&&client.target_available===true,
+   allowed:()=>currentLive()&&!trial&&!turning&&!repeatState&&!front,
+   busy:()=>busy,fresh:()=>Boolean(canRotate())
+ });
+ // Brief receiver resets clear the live overlay as before. Only a real
+ // switch of activity revokes the search immediately, even during a fetch.
+ for(const id of ['hold','assisted','startMotion','archive','measure','pose','background','repeatView']){
+   $(id).addEventListener('click',()=>{
+     targetSearch?.stop('已切换操作，停止找箱');
+     $('targetLog').hidden=true;
+     $('targetLog').querySelector('summary').textContent='';
+   },true);
+ }
+ window.addEventListener('pagehide',()=>targetSearch?.stop());
  async function submit(mode){
    if(busy||archive)return;
    if(turning||mode!=='measure')dropRepeat();
    if(snapshot||frozen)back();
    lock(true);write('正在核验 8 对完整观测，实时流继续更新…');
    try{
-     const opts={method:'POST',headers:mode==='adjacent'&&front?{'X-Front':front}:{}};
-     let t=(await request('/do/'+mode,opts)).m;
-     const id=t.request;
-     if(mode==='clear'){
-       front=null;set('pose','分两次测');write('已清除本机参照与转面记录');return;
-     }
-     const started=when();
-     while(t.phase==='running'){
-       if(t.step==='acquire'){
-         const status=t.motion_restarts?'刚才有移动，请松手静置':t.receiver_changes?'收到断帧，已重新计数':'请保持静止';
-         write(status+' · 新帧 '+t.contiguous+' / 8 · '+(t.wait_ms/1000).toFixed(1)+' 秒');
-       }else if(t.step==='verify')write('连续 8 帧已收齐 · 正在核验静止和几何');
-       await wait(130);t=(await request('/state')).m;
-       if(t.request!==id||when()-started>25000)throw Error('任务已变更或超时');
-     }
+     const t=await take(mode);
      if(t.phase==='rejected'){
        write(why(t.reason)+(t.reason==='capture_timeout'?' · 最多连续收到 '+t.peak+' 帧':''));
        if(t.reason==='expired_front'){front=null;set('pose','分两次测')}
        return;
      }
-     if(!t.has_report||!id)throw Error('未得到独立报告');
-     const report=await request('/observation?id='+id);
-     if(report?.m.request!==id||report.m.live||report.m.origin!=='inspection'||!report.raw)
-       throw Error('报告已过期，请重新静置');
-     inspectDisplay(report);
+     if(mode==='clear'){
+       front=null;set('pose','分两次测');write('已清除本机参照与转面记录');return;
+     }
+     inspectDisplay(t.packet);
      if(mode==='reference'){back();write('已记录空场。请放回箱子，保持相机不动。')}
    }catch(e){write('无法完成本组 · '+e.message)}
    finally{lock(false)}
@@ -2488,6 +2524,7 @@
    try{
      client=(await request('/about')).m;
      if(client.name!=='OmniStereo-Studio')throw Error('绑定错误');
+     targetSearch?.refresh();
      $('startMotion').hidden=!client.physical||!client.motion||cloud;
      if(stationXYZ&&!client.physical){
        clear('增强工作站需要实板输入，当前没有实板服务');status('等待硬件','err');return;
