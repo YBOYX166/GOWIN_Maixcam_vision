@@ -4,7 +4,7 @@
 
 单次短突发丢包可能让一帧 LIVE 缺块，进而中断三停流程。此方案给每次曝光的 1800 个 `OSH4` 原包追加 30 个 `OLX1` 异或校验包。接收器只用本次曝光的数据恢复原字节，继续执行原来的整帧校验和连续性检查。无法恢复时，按原规则拒收、撤销或重新取景。禁止借用上一帧、插值填点或改写到达时间。
 
-目前范围是[主机可选解码器](../software/host_pc/geometry_v11/v20/live_repair/__init__.py)和[软件验证入口](../verification/v20_verify/live_repair/)。原有板端发送、正式工作站接线、设备许可与三停几何验收均独立于本试验。回环只验证传输、恢复、历史配对与释放，不能据此批准测量或交付。
+已有[可选发送端 RTL](../hardware/pds_board_vga64/contest_v20/live_repair/README.md)、[主机可选解码器](../software/host_pc/geometry_v11/v20/live_repair/__init__.py)和[验证入口](../verification/v20_verify/live_repair/)。当前的正式板端工程与工作站仍沿用原协议。仿真、软件回放及本机回环均不改变设备许可和测量条件。
 
 ## 包格式与主机接口
 
@@ -125,6 +125,47 @@ python -B -X utf8 "$repair/loopback_udp.py" --run --full
 [发送器](../verification/v20_verify/live_repair/loopback_source.py)使用双缓冲，待核对帧队列上限 3，接收环按正式接收端的 `qr.CAP` 取 16,384 条，收发循环限时 6 s。逐帧核对结束距 `complete_s` 必须小于 120 ms。每帧按上一次实际起点加一个周期排期，迟到不追赶。省略的包仍占排期，[本机节拍器](../verification/v20_verify/live_repair/loopback_pacer.cpp)在每批首包到期时向 Winsock 一次提交至多 40 包。IOCP 时戳和批处理时间只能反映本机软件路径。
 
 记录 `source.rates`、`source.schedule_drift_ms`、`receiver.receive_rates`、`receiver.audited_rates` 和 `receiver.ms_p50_p95_max`，分开报告发送漂移、收齐、排队、解码、逐字节核对以及历史封口至 Join、释放耗时。`receive_to_decode` 已含排队，`receive_to_audit` 还含核对，不能将这些累计值相加。另行使用 `packet_walk.py`、`one_ahead.py` 或 `native_source.py` 做三停回放时，其历史仍为模拟服务。C++ 造包降低的软件发送端开销应单独列出。
+
+## 从核心出图到网口发送
+
+[RTL 发送队列与仲裁](../hardware/pds_board_vga64/contest_v20/live_repair/README.md)目前在独立目录。默认关闭协商。启动时等待链路与读队列就绪，发送中断链、撤销、改变已约定模式均锁存故障。入口关断需要跨时钟同步，故障帧和当轮历史一起作废。
+
+三种检查各自解决不同问题。
+
+1. 累加器逐字处理 460,800 个 40 位字，首尾原包和全部 30 个补包走同一套 MAC。中间 1,798 个原包直接注入累加器。用独立实现核对以太网、IP、UDP、应用头、载荷、应用 CRC 与 FCS。
+2. 仲裁器接两路实际 MAC，9 个原包和 1 个历史包的 14,020 B 均与参照一致。另用软件依次提供 2,032 个完整 GMII 包，首帧含 1,800 个原包、30 个补包、192 个历史包。两帧首包间隔在给定授权响应下折合 22.939216 ms。这个数未包含等像素或等帧尾提交的时间。
+3. [全帧队列检查](../verification/v20_verify/live_repair/rtl/check_transport.py)使用旧版 54 MHz 合成核心仿真留下的行时刻、像素和帧尾提交时刻，重接两路实际发送队列。第 23,826 拍开始送像素，最后连续出现 17,927 个像素。第 1,294,273 拍提交，第 1,319,826 拍是下一帧首像素的期限。这个输入周期是 24 ms，与前面按传感器 41.622575 Hz 算的周期分开。控制与曝光字段由测试端指定，历史只取 192 个合法测试包，不涉及从 DDR 读完整历史。原始数据段逐段与无补包版本的 `core.udp` 比较。
+
+**本次整帧结果**　这是一个关闭物理计量的合成帧。921,600 个像素全部按期接纳，发送 1,800 个原包、30 个补包和 192 个历史包。2,022 个包共 2,834,844 B，包括前导、FCS 和全部应用字段，全部与独立参照一致。输入队列无停顿，丢弃为零。双时钟联合测试还检查了延迟建链、空闲撤销、首个原包期间改变协商值及断链，均未接受故障后的新数据。
+
+| 核对项 | 结果与解释 |
+|---|---|
+| 已公布但未回收的 LIVE 槽 | 最高 7 个，另计 1 个正在写的槽。默认深度 16 |
+| 线上相邻包之间空闲 | 最短 14 拍，最长 67,241 拍。等待帧尾时仍可能空闲 |
+| 首个前导字节至最后一个 FCS 字节 | 2,983,611 个 125 MHz 周期，折合 23.868888 ms |
+| 提交后最后一个补包完成 | 第 1,313,265 个 54 MHz 周期。比下一帧起始时刻晚，早于下一帧**首个有效输出像素**。留出 6,560 个完整空拍，约 121.48 µs |
+| 使用资源 | 此次 Icarus 子进程峰值 11.9 MiB，脚本 23.1 MiB。不是 FPGA 资源占用 |
+
+这组余量不能当作 40 FPS 已验收。原测试的下一次曝光起点是第 1,296,000 拍，其首个有效像素更晚。下一次准入若错误地要求在曝光起点前清空补包，会白丢整帧。调度必须按有效像素和槽位处理，禁止跨曝光借用证书。还需验证真实行消隐变化、背靠背帧、DDR 争用、控制回复和断链后整组复位。
+
+**主机能否还原该帧**　[电脑端核对](../verification/v20_verify/live_repair/rtl/check_host.py)先重查整个 GMII 文件，再取出原包与补包序列，独立走 Python 逐包和 Win64 原生批处理两个路径。测试包序从 0 开始，以下区间都含两端。每个条件输入同一个合成帧，不能计作多次独立拍摄。
+
+- 两个接收器均交付原样、丢 0～29、丢 897～926、丢 1770～1799、丢 1799～1828 五种情况，最后一种同时丢了原终包与 29 个补包。每次都只交付一次。逐点核对 921,600 个 Q6 值、三位置信信息、可信掩码及从 4 位灰度恢复的预览像素。
+- 同时丢第 126 与 156 段，或连续丢第 30～60 段，两种接收器均不交付。主机核对峰值 57.6 MiB。未测物理网口或桌面绘制延迟。
+- 完整 GMII 的 SHA-256 为 `9e164f2ae162d1d8bb18d126f697b4912c4d5410f20198cab94308dd8e3d63fd`。
+
+复现依赖 [check_stream.py](../verification/v20_verify/stream/check_stream.py) 的 `--core` 模式留下的同版仿真结果。先核对四个输入的 SHA-256。缺文件时请使用同源的合成输出目录，禁止用相机实拍替换。发送端检查只用标准库和 Icarus。全帧时 `--retain` 保留一份按摘要命名的合成 GMII 文件，供主机解码，不写入 Git。
+
+```powershell
+$rtl = 'verification/v20_verify/live_repair/rtl'
+python -B -X utf8 "$rtl/check.py"
+python -B -X utf8 "$rtl/check_mux.py"
+python -B -X utf8 "$rtl/check_transport.py"
+python -B -X utf8 "$rtl/check_transport.py" --full --retain
+if ($LASTEXITCODE) { throw 'transport' }
+$gmii = '.sim_out/v20/live_repair/wire_9e164f2ae162d1d8bb18d126f697b4912c4d5410f20198cab94308dd8e3d63fd.gmii'
+python -B -X utf8 "$rtl/check_host.py" $gmii
+```
 
 ## 硬件移植要求
 
