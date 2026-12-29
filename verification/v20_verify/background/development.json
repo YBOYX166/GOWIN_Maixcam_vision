@@ -1,0 +1,39 @@
+{
+  "scope": "e97_development_only",
+  "exposure_roster": "32edc8ec8cd0386f795af6096f7471ecf3adb0039b61836c448b430a5dae808f",
+  "source_sha256": {
+    "inventory.py": "941db2a0ec7dd045b78adac3556c952d2a84c581e8fd972f0ecf692b1d94abd5",
+    "landmarks.py": "7ba64116ce997e70daf26ed38bf8d09c2c5dac675bc393be20d51bf56107dab2",
+    "observability.py": "1819f73eac977a0cd49888aa9a897e3110f9cd74bbf54d5af2ce038b462122fb",
+    "survey.py": "5f2cb7411c1f00d2cbda2f0b71d7552ca566915ac9f5a2f7c8bc96687e722e8d",
+    "test_background.py": "8e3be6b30091bf3b8f53dd538ddda94e8d7e5871e235fe73c38750b889727da8"
+  },
+  "diagnostic": [
+    "stereo pairs early/late p0,25,50,75,100 [[22.0, 20.0], [36.5, 34.0], [58.0, 53.0], [79.5, 79.5], [103.0, 114.0]]",
+    "four-eye cycles early/late / 80px cells max [47.0, 53.0, 16.0]",
+    "6 eligible 180 motion>2px 161 spread+motion 89",
+    "12 eligible 81 motion>2px 67 spread+motion 60",
+    "18 eligible 44 motion>2px 32 spread+motion 31",
+    "24 eligible 18 motion>2px 9 spread+motion 9",
+    "32 eligible 5 motion>2px 1 spread+motion 1",
+    "peak MiB 197.88"
+  ],
+  "summary": {
+    "outcomes": {
+      "too_few_cycles": 125,
+      "too_few_disjoint": 204,
+      "low_parallax_or_plane": 17,
+      "narrow_footprint": 2,
+      "insufficient_motion_witnesses": 3
+    },
+    "finite_sensitivity": 17,
+    "best_sigma_px": 2.03802540284644,
+    "peak_mib": 197.88,
+    "groups": 27,
+    "pairs": 216,
+    "blind": false,
+    "authority": false,
+    "development": true
+  },
+  "applied": false
+}
