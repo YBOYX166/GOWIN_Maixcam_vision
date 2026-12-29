@@ -4,6 +4,12 @@
 
 ## 2026-12-30 · 实板与自动建模
 
+### 第 385 次 · 两眼输入同拍寄存，随坏行带回第一条异常记录
+
+- **与前一版的关系**　[三种可选接法](hardware/pds_board_vga64/contest_v20/dvp_guard/README.md)分别保留原版、只增加诊断、再加两级寄存，复用现有行缓存和配对。C2 串口帧独享低优先级队列，能区分左右眼短行、超宽、FIFO 和核心异常。原固件和下载选择不动。
+- **实际边界**　[回归记录](verification/v20_verify/dvp_guard/README.md)包含 120 次缩小光栅的双眼提交与撤销、一次 VGA 完整光栅逐点对照、八类撤销信号和串口解码。顶层只做局部展开。未运行 PDS，板上还没有这项遥测。
+- **如何复查**　装好 Icarus 且本机有对应源码快照时运行 `python -B verification/v20_verify/dvp_guard/check.py --integration --vga`。后续单独核对引脚寄存器落位、时钟约束和实板计数。
+
 ### 第 384 次 · 把板内撤销和电脑侧漏包分开统计
 
 - **新增入口**　[对照程序](verification/v20_verify/board_loss/README.md)按编号配对 OSR3 包头、串口前后两个状态与双完成标记。重复、回绕、终包缺失和无法归因分别统计。退出时清空接收缓冲，不写图像。

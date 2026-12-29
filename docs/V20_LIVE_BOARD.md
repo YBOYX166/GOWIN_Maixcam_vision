@@ -38,3 +38,5 @@ python -s -B -X utf8 verification/v20_verify/turn_compare/test_station.py
 ## 单独确认缺帧位置
 
 [板内与网口对照工具](../verification/v20_verify/board_loss/README.md)只读包头。12 月 30 日新取 15 秒，首尾之外的 629 个编号中 569 个齐包且 C1、D1 到齐，60 个纯前缀同时缺两种见证且下一帧 lost 增一。60 个前缀中下一包起始列从 320 到 576，按 32 像素间隔共九种，若存在固定截断列，交集仍是 576～607。这里是流水末端的输出位置，传感器上可能是下一行的描述符。采集工具不测载荷 CRC 正确率，串口的 A539 本身也不带校验。
+
+[DVP 诊断电路](../hardware/pds_board_vga64/contest_v20/dvp_guard/README.md)已能通过仿真记录首个异常描述符和同拍撤销条件。[复现步骤](../verification/v20_verify/dvp_guard/README.md)区分逻辑验证与实际下载。当前 MIX42 不含 C2 帧，尚无实板首错结果。
