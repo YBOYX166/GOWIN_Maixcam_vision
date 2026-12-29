@@ -294,3 +294,19 @@ python -B -X utf8 "$k/partial_bench.py" partial02
 $sha = Read-Host "上一步预测 SHA-256"
 python -s -B -X utf8 "$k/partial_bench.py" partial02 --grade $sha
 ```
+
+### 能否只用走廊地面和直线复核距离
+
+保持原标定。27 组、216 对开发实拍中，有 23 组能在前后两个半窗分别拟合地面，**同时能在两眼和两段时间解出水平、竖直方向的为 0 组**。地面拟合稳定，仍可能缺少测距零点的独立证据。
+
+[独立诊断](../software/host_pc/geometry_v11/v20/ground_horizon/__init__.py)将每组八帧拆成两段四帧。在已有目标投影时排除投影及外扩区域。用有效原生视差拟合归一化像平面上的 `d − Δcx = Ax + By + C`。在灰度图另找两族背景平行线。若竖直方向 `g = (gx,1,gz)` 垂直地面，其推得的零偏为 `C − Bgz`。若另一族水平消失点为 `v = (x,y,1)`，则应独立得到 `Ax + By + C`。还要核对方向正交、侧倾、地面拆分的一致性。未用箱子尺寸和镜头高度反推。
+
+- 54 个半窗里 49 个通过地面筛选。108 个眼别与半窗组合中，竖直方向有 11 个可拟合，其中 9 个同时有地面。按线段端点 0.25 px 的工程扰动假设，9 个观测灵敏度最小值 0.478 px、中位 0.688 px，均超出 0.10 px 的设计界限。
+- 水平方向有 104 个缺线，另 4 个缺共同消失点。缺失不能靠平均八帧补出。没有向标定或距离写入任何修正。
+- 7 项解析测试通过。单组诊断中位 192.85 ms、P95 224.27 ms，进程峰值 146.86 MiB。仅执行离线诊断。源码组合摘要 `54ea5c035a0bdf78d61feffad1cbaf1cf708249e3f6fef0d8b2d3dc8679fa2da`。
+
+```powershell
+$h = "verification/v20_verify/ground_horizon"
+python -B -X utf8 "$h/test_ground.py" -v
+python -B -X utf8 "$h/survey_ground.py"
+```
