@@ -62,6 +62,7 @@ class Automatic:
         self.open_faces = open_faces
         self.paired_floor = False
         self.discovery = None
+        self.auto_scope = False
         self.continuity = 0
         # A guard can reject a frame that is still visible in the RX ring.
         # Never let a fresh automatic attempt consume such a frame.
@@ -267,12 +268,15 @@ class Automatic:
             return
         self.warmup.append(ms)
         self.stages["submit_to_worker_collection"].append((now-pending.submitted)*1000.)
+        if "slot_copy_ms" in pending.trace:
+            self.stats["slot_attempts"] += 1
         for name, value in pending.trace.items():
             if name.endswith("_ms"):
                 self.stages[name[:-3]].append(value)
             elif name in ("source", "review", "method", "scope", "walls_error", "floor_error",
                           "compact_error", "facets_error", "motion_backend",
-                          "evidence_backend", "witness_backend", "probe_layout", "paired_probes"):
+                          "evidence_backend", "witness_backend", "probe_layout", "paired_probes",
+                          "support_policy"):
                 self.routes[name+"_"+str(value)[:72]] += 1
         if pending.serial != self.serial or now-pending.submitted > 2.0 or stop.requested is not None:
             self.stats["orphaned"] += 1
@@ -403,14 +407,15 @@ class Automatic:
                   if self.open_faces else {})
         if self.paired_floor and self.open_faces and not self.compact:
             kwargs["paired_floor"] = True
+            if self.auto_scope:
+                kwargs["auto_scope"] = True
             if self.discovery is not None:
                 kwargs["slot"] = self.discovery
-                self.stats["slot_attempts"] += 1
-            self.stats["local_attempts"] += 1
+            self.stats["scope_attempts" if self.auto_scope else "local_attempts"] += 1
         self.stages["accumulate"].append(1000.*stamp_time(ring))
         self.job = self.pool.submit(acquire.initialize, self.geom, ring, self.rays,
                                     trace=self.pending.trace, refinement=self.refinement,
-                                    uprights=self.uprights and not kwargs.get("paired_floor"),
+                                    uprights=self.uprights and (self.auto_scope or not kwargs.get("paired_floor")),
                                     compact=self.compact,
                                     temporal_guard=self.temporal_guard, checkpoint=self.pending.stop,
                                     **kwargs)
@@ -692,7 +697,7 @@ class Automatic:
                     acquisition_window_to_publish_ms=quantiles(tuple(self.delay)), algorithm="registered_v19",
                     capture_class=self.rate, refinement=self.refinement, uprights=self.uprights,
                     compact=self.compact, temporal_guard=self.temporal_guard, open_faces=self.open_faces,
-                    paired_floor=self.paired_floor,
+                    paired_floor=self.paired_floor, auto_scope=self.auto_scope,
                     states=dict(self.states), reasons=dict(self.reasons), routes=dict(self.routes),
                     stages_ms={k: quantiles(tuple(v)) for k, v in self.stages.copy().items()})
 

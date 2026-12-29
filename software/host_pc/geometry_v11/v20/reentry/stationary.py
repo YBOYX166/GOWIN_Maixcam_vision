@@ -90,6 +90,35 @@ def _search(raw, cam, trace, *, compact=False, rays=None):
     return result
 
 
+def measure_scope(raw):
+    """Choose by motion alone before inspecting any dimensions or fit scores.
+
+    A clean eight-exposure burst can use an observed lid. When the scene
+    moves, only the guarded two-wall path is eligible. Never downgrade a
+    veto on either path to a retry with the other estimator.
+    """
+    from ...v19 import cold_extra
+    score = float(cold_extra.motion(raw).score)
+    need(np.isfinite(score) and score >= 0., "invalid_motion")
+    return score
+
+
+def target(raw, cam, rays):
+    """One immutable burst, one solver. Reject missing floor or open poses."""
+    from ...quality.scoped_motion import Rays
+    need(type(rays) is Rays, "local_measure_only")
+    score = measure_scope(raw)
+    local_only = score > 1.
+    box, report = reconstruct(raw, cam, rays=rays if local_only else None)
+    report.update(support_policy="two_walls" if local_only else "whole_frame",
+                  motion=score)
+    if box is not None and (not report["floor_observed"] or
+                            (report["facets"] != "ok" and report["top"] != "ok")):
+        report.update(combined="unobserved_support", visibility="not_confirmed")
+        return None, report
+    return box, report
+
+
 def reconstruct(raw, cam, *, compact=False, handoff=None, rays=None):
     """An eight-pair request. All optical and half-burst vetoes are mandatory."""
     start = perf_counter()

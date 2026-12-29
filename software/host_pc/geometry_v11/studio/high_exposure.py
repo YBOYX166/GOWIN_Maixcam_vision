@@ -36,7 +36,7 @@ def evaluate(self, mode, gen, frames, request, *, comparison=None):
         need(comparison is None and self.supports_target() and not self.reference.active()
              and not self.first.active() and self.series is None, "local_measure_only")
         raw, _ = acquire.verified(geom, frames)
-        motion = None  # Measured once inside acquire.cold on these exact frames.
+        motion = None  # Decide the policy from these verified frames below.
     else:
         raw, motion = cadence.frames8(frames, geom)
     cam = m.camera(geom)
@@ -49,7 +49,7 @@ def evaluate(self, mode, gen, frames, request, *, comparison=None):
     first = ref = None
     if mode == "target":
         from ..v20.reentry import stationary
-        box, detail = stationary.reconstruct(raw, cam, rays=self.stream.auto.rays)
+        box, detail = stationary.target(raw, cam, self.stream.auto.rays)
         if detail.get("combined") in ("motion_at_object", "global_lighting_change",
                                       "broad_motion", "overlapping_motion"):
             raise ValueError("moved_surface")

@@ -12,6 +12,7 @@ import numpy as np
 from ...panels import need
 from ...quality import scoped_motion as sm
 from ...v19 import cold_extra, tracked_motion
+from . import photometry
 
 # 318 sample locations, every other pixel. The outer 3 at either end
 # don't train a row model. Leave a 2-sample gap on both sides per tile,
@@ -120,7 +121,11 @@ def cold(scan, frames, rays, trace):
             need(abs(center) <= 4., "global_lighting_change")
             sigma = max(1., 1.4826*float(np.median(abs(cells-center))))
             hot = abs(diff.astype(float)-center)/(9.*sigma) > 1.
-            after[eye] |= residual(diff, hot)
+            blocked = residual(diff, hot)
+            if blocked.any():
+                reference = cv2.boxFilter(raw, cv2.CV_32F, (6, 6), normalize=True)[3:-2:2, 3:-2:2]
+                blocked = photometry.peers(diff, hot, blocked, reference, _GROUP)
+            after[eye] |= blocked
             seen |= hot
         # Neither numerical rounding nor a backend mismatch can erase an
         # unaccounted motion peak. Fall back to the unaltered guard.
@@ -149,7 +154,13 @@ class Guard(tracked_motion.Guard):
         for eye in (0, 1):
             if flags & (1 << eye):
                 changed = masks[eye, 3:-2:2, 3:-2:2]
-                changed[:] = residual(self.packed.work[eye], changed)
+                delta = self.packed.work[eye]
+                blocked = residual(delta, changed)
+                if blocked.any() and hasattr(self.packed, "baseline"):
+                    levels = (self.packed.baseline >> (eye*16)) & 65535
+                    reference = levels.astype("f")/36.
+                    blocked = photometry.peers(delta, changed, blocked, reference, _GROUP)
+                changed[:] = blocked
                 if changed.any():
                     active |= 1 << eye
         return active, masks

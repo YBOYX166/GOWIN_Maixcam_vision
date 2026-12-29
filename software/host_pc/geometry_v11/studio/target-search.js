@@ -6,6 +6,7 @@ window.TargetSearch=(()=>{
   const reasons={
     local_measure_only:'请先结束转面复测，清除空场或第一面记录',
     local_support_required:'请露出相邻两面和箱底周围的地面',
+    unobserved_support:'未确认箱底周围的支撑面，请保持地面可见',
     two_walls_required:'请斜放箱子，让两眼都看清相邻两面',
     unobserved_background:'箱边外可见的背景不足，请留出空隙',
     unverified_contour:'箱边与背景未分开，请移开紧邻箱体的物品',
@@ -68,8 +69,12 @@ window.TargetSearch=(()=>{
     if(m.outcome!=='solid'||!b||!vector(b.dims)||!b.dims.every(x=>x>0)||
        b.dims[0]<b.dims[1]||!vector(b.xyz)||b.xyz[2]<=0||b.accuracy_verified!==false||
        e?.solver!=='v19_refine'||e.combined!=='ok'||e.visibility!=='checked'||
-       e.floor_observed!==true||e.facets!=='ok'||e.used_reference!==false||
-       !Array.isArray(e.exterior)||e.exterior.length!==2)return 'invalid_target';
+       e.floor_observed!==true||e.source!=='measured_floor'||e.used_reference!==false||
+       e.perimeter?.clear!==true||!Number.isFinite(e.motion)||e.motion<0)return 'invalid_target';
+    if(e.support_policy==='whole_frame'){
+      if(e.motion>1||(e.top!=='ok'&&e.facets!=='ok'))return 'invalid_target';
+    }else if(e.support_policy!=='two_walls'||e.motion<=1||e.facets!=='ok'||
+             !Array.isArray(e.exterior)||e.exterior.length!==2)return 'invalid_target';
     return '';
   }
 
@@ -178,7 +183,8 @@ window.TargetSearch=(()=>{
           }else{
             const b=m.box, match=prior&&similar(prior,b);
             const note=match?'两次一致':prior?'两次不符':'仅一次';
-            row(prefix+'末帧 #'+m.frame.id+' · '+note);
+            const policy=m.evidence.support_policy==='whole_frame'?'全景静止':'双侧面';
+            row(prefix+policy+' · 末帧 #'+m.frame.id+' · '+note);
             if(match||r.count===r.max){
               // A report may finish during a momentary receiver reset. Don't
               // switch to a still image while the camera is disappearing.

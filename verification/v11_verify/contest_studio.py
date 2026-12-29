@@ -191,6 +191,7 @@ def serve(port=18615, seconds=0, review=False, history=True, reader="direct", sh
                                  refinement=refinement, profiler=profiler, split_surface=split_surface)
             if paired_floor:
                 pipe.auto.paired_floor = True
+                pipe.auto.auto_scope = True
                 pipe.auto.discovery = discovery
             stack.enter_context(pipe)
             desk = trigger(pipe)

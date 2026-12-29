@@ -21,7 +21,8 @@ function shot(n,{start=100+n*12,gen=7,dims=[300,137,166],xyz=[50,15,990],reason,
     accuracy_verified:false,capture_class:42,frames,frame,rx_generation:gen+3,
     acquisition:{post_trigger:true,motion_restarts:moves},outcome:reason?'rejected':'solid',
     evidence:{solver:'v19_refine',combined:reason||'ok',visibility:'checked',floor_observed:true,
-              facets:'ok',used_reference:false,exterior:[{},{}]},
+              facets:'ok',used_reference:false,exterior:[{},{}],source:'measured_floor',
+              support_policy:'two_walls',motion:1.1,perimeter:{clear:true}},
     box:reason?null:{dims,xyz,accuracy_verified:false}};
   return {packet:{m,raw:pixels(frame.id)}};
 }
@@ -57,6 +58,27 @@ function setup(...replies){
   ui.target.refresh();
   return ui;
 }
+
+test('global stillness allows a supported roof, never an unsupported single face',async()=>{
+  function clean(n){
+    const f=shot(n),e=f.packet.m.evidence;
+    Object.assign(e,{support_policy:'whole_frame',motion:1,top:'ok',facets:'no_complete_pair'});
+    delete e.exterior;
+    return f;
+  }
+  const accepted=setup(clean(1),clean(2));
+  await accepted.auto.onclick();
+  assert.equal(accepted.shown.length,1);
+  assert.match(accepted.rows[1],/全景静止/);
+  for(const bad of [{motion:1.01},{top:'rejected'},{source:'unconfirmed'},{perimeter:{clear:false}},
+                    {support_policy:'two_walls'},{motion:NaN},{motion:-1},{floor_observed:false}]){
+    const f=clean(2);
+    Object.assign(f.packet.m.evidence,bad);
+    const ui=setup(clean(1),f);
+    await ui.auto.onclick();
+    assert.equal(ui.shown.length,0);
+  }
+});
 
 test('capability, archive, other active workflows and single shot',async()=>{
   const one=shot(1),ui=setup(one);

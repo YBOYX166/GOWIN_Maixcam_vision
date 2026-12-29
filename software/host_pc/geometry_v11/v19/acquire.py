@@ -356,7 +356,7 @@ def prior_eyes(frames, keys, retained):
 
 def initialize(geom, frames, rays=None, *, trace=None, refinement="seed", uprights=True,
                compact=False, temporal_guard=False, checkpoint=uninterrupted, facet_slot=None,
-               retained=(), paired_floor=False, slot=None):
+               retained=(), paired_floor=False, slot=None, auto_scope=False):
     t = perf_counter()
     trace = {} if trace is None else trace
     try:
@@ -369,6 +369,16 @@ def initialize(geom, frames, rays=None, *, trace=None, refinement="seed", uprigh
             need(not facet_slot and refinement == "refine" and temporal_guard and
                  cadence.speed(geom) == 42 and rays is not None, "invalid_facet_slot")
         kwargs = dict(facet_slot=facet_slot) if facet_slot is not None else {}
+        if auto_scope:
+            from ..v20.reentry import stationary
+            need(paired_floor and not compact and facet_slot is not None
+                 and geom.wire.epoch == 99 and type(rays) is scoped_motion.Rays,
+                 "invalid_auto_scope")
+            # Commit to one route before either solver sees the object.
+            paired_floor = stationary.measure_scope(raw) > 1.
+            trace["support_policy"] = "two_walls" if paired_floor else "whole_frame"
+            if not paired_floor:
+                slot = None
         if paired_floor:
             from ..v20.reentry import local
             need(facet_slot is not None and not compact and geom.wire.epoch == 99
