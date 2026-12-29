@@ -34,3 +34,7 @@ python -s -B -X utf8 verification/v20_verify/turn_compare/test_station.py
 ```
 
 板卡已走完资格核对、采集口空闲时，用 `pwsh -NoProfile -File verification/v19_verify/station.ps1 -Bench -Seconds 60` 测新一轮。保留链路及面板统计在本机，勿提交实拍、标定或设备身份。本文只列聚合结果，不含独立盲测。
+
+## 单独确认缺帧位置
+
+[板内与网口对照工具](../verification/v20_verify/board_loss/README.md)只读包头。12 月 30 日新取 15 秒，首尾之外的 629 个编号中 569 个齐包且 C1、D1 到齐，60 个纯前缀同时缺两种见证且下一帧 lost 增一。60 个前缀中下一包起始列从 320 到 576，按 32 像素间隔共九种，若存在固定截断列，交集仍是 576～607。这里是流水末端的输出位置，传感器上可能是下一行的描述符。采集工具不测载荷 CRC 正确率，串口的 A539 本身也不带校验。
